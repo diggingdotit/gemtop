@@ -1,0 +1,6 @@
+{
+  "name": "gemtop — Terminal Capacity Monitor & Gateway",
+  "description": "Zero-install, real-time terminal capacity monitor, quota tracker, and local gateway for the Google Gemini API with ANSI dashboard, streaming telemetry, and profile management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

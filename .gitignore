@@ -1,0 +1,29 @@
+# Go build artifacts
+gemtop
+gemtop-*
+dist/
+*.exe
+*.test
+*.prof
+
+# Go test coverage
+*.out
+coverage/
+
+# Local gemtop state and temporary commit files
+.gemtop-state*.json
+*.tmp
+*.local.json
+
+# Dependencies and Web build
+node_modules/
+build/
+
+# macOS system files
+.DS_Store
+._*
+
+# Environment and logs
+*.log
+.env*
+!.env.example

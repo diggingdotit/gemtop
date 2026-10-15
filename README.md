@@ -1,11 +1,234 @@
-<div align="center">
+# gemtop — Terminal Capacity Monitor & Local Gateway for Google Gemini API
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+[![GitHub Repository](https://img.shields.io/badge/GitHub-placeholder--org%2Fgemtop-blue?logo=github)](https://github.com/placeholder-org/gemtop)
+[![Go Version](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go)](https://golang.org)
+[![License](https://img.shields.io/badge/License-Apache%202.0-emerald.svg)](LICENSE)
 
-  <h1>Built with AI Studio</h2>
+> **Zero-install, real-time terminal capacity monitor, quota tracker, and local reverse proxy gateway for the Google Gemini API.**  
+> Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v1.42 specification.  
+> **Repository:** [https://github.com/placeholder-org/gemtop](https://github.com/placeholder-org/gemtop)
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+```text
+[Local App / IDE / SDK] ──(HTTP)──> [localhost:8080 (Dual-Stack)] ──(TLS)──> [generativelanguage.googleapis.com]
+                                           │
+                            Director: Strip Accept-Encoding & Ambient Key Guard
+                            Transport: DisableCompression = true & Timeout Hardening
+                            ReverseProxy: FlushInterval = -1 (Unbuffered SSE)
+                            Stream Tap: 64 KB Bounded Tail Inspection (Zero-Alloc)
+                                           │
+                                           ▼
+                            [In-Memory Metric Engine] (sync.RWMutex)
+                                           │
+                                           ▼
+                            [Live ANSI Dashboard / TUI]
+```
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+---
 
-</div>
+## 🚀 30-Second Quickstart
+
+Get `gemtop` compiled and running in under 30 seconds with zero external dependencies:
+
+```bash
+# 1. Clone repository & enter directory
+git clone https://github.com/placeholder-org/gemtop.git
+cd gemtop
+
+# 2. Build natively using Go (CGO_ENABLED=0)
+go build -ldflags="-s -w" -o gemtop main.go
+
+# 3. Launch proxy & terminal dashboard
+./gemtop
+```
+
+*(Optional global installation: `sudo cp gemtop /usr/local/bin/`)*
+
+---
+
+## 🔑 Environment Configuration & Quick Verification
+
+### 1. Set Environment Variables
+
+Configure your API key and point client tools to `localhost:8080`:
+
+```bash
+# Add to your ~/.zshrc or ~/.bashrc:
+export GEMINI_API_KEY="your-gemini-api-key"
+export GEMINI_API_ENDPOINT="http://localhost:8080"
+```
+
+### 2. Verify Pipeline in 1 Command
+
+In another terminal window, verify live traffic streaming through `gemtop`:
+
+```bash
+# Connectivity & Model Listing
+curl "http://localhost:8080/v1beta/models?key=$GEMINI_API_KEY"
+
+# Generative Inference Test (gemini-3.8-flash)
+curl -X POST "http://localhost:8080/v1beta/models/gemini-3.8-flash:generateContent?key=$GEMINI_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"contents":[{"parts":[{"text":"Explain quantum computing in one sentence."}]}]}'
+```
+
+---
+
+## 🛠️ Diagnostic & Troubleshooting Matrix
+
+Common HTTP issues and 1-line self-service resolutions:
+
+| Symptom / Error | Root Cause | 1-Line Fix / Solution |
+| :--- | :--- | :--- |
+| **HTTP 403 `PERMISSION_DENIED`**<br>`Unregistered callers` | Client omitted `?key=` query parameter or `x-goog-api-key` header. | Pass `?key=$GEMINI_API_KEY` or export `GEMINI_API_KEY` in shell before starting `./gemtop` (auto-injects for local loopback). |
+| **HTTP 429 `RESOURCE_EXHAUSTED`**<br>`Rate limit ceiling reached` | Quota exceeded on current model for RPM/TPM/RPD limits. | Press `[p]` in terminal dashboard to switch profile from `paid` to `custom`, or use `-override="gemini-3.8-flash:rpm=1000"`. |
+| **Connection Refused**<br>`curl: (7) Failed to connect` | `gemtop` proxy server is not running on port 8080. | Launch `./gemtop -port=8080` or verify port availability with `lsof -i :8080`. |
+| **Garbled Terminal / Screen Drift** | Terminal window resized or ANSI sequences interrupted. | Press `[Ctrl+L]` to force screen redraw, or run `./gemtop -plain` for accessible plain text streaming log mode. |
+
+---
+
+## 💻 IDE & Coding Assistant Integration Cards
+
+Direct client traffic from your favorite AI coding extensions and SDKs through `gemtop` to track real-time token spend:
+
+| Extension / Tool | Configuration File | Setting / Variable |
+| :--- | :--- | :--- |
+| **VS Code / Cursor / Windsurf** | Project `.env` | `GEMINI_API_ENDPOINT=http://localhost:8080` |
+| **Continue.dev** | `~/.continue/config.json` | `"apiBase": "http://localhost:8080"` |
+| **Cline / Roo Code** | Extension Settings | Provider: **Gemini**, Base URL: `http://localhost:8080` |
+| **Aider CLI** | Shell Environment | `export GEMINI_API_ENDPOINT="http://localhost:8080"` |
+| **Python SDK (`google-genai`)** | Shell Environment | `export GEMINI_API_ENDPOINT="http://localhost:8080"` |
+| **Node.js (`@google/genai`)** | Client Constructor | `new GoogleGenAI({ baseUrl: "http://localhost:8080" })` |
+
+### Snippet Examples:
+
+#### A. VS Code / Cursor Project `.env`:
+```env
+GEMINI_API_KEY=your-gemini-api-key
+GEMINI_API_ENDPOINT=http://localhost:8080
+```
+
+#### B. Continue.dev (`~/.continue/config.json`):
+```json
+{
+  "models": [
+    {
+      "title": "Gemini 3.8 Flash (via gemtop)",
+      "provider": "gemini",
+      "model": "gemini-3.8-flash",
+      "apiKey": "your-api-key",
+      "apiBase": "http://localhost:8080"
+    }
+  ]
+}
+```
+
+#### C. Python SDK (`google-genai`):
+```python
+from google import genai
+from google.genai import types
+
+client = genai.Client(
+    api_key="your-gemini-api-key",
+    http_options=types.HttpOptions(base_url="http://localhost:8080")
+)
+```
+
+#### D. Node.js / TypeScript SDK (`@google/genai`):
+```typescript
+import { GoogleGenAI } from '@google/genai';
+
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  baseUrl: 'http://localhost:8080',
+});
+```
+
+---
+
+## 📦 Pre-Compiled Binary Releases & SHA256 Verification
+
+For non-Go environments, standalone pre-compiled binaries are available under [GitHub Releases](https://github.com/placeholder-org/gemtop/releases) with SHA256 checksum manifests:
+
+```bash
+VERSION="v1.41.0"
+PLATFORM="darwin-arm64" # Options: darwin-arm64, darwin-amd64, linux-amd64, linux-arm64
+
+# 1. Download binary and checksum manifesto
+curl -LO "https://github.com/placeholder-org/gemtop/releases/download/${VERSION}/gemtop-${PLATFORM}"
+curl -LO "https://github.com/placeholder-org/gemtop/releases/download/${VERSION}/checksums.txt"
+
+# 2. Verify SHA256 integrity checksum
+shasum -a 256 -c checksums.txt --ignore-missing
+# Output: gemtop-darwin-arm64: OK
+
+# 3. Grant execution permissions & run
+chmod +x "gemtop-${PLATFORM}"
+./gemtop-${PLATFORM}
+```
+
+---
+
+## ⌨️ Interactive Terminal Keybindings
+
+While `gemtop` is running in your terminal, press any of these keys:
+
+| Key | Action | Description |
+| :---: | :--- | :--- |
+| `[Space]` | **Pause / Resume** | Pauses visual rendering while metric accumulation continues in background. |
+| `[p]` | **Cycle Quota Profile** | Toggles between `paid`, `free`, and `custom` profile settings. |
+| `[s]` | **Toggle Metric Sorting** | Toggles model ranking by **Token Volume** vs **Request Count**. |
+| `[l]` | **Quota Discovery Overlay** | Displays direct links to Google AI Studio and Google Cloud Quota portals. |
+| `[c]` | **Clear Session Data** | Resets active rolling counters and sliding history windows. |
+| `[h]` / `[?]` | **Toggle Help Overlay** | Displays keybinding summary and metric definitions in terminal. |
+| `[q]` / `Ctrl+C` | **Clean Exit** | Flushes state to `~/.gemtop-state.json`, restores cursor and TTY attributes. |
+
+---
+
+## 🔍 Where to Find Your Exact Google Gemini Quotas & Limits
+
+Because the Google Gemini Developer API does not expose a quota query endpoint for developer API keys, use these direct official Google portals:
+
+1. **Google AI Studio (API Keys & Billing Setup)**: [https://aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)  
+   *Inspect whether your API key is on the Free Tier or Pay-as-you-go, and manage linked Google Cloud project billing.*
+2. **Google Cloud Console (IAM & Quotas)**: [https://console.cloud.google.com/iam-admin/quotas?service=generativelanguage.googleapis.com](https://console.cloud.google.com/iam-admin/quotas?service=generativelanguage.googleapis.com)  
+   *View project-level quotas and submit requests for Quota Increases (e.g. 10,000 RPM).*
+3. **Official Gemini Pricing & Rate Limits Reference**: [https://ai.google.dev/pricing](https://ai.google.dev/pricing)  
+   *Official Google documentation detailing standard RPM, TPM, and RPD allocations per model and token pricing.*
+
+Inside `gemtop`, simply press `[l]` at any time to view these URLs directly in your terminal.
+
+---
+
+## 🛡️ Security, Privacy & Zero-Trust Guarantees
+
+* **Loopback Binding Only:** Binds strictly to `localhost:<port>` (`127.0.0.1` / `::1`). Never opens external listening sockets (`0.0.0.0`).
+* **Anti-CSRF Protection:** Rejects unauthorized cross-origin requests bearing non-loopback `Origin` or `Sec-Fetch-Site: cross-site` headers.
+* **Credential Masking:** Query string API keys (`?key=...`) are sanitized in logs, error outputs, and TUI metrics (`key=[REDACTED]`).
+* **Terminal Injection Shield:** Strips control characters (C0/C1), Unicode Bidi Overrides, and unsafe line breaks from model output streams.
+* **Atomic State Flushing:** Atomic POSIX `0600` owner-only file writes for `~/.gemtop-state.json` and `~/.gemtop.json`.
+
+---
+
+## ⚙️ Options & CLI Flags
+
+```text
+Usage of gemtop:
+  -port int
+        Local loopback port (default 8080)
+  -profile string
+        Active quota profile: paid, free, or custom (default "paid")
+  -config string
+        Path to unified configuration JSON (default "~/.gemtop.json")
+  -override string
+        Ad-hoc limit override (e.g. -override="gemini-3.8-flash:rpm=30")
+  -target string
+        Target upstream URL (default "https://generativelanguage.googleapis.com")
+  -plain
+        Non-interactive accessible stream log mode (ideal for CI/CD & screen readers)
+  -no-color
+        Strips ANSI color formatting (respects NO_COLOR env var)
+  -state-file string
+        Custom path to session state JSON file (default ~/.gemtop-state.json or ~/.gemtop-state-<port>.json)
+  -auto-port
+        Automatically bind to the next available loopback port if target port is in use
+```

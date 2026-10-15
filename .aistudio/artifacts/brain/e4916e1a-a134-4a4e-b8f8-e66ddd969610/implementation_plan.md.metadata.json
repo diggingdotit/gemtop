@@ -1,0 +1,6 @@
+{
+  "summary": "Standardized Google AI Studio and Gemini Quota URLs across CLI main.go, React TUI simulator, README.md, and Specification v1.42 with verified official endpoints: Google AI Studio API Keys & Billing Setup (https://aistudio.google.com/app/apikey), Google Cloud Quotas Console (https://console.cloud.google.com/iam-admin/quotas), and Official Gemini Pricing & Rate Limits overview (https://ai.google.dev/pricing).",
+  "updatedAt": "2026-10-13T12:43:55.688046628Z",
+  "requestFeedback": true,
+  "userFacing": true
+}
