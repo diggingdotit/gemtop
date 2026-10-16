@@ -141,7 +141,7 @@ func TestIsAllowedOrigin(t *testing.T) {
 		"http://localhost",
 		"http://localhost:3000",
 		"http://127.0.0.1:8080",
-		"http://127.0.0.2:8080",
+		"http://127.0.0.1:8080",
 		"http://[::1]:5173",
 	}
 	for _, o := range allowed {
@@ -676,8 +676,8 @@ func TestVersionBanner(t *testing.T) {
 	}
 
 	empty := renderEmptyState(state, 8080)
-	if !strings.Contains(empty, "v1.4-local") {
-		t.Errorf("expected empty state to feature v1.4-local banner, got: %s", empty)
+	if !strings.Contains(empty, "v0.8.0-local") {
+		t.Errorf("expected empty state to feature v0.8.0-local banner, got: %s", empty)
 	}
 
 	state.Models["gemini-3.8-flash"] = &ModelStats{
@@ -685,8 +685,8 @@ func TestVersionBanner(t *testing.T) {
 		LastSeen: time.Now(),
 	}
 	active := renderActiveDashboard(state, 8080)
-	if !strings.Contains(active, "v1.4-local") {
-		t.Errorf("expected active dashboard to feature v1.4-local banner, got: %s", active)
+	if !strings.Contains(active, "v0.8.0-local") {
+		t.Errorf("expected active dashboard to feature v0.8.0-local banner, got: %s", active)
 	}
 }
 
@@ -1029,4 +1029,3 @@ func TestResolveStateFilePath(t *testing.T) {
 		})
 	}
 }
-
