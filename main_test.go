@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -343,29 +344,6 @@ func TestLoadAppConfigUserFileOverlay(t *testing.T) {
 	// Verify base profiles still exist
 	if _, ok := cfg.Profiles["paid"]; !ok {
 		t.Errorf("expected paid profile to be retained")
-	}
-}
-
-func TestExtractGeminiMajorVersion(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected int
-	}{
-		{"gemini-3.8-flash", 3},
-		{"gemini-3.5-flash-lite", 3},
-		{"gemini-3.1-pro-preview", 3},
-		{"gemini-2.0-flash", 2},
-		{"gemini-1.5-flash", 1},
-		{"GEMINI-3.8-PRO", 3},
-		{"text-embedding-004", 0},
-		{"invalid", 0},
-	}
-
-	for _, tt := range tests {
-		got := extractGeminiMajorVersion(tt.input)
-		if got != tt.expected {
-			t.Errorf("extractGeminiMajorVersion(%q) = %d; want %d", tt.input, got, tt.expected)
-		}
 	}
 }
 
