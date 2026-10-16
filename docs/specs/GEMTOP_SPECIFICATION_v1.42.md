@@ -1,4 +1,4 @@
-# gemtop — Specification v1.4 (Hybrid Configuration Engine & Zero-Trust Local Security Architecture)
+# gemtop — Specification v1.42 (POSIX Unix, Multi-Instance Isolation & Quota Discovery)
 
 A zero-install, real-time terminal capacity monitor, local gateway, and quota governance proxy for the Google Gemini API.
 
@@ -7,9 +7,12 @@ A zero-install, real-time terminal capacity monitor, local gateway, and quota go
 ## Section 1: Project Overview & Engineering Standards
 
 * **Binary Name:** `gemtop`
+* **Repository Placeholder:** [https://github.com/placeholder-org/gemtop](https://github.com/placeholder-org/gemtop)
 * **Implementation Language:** Go 1.22+
-* **Dependencies:** Strictly 100% Go standard library (`go.mod` has no external dependencies; compiles with `CGO_ENABLED=0`).
-* **Target Platforms:** macOS Apple Silicon (`darwin-arm64`), Linux (`linux-amd64`, `linux-arm64`).
+* **Dependencies:** Strictly 100% Go standard library (`go.mod` has zero external dependencies; compiles with `CGO_ENABLED=0`).
+* **Target Platforms:** POSIX Unix systems — macOS Apple Silicon (`darwin-arm64`), macOS Intel (`darwin-amd64`), Linux (`linux-amd64`, `linux-arm64`).
+* **License:** Apache License 2.0 (`LICENSE`).
+* **Distribution Mechanics:** Source compilation (`go build -ldflags="-s -w" -o gemtop main.go`) and pre-compiled standalone Go binary releases accompanied by SHA256 integrity checksums (`checksums.txt`).
 * **Style Guide Conformance:** Follows the [Google Go Style Guide](https://google.github.io/styleguide/go/) (Style Decisions & Best Practices):
   * Package-level documentation comments starting with `// Package main ...`.
   * All exported identifiers documented with complete English sentences beginning with the identifier name.
@@ -24,27 +27,32 @@ The codebase must pass `go vet ./...`, `staticcheck ./...`, and `gopls` with **z
 2. **Zero-Allocation String Assembly (`writestring`):** `strings.Builder` is designed specifically to eliminate temporary heap allocations. Concatenating strings via `+` in `WriteString(expr + "\n")` forces a temporary heap allocation. All multi-line construction must use `writeLine(b *strings.Builder, s string)` or `b.WriteByte('\n')` to ensure zero allocations.
 3. **Explicit Parameter Discarding (`unusedparams`):** Signatures satisfying callbacks or interfaces where certain parameters are intentionally disregarded (such as accessible screen-reader logging) must declare those parameters with blank identifiers (`_ UsageMetadata, _ bool`).
 
-### 1.2 Zero-Trust Local Proxy Security Architecture & v1.4 Hybrid Configuration
+### 1.2 Zero-Trust Local Proxy Security Architecture & Hybrid Configuration
 Local reverse proxies binding to loopback addresses (`localhost`) face distinct attack surfaces from browser sandboxes, local scripts, and terminal emulators:
-1. **Drive-By CSRF & Origin Isolation:** Untrusted web applications loaded in a user's browser can issue cross-origin requests to `http://localhost:<port>`. v1.4 enforces origin validation and blocks any request with an external `Origin` or `Sec-Fetch-Site: cross-site`.
+1. **Drive-By CSRF & Origin Isolation:** Untrusted web applications loaded in a user's browser can issue cross-origin requests to `http://localhost:<port>`. Enforces origin validation and blocks any request with an external `Origin` or `Sec-Fetch-Site: cross-site`.
 2. **Safe Ambient Credential Guard:** Ambient environment keys (`GEMINI_API_KEY`, `GOOGLE_API_KEY`) must **never** be injected on behalf of external browser origins. Injection is strictly restricted to verified loopback consumers.
 3. **Zero-Leak Error Handling:** `httputil.ReverseProxy` must install a dedicated `ErrorHandler` that uses regex credential redaction (`sanitizeURL`) to prevent API keys in request paths from leaking to logs, error output, or terminal screens.
-4. **ANSI/C1 & Unicode Terminal Injection Shield:** Upstream error messages or dynamic model identifiers could deliver malicious escape sequences. v1.4 sanitizes all terminal strings against C0 controls, 8-bit C1 controls (`0x80`–`0x9F`), Unicode Bidirectional Overrides (`\u202A`–`\u202E`), and line delimiters.
+4. **ANSI/C1 & Unicode Terminal Injection Shield:** Upstream error messages or dynamic model identifiers could deliver malicious escape sequences. Sanitizes all terminal strings against C0 controls, 8-bit C1 controls (`0x80`–`0x9F`), Unicode Bidirectional Overrides (`\u202A`–`\u202E`), and line delimiters.
 5. **Hybrid Configuration System:** Combines an embedded default JSON configuration string via `//go:embed` / raw string literal with an optional user settings overlay (`~/.gemtop.json`), while persisting daily session statistics separately in `~/.gemtop-state.json`.
 6. **Active Models Only:** Strictly enforces current active models (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`), completely omitting deprecated Gemini 1.x and 2.x models.
 
 ```text
 [Local App / IDE / Python / Swift] ──(HTTP)──> [localhost:8080 (Dual-Stack IPv4 + IPv6)]
                                                        │
-                                         Host Header Guard: Normalize + RFC 1122 Loopback (127.0.0.0/8, ::1)
-                                         Origin / Sec-Fetch-Site Guard: Block External Web Origins (Anti-CSRF)
-                                         Director: Safe Ambient Key Injection (Local Only) & Gzip Prevention
-                                         ReverseProxy: FlushInterval = -1 & Transport Hardening
-                                         Custom ErrorHandler: Redacts Keys & Increments 5xx Metrics
-                                         InspectingReadCloser (64 KB Bounded Tail Tap, Zero-Alloc Copy)
+                                                       ▼
+                                            [Origin / CSRF Guard] (Sec-Fetch-Site, Host, Origin checks)
                                                        │
                                                        ▼
-                                        [generativelanguage.googleapis.com] (TLS)
+                                        [Ambient Key Auto-Injector] (GEMINI_API_KEY / GOOGLE_API_KEY)
+                                                       │
+                                                       ▼
+                                     [httputil.ReverseProxy Engine] (Streaming FlushInterval = -1)
+                                                       │
+                                                       ▼
+                                  [generativelanguage.googleapis.com] (Upstream Google Infrastructure)
+                                                       │
+                                                       ▼
+                                          [Streaming SSE Chunk Tap] (Bounded 64 KB Circular Tail Buffer)
                                                        │
                                                        ▼
                                          [In-Memory Metric Engine] (sync.RWMutex, Bounded Cardinality)
@@ -111,20 +119,24 @@ type ModelStats struct {
 // GatewayState maintains global gateway health, HTTP status breakdowns, and model metrics.
 type GatewayState struct {
 	sync.RWMutex
-	Models          map[string]*ModelStats
-	Total2xx        int
-	Total4xx        int
-	Total429        int
-	Total5xx        int
-	Last429Time     time.Time
-	Last429RetryIn  time.Duration
-	LastClientError string
-	LastClientTime  time.Time
-	StartTime       time.Time
-	IsPaused        bool
-	SortBy          string // "tokens" or "requests"
-	ShowHelp        bool
-	CurrentProfile  string
+	Models               map[string]*ModelStats
+	Total2xx             int
+	Total4xx             int
+	Total429             int
+	Total5xx             int
+	Last429Time          time.Time
+	Last429RetryIn       time.Duration
+	LastClientError      string
+	LastClientTime       time.Time
+	StartTime            time.Time
+	IsPaused             bool
+	SortBy               string // "tokens" or "requests"
+	ShowHelp             bool
+	ShowQuotas           bool   // [l] Quota Discovery overlay
+	CurrentProfile       string
+	HasDeprecatedModels  bool
+	DeprecatedModels     []string
+	BaselineMajorVersion int
 }
 
 // ModelLimits specifies quota limits for requests per minute (RPM), tokens per minute (TPM), and daily requests (RPD).
@@ -171,6 +183,7 @@ type AppConfig struct {
 ### 3.1 Network Transport & Dual-Stack Binding
 * Bind strictly to `localhost:<port>`. Binding to `0.0.0.0` or public interfaces is strictly prohibited.
 * Go's `net.Listen("tcp", "localhost:8080")` resolves dual-stack `127.0.0.1` and `::1`.
+* **Automatic Port Fallback (`-auto-port`):** When enabled, automatically increments and binds to the next available loopback port (`port+1` ... `port+10`) if the initial port is occupied.
 
 ### 3.2 Gzip Prevention
 * Google Gemini API returns compressed JSON responses when clients emit `Accept-Encoding: gzip`.
@@ -192,36 +205,19 @@ type AppConfig struct {
 * Token count increments **only** if valid `usageMetadata` is present in the tail buffer.
 * Failed requests (4xx, 5xx) increment request counters but contribute 0 tokens.
 
-### 3.6 Model Name Resolution
-* URL path parser extracting model identifier from `/v1beta/models/{model_id}:action` or `/v1/models/{model_id}`.
-* Action suffixes (`:generateContent`, `:streamGenerateContent`, `:countTokens`, `:embedContent`) are stripped.
-* Model strings are passed through `sanitizeTerminalString` before inclusion in internal telemetry tables.
-
-### 3.7 Ambient Environment API Key Auto-Injection (Hardened v1.4 Standard)
-* If an incoming client request does not supply an API key in query parameters (`?key=`), header (`x-goog-api-key`), or `Authorization` header:
-* `gemtop` checks if the request is from a legitimate local loopback source:
-  * No external `Origin` header.
-  * No `Sec-Fetch-Site: cross-site` header.
-* If safe, `gemtop` inspects its local environment for `GEMINI_API_KEY` or `GOOGLE_API_KEY` and injects it as `x-goog-api-key`.
-* If a request originates from an untrusted browser origin, ambient key injection is completely bypassed, and the cross-origin request is rejected.
-
-### 3.8 Custom Proxy Error Handler & Credential Shield
-* Default `httputil.ReverseProxy` logs raw connection errors to stderr, which can leak sensitive URL query parameters (`?key=...`) and fail to increment gateway 5xx statistics.
-* `proxy.ErrorHandler` is configured to:
-  1. Increment `gatewayState.Total5xx`.
-  2. Redact sensitive API keys in the URL using `sanitizeURL`.
-
 ---
 
 ## Section 4: Hybrid Configuration & State Persistence
 
 ### 4.1 Hybrid Configuration System (`loadAppConfig`)
-* **Embedded Defaults:** `const defaultConfigJSON` embedded in the binary via `//go:embed` / raw string literal containing active models (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`) and default settings (`port: 8080`, `refresh_interval_ms: 1000`, etc.).
+* **Embedded Defaults:** `const defaultConfigJSON` embedded in the binary containing active models (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`) and default settings (`port: 8080`, `refresh_interval_ms: 1000`, etc.).
 * **User Settings Overlay:** On startup, `loadAppConfig` checks for an optional `~/.gemtop.json` settings file. If present, it unmarshals user settings over the defaults.
-* **CLI Precedence:** Explicit CLI flags (`-port`, `-profile`, `-config`, `-target`) take precedence over both file settings and embedded defaults.
+* **CLI Precedence:** Explicit CLI flags (`-port`, `-profile`, `-config`, `-state-file`, `-auto-port`, `-target`) take precedence over both file settings and embedded defaults.
 
-### 4.2 Telemetry Persistence (`~/.gemtop-state.json`)
-* Daily session statistics (RPD counts, token totals, HTTP status breakdowns) are persisted atomically to `~/.gemtop-state.json` (with backward compatibility fallback to legacy `~/.gemtop.json`).
+### 4.2 Telemetry Persistence (`resolveStateFilePath`)
+* Daily session statistics (RPD counts, token totals, HTTP status breakdowns) are persisted atomically to `~/.gemtop-state.json`.
+* **Multi-Instance State Isolation:** Non-default ports (e.g. `8081`) automatically namespace their disk state to `~/.gemtop-state-<port>.json` (e.g. `~/.gemtop-state-8081.json`), unless an explicit path is specified via `-state-file`.
+* **Periodic 30-Second Auto-Flush:** A dedicated background timer periodically saves disk state so crashes or hard termination never lose more than 30 seconds of telemetry.
 * Resets automatically at 00:00 Pacific Time (`PacificLoc`).
 
 ---
@@ -239,43 +235,90 @@ type AppConfig struct {
 
 ---
 
-## Section 6: Terminal Layout & Visual Geometry
+## Section 6: ANSI Terminal Formatting & Layout Engine
 
-### 6.1 ANSI-Invariant Visible Width Calculation
-* `stripAnsi(s)` and `visibleWidth(s)` ensure accurate monospaced column footprints.
-
-### 6.2 76-Column Card Framing (`BoxInnerWidth = 72`)
-* Strict geometric box primitives (`makeBoxTop`, `makeBoxRow`, `makeBoxRowSplit`, `makeBoxBottom`).
-
-### 6.3 Anti-Ghosting Screen Protocol (`formatScreen`)
-* Appends `\033[K` per line and concludes with `\033[J` to prevent residual character bleed.
-
-### 6.4 Compact ISO UK Datestamp Integration
-* Live datestamps (`YYYYMMDDTHHmmss+0100` / `YYYYMMDDTHHmm+0100` in `Europe/London` timezone) are displayed across top workspace windows, navigation tabs, source code views, spec compliance certification banners, and quickstart SDK headers.
+* **WCAG 2.1 Double-Encoding:** Color-coded status badges (`[OK]` green, `[WARN]` yellow, `[CRIT]` red) with visual text markers.
+* **Visible Width Calculation (`visibleWidth`):** ANSI sequences and zero-width runes are stripped for exact column measurements.
+* **Screen Anti-Ghosting (`formatScreen`):** Emits `\033[K` on every line and `\033[J` on the screen base.
 
 ---
 
-## Section 7: CLI Flags & Configuration Options
+## Section 7: Interactive Terminal Experience
 
-| Flag / Env Var | Type | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `-port` | int | `8080` | Local loopback port (`localhost:<port>`). |
-| `-profile` | string | `paid` | Active quota profile (`paid`, `free`, or custom profile name). |
-| `-config` | string | `~/.gemtop.json` | Path to unified configuration JSON. |
-| `-profiles-file` | string | `~/.gemtop-profiles.json` | Path to legacy custom profiles JSON. |
-| `-override` | string | `""` | Ad-hoc limit override (e.g. `"gemini-3.8-flash:rpm=30,rpd=3000"`). |
-| `-target` | string | `https://generativelanguage.googleapis.com` | Target upstream URL. |
-| `-plain` | bool | `false` | Non-interactive accessible stream mode. |
-| `-no-color` / `NO_COLOR` | bool | `false` | Strips all ANSI colors; activates monochrome layout. |
+### 7.1 Interactive Terminal Keybindings
+* `[Space]`: Pause / Resume screen rendering (counters continue in background).
+* `[p]`: Cycle active quota profile (`paid` ➔ `free` ➔ `custom`).
+* `[s]`: Toggle model ranking metric (Tokens vs Requests).
+* `[c]`: Clear active rolling window counters.
+* `[h]` / `[?]`: Open Help & Metric Definitions overlay.
+* `[l]`: Open Google Gemini Quota Portals & Limits navigation overlay.
+* `[q]` / `Ctrl+C`: Graceful shutdown with state flush and terminal restoration.
 
 ---
 
-## Section 8: Verification & Quality Assurance Checklist
+## Section 8: Model Drift Detection System
 
-* [x] **Zero Dependencies:** Builds cleanly with `CGO_ENABLED=0` and empty `go.sum`.
-* [x] **Google Go Style:** Fully conforms to Google Go Style Guide.
-* [x] **Hybrid Configuration Engine:** Embedded defaults + `~/.gemtop.json` user settings overlay + CLI flag precedence.
-* [x] **Active Models Only:** Deprecated Gemini 1.x and 2.x models fully removed; active models (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`) configured.
-* [x] **Compact ISO UK Datestamps:** `Europe/London` timestamps integrated across all workspace windows and tabs.
-* [x] **DNS Rebinding & CSRF Guards:** Full loopback verification and origin isolation.
-* [x] **Terminal Safety & Anti-Ghosting:** Clean screen rendering protocol with `\033[K` and `\033[J`.
+* Automatically extracts model generation number via `extractGeminiMajorVersion`.
+* Evaluates configured models against embedded baseline major generation (v3).
+* Warns if legacy models (< v3) are detected in `~/.gemtop.json`.
+* Backed by table-driven test suite `TestExtractGeminiMajorVersion` in `main_test.go`.
+
+---
+
+## Section 9: Verification & E2E Testing
+
+* Unit tests in `main_test.go` covering model parsing, metadata extraction, host filtering, and state path resolution.
+* End-to-end tests in `e2e_test.go` executing end-to-end proxy requests against live loopback listeners.
+
+---
+
+## Section 10: Error Handling & Resilience Matrix
+
+* **Port Collision (EADDRINUSE):** Helpful error with `-port=<port+1>` or automatic fallback with `-auto-port`.
+* **Terminal Underflow (< 80x24):** Clean warning prompting user to resize window or run with `-plain`.
+* **API Rate Limiting (429):** Displays `Retry-After` countdown and direct Google Cloud Quota Increase URL.
+
+---
+
+## Section 11: Specification Invariants & Compliance Checklist
+
+* [x] **Zero Dependencies:** Pure Go standard library (`CGO_ENABLED=0`).
+* [x] **Active Models Only:** Gemini 3.8 Flash, 3.5 Flash-Lite, 3.1 Pro-Preview.
+* [x] **Multi-Instance Isolation:** Port-namespaced state files.
+* [x] **POSIX Multi-Platform:** macOS and Linux support.
+
+---
+
+## Section 12: Version 1.41 Changelog & Engineering Invariants
+
+* **12.1 Distribution Mechanics:** Pre-compiled standalone Go binaries for POSIX Unix platforms: macOS (`gemtop-darwin-arm64`, `gemtop-darwin-amd64`) and Linux (`gemtop-linux-amd64`, `gemtop-linux-arm64`) with `checksums.txt`.
+* **12.2 Developer Ergonomics:** Streamlined onboarding and Diagnostic Resolution Matrix.
+* **12.3 String Repetition Safety:** Bounds-checked `getBar()` logic preventing `RangeError`.
+
+---
+
+## Section 13: Version 1.42 Changelog & Multi-Instance POSIX Architecture
+
+### 13.1 Quota Discovery & Console Navigation
+* **`[l]` Keybinding & Limits Overlay:** Added interactive `[l]` modal displaying direct URLs to Google AI Studio API Keys & Project Billing Setup (`https://aistudio.google.com/app/apikey`), Google Cloud Quotas Console (`https://console.cloud.google.com/iam-admin/quotas?service=generativelanguage.googleapis.com`), and official Gemini API pricing and rate limits overview (`https://ai.google.dev/pricing`).
+* **429 Actionable Resolution:** In-terminal Gateway Health diagnostics surface direct links to the Google Cloud Quota Increase console upon HTTP 429 throttling events.
+
+### 13.2 Multi-Instance State Isolation & Auto-Port Binding
+* **`-state-file` CLI Flag:** Enables custom persistent state paths for project-level isolation.
+* **Port-Based State Namespacing (`resolveStateFilePath`):** Non-default ports automatically isolate disk metrics to `~/.gemtop-state-<port>.json` (e.g., `~/.gemtop-state-8081.json`), preventing file clobbering when running multiple concurrent proxies.
+* **`-auto-port` Flag:** Scans up to 10 sequential ports to bind automatically if target port is occupied (`EADDRINUSE`).
+
+### 13.3 Signal Hardening & 30s Periodic Persistence
+* **`syscall.SIGQUIT` Support:** Gracefully catches `SIGQUIT` (`kill -3` / `Ctrl+\`), ensuring state flush and terminal restoration.
+* **30-Second Background Flush Ticker:** Periodic atomic persistence guarantees session state is never staler than 30 seconds during sudden process terminations.
+
+### 13.4 POSIX Unix Multi-Architecture Distribution
+* **macOS & Linux Release Automation:** Automated GitHub Actions workflow cross-compiling standalone static binaries for:
+  * `gemtop-darwin-arm64` (Apple Silicon M1/M2/M3/M4)
+  * `gemtop-darwin-amd64` (Intel Mac)
+  * `gemtop-linux-amd64` (Linux x86_64)
+  * `gemtop-linux-arm64` (Linux ARM64 / Graviton)
+* **Cryptographic Integrity:** Accompanied by SHA256 `checksums.txt` manifests.
+
+### 13.5 Open-Source Apache 2.0 Licensing
+* Official `LICENSE` file containing the Apache License 2.0, providing explicit patent protection and open-source licensing clarity.
