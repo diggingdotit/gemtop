@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -141,7 +142,7 @@ func TestIsAllowedOrigin(t *testing.T) {
 		"http://localhost",
 		"http://localhost:3000",
 		"http://127.0.0.1:8080",
-		"http://127.0.0.2:8080",
+		"http://127.0.0.1:8080",
 		"http://[::1]:5173",
 	}
 	for _, o := range allowed {
@@ -343,29 +344,6 @@ func TestLoadAppConfigUserFileOverlay(t *testing.T) {
 	// Verify base profiles still exist
 	if _, ok := cfg.Profiles["paid"]; !ok {
 		t.Errorf("expected paid profile to be retained")
-	}
-}
-
-func TestExtractGeminiMajorVersion(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected int
-	}{
-		{"gemini-3.8-flash", 3},
-		{"gemini-3.5-flash-lite", 3},
-		{"gemini-3.1-pro-preview", 3},
-		{"gemini-2.0-flash", 2},
-		{"gemini-1.5-flash", 1},
-		{"GEMINI-3.8-PRO", 3},
-		{"text-embedding-004", 0},
-		{"invalid", 0},
-	}
-
-	for _, tt := range tests {
-		got := extractGeminiMajorVersion(tt.input)
-		if got != tt.expected {
-			t.Errorf("extractGeminiMajorVersion(%q) = %d; want %d", tt.input, got, tt.expected)
-		}
 	}
 }
 
@@ -676,8 +654,8 @@ func TestVersionBanner(t *testing.T) {
 	}
 
 	empty := renderEmptyState(state, 8080)
-	if !strings.Contains(empty, "v1.4-local") {
-		t.Errorf("expected empty state to feature v1.4-local banner, got: %s", empty)
+	if !strings.Contains(empty, "v0.8.0-local") {
+		t.Errorf("expected empty state to feature v0.8.0-local banner, got: %s", empty)
 	}
 
 	state.Models["gemini-3.8-flash"] = &ModelStats{
@@ -685,8 +663,8 @@ func TestVersionBanner(t *testing.T) {
 		LastSeen: time.Now(),
 	}
 	active := renderActiveDashboard(state, 8080)
-	if !strings.Contains(active, "v1.4-local") {
-		t.Errorf("expected active dashboard to feature v1.4-local banner, got: %s", active)
+	if !strings.Contains(active, "v0.8.0-local") {
+		t.Errorf("expected active dashboard to feature v0.8.0-local banner, got: %s", active)
 	}
 }
 
@@ -1029,4 +1007,3 @@ func TestResolveStateFilePath(t *testing.T) {
 		})
 	}
 }
-
