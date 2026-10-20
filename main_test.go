@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -1005,5 +1007,63 @@ func TestResolveStateFilePath(t *testing.T) {
 				t.Errorf("resolveStateFilePath(%q, %d) = %q; want %q", tt.cliStateFile, tt.port, got, tt.expected)
 			}
 		})
+	}
+}
+
+func TestRecoverWithTerminalRestoreOnError(t *testing.T) {
+	onErrorCalled := false
+	func() {
+		defer recoverWithTerminalRestore("test source", func() {
+			onErrorCalled = true
+		})
+		panic("simulated test panic")
+	}()
+
+	if !onErrorCalled {
+		t.Errorf("expected onError to be called during panic recovery")
+	}
+}
+
+func TestRecoverWithTerminalRestoreNoPanic(t *testing.T) {
+	onErrorCalled := false
+	func() {
+		defer recoverWithTerminalRestore("test source", func() {
+			onErrorCalled = true
+		})
+	}()
+
+	if onErrorCalled {
+		t.Errorf("expected onError NOT to be called when no panic occurs")
+	}
+}
+
+func TestRestoreTerminalSafeExecution(t *testing.T) {
+	// restoreTerminal should be safe to call multiple times even in test environments without a tty.
+	for i := 0; i < 3; i++ {
+		restoreTerminal()
+	}
+}
+
+func TestProxyServerServeErrorCancelsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	server := &http.Server{}
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to create listener: %v", err)
+	}
+	_ = l.Close() // Close immediately to force server.Serve error.
+
+	go func() {
+		if err := server.Serve(l); err != nil && err != http.ErrServerClosed {
+			cancel()
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		// Success: context was canceled when Serve returned error instead of abruptly exiting.
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for context cancel on server.Serve error")
 	}
 }

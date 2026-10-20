@@ -22,6 +22,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -1754,10 +1755,29 @@ func restoreTerminal() {
 	cmd.Stdin = os.Stdin
 	_ = cmd.Run()
 	fmt.Print("\033[?25h")
+	_ = os.Stdout.Sync()
+}
+
+// recoverWithTerminalRestore catches runtime panics, restores the terminal to a safe state,
+// logs diagnostic information to stderr, and initiates clean process termination or calls onError.
+func recoverWithTerminalRestore(source string, onError func()) {
+	if r := recover(); r != nil {
+		restoreTerminal()
+		fmt.Fprintf(os.Stderr, "\n🚨 gemtop unexpected panic in %s: %v\n", source, r)
+		debug.PrintStack()
+		if onError != nil {
+			onError()
+		} else {
+			os.Exit(2)
+		}
+	}
 }
 
 // handleKeypresses processes interactive user keypresses in cbreak mode.
 func handleKeypresses(state *GatewayState, cancel context.CancelFunc, triggerRender chan struct{}) {
+	defer recoverWithTerminalRestore("keypress handler", func() {
+		cancel()
+	})
 	reader := bufio.NewReader(os.Stdin)
 	for {
 		b, err := reader.ReadByte()
@@ -2040,26 +2060,34 @@ func main() {
 
 	go func() {
 		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("Proxy error: %v", err)
+			log.Printf("Proxy error: %v", err)
+			cancel()
 		}
-	}()
-
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
-	go func() {
-		<-sigChan
-		cancel()
 	}()
 
 	// Section 6.1: Terminal raw mode guard.
 	fi, err := os.Stdin.Stat()
 	isTerminal := err == nil && (fi.Mode()&os.ModeCharDevice) != 0
 
+	sigChan := make(chan os.Signal, 2)
+	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	go func() {
+		<-sigChan
+		cancel()
+		// If a second termination signal arrives while shutting down, force terminal restoration and terminate immediately.
+		<-sigChan
+		if isTerminal && !*flagPlain {
+			restoreTerminal()
+		}
+		os.Exit(130)
+	}()
+
 	triggerRender := make(chan struct{}, 1)
 
 	if isTerminal && !*flagPlain {
 		if _, err := setRawMode(); err == nil {
 			defer restoreTerminal()
+			defer recoverWithTerminalRestore("main loop", nil)
 			fmt.Print("\033[?25l") // Hide cursor.
 		}
 		go handleKeypresses(gatewayState, cancel, triggerRender)
