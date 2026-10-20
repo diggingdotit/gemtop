@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -1066,4 +1067,88 @@ func TestProxyServerServeErrorCancelsContext(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatalf("timed out waiting for context cancel on server.Serve error")
 	}
+}
+
+func TestPrintPlainLogConcurrentRace(t *testing.T) {
+	state := &GatewayState{
+		Models:         make(map[string]*ModelStats),
+		CurrentProfile: "paid",
+	}
+
+	modelName := "gemini-3.8-flash"
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+
+	// Redirect stdout to avoid polluting test output
+	rPipe, wPipe, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("failed to create pipe: %v", err)
+	}
+	oldStdout := os.Stdout
+	os.Stdout = wPipe
+	defer func() {
+		_ = wPipe.Close()
+		os.Stdout = oldStdout
+	}()
+
+	// Drain pipe concurrently so the os.Pipe buffer never fills and blocks
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			_, readErr := rPipe.Read(buf)
+			if readErr != nil {
+				return
+			}
+		}
+	}()
+
+	// 1. Writer goroutine: continuously records completions (updates RPD, tokens, history)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		usage := UsageMetadata{PromptTokenCount: 10, CandidatesTokenCount: 20, TotalTokenCount: 30}
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				state.recordCompletion(modelName, 200, usage, true, 0, "")
+			}
+		}
+	}()
+
+	// 2. Writer goroutine: continuously recalculates sliding windows (updates RPM, TPM, churn)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				state.recalculateWindows(time.Now())
+			}
+		}
+	}()
+
+	// 3. Reader goroutines: continuously invoke printPlainLog concurrently
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					state.printPlainLog(modelName, 200, UsageMetadata{}, true)
+				}
+			}
+		}()
+	}
+
+	// Run stress test under full concurrency
+	time.Sleep(100 * time.Millisecond)
+	close(stop)
+	wg.Wait()
 }

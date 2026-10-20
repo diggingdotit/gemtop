@@ -955,20 +955,18 @@ func (s *GatewayState) recalculateWindows(now time.Time) {
 func (s *GatewayState) printPlainLog(modelName string, statusCode int, _ UsageMetadata, _ bool) {
 	s.RLock()
 	profName := s.CurrentProfile
-	m := s.Models[modelName]
-	s.RUnlock()
-
-	limits := getLimitsForModel(profName, modelName)
-	nowStr := time.Now().Format("15:04:05")
-
 	rpm := 0
 	tpm := 0
 	rpd := 0
-	if m != nil {
+	if m := s.Models[modelName]; m != nil {
 		rpm = m.RPM
 		tpm = m.TPM
 		rpd = m.RPD
 	}
+	s.RUnlock()
+
+	limits := getLimitsForModel(profName, modelName)
+	nowStr := time.Now().Format("15:04:05")
 
 	rpmPct := 0
 	if limits.RPM > 0 {
