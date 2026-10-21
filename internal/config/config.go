@@ -1,4 +1,6 @@
-package main
+// Package config handles embedded defaults, user configuration file overlays (~/.gemtop.json),
+// profile quotas, drift detection, and secure file permission enforcement.
+package config
 
 import (
 	"encoding/json"
@@ -6,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,8 +16,8 @@ import (
 
 // Application version metadata.
 const (
-	appVersion       = "0.8.2"
-	appVersionBanner = "v0.8.2-local"
+	AppVersion       = "0.8.2"
+	AppVersionBanner = "v0.8.2-local"
 )
 
 // ModelLimits specifies quota limits for requests per minute (RPM), tokens per minute (TPM), and daily requests (RPD).
@@ -44,8 +47,8 @@ type AppConfig struct {
 	Profiles          map[string]Profile `json:"profiles,omitempty"`
 }
 
-// Embedded default configuration JSON containing active Gemini 3.8, 3.5, and 3.1 models.
-const defaultConfigJSON = `{
+// DefaultConfigJSON contains the embedded default configuration with active Gemini 3.8, 3.5, and 3.1 models.
+const DefaultConfigJSON = `{
   "port": 8080,
   "target": "https://generativelanguage.googleapis.com",
   "refresh_interval_ms": 1000,
@@ -83,9 +86,9 @@ var (
 	driftBaselineMajor int
 )
 
-// extractGeminiMajorVersion extracts the major generation number from a model identifier
+// ExtractGeminiMajorVersion extracts the major generation number from a model identifier
 // (e.g., returns 3 for "gemini-3.8-flash", 1 for "gemini-1.5-flash", or 0 if unparseable).
-func extractGeminiMajorVersion(modelName string) int {
+func ExtractGeminiMajorVersion(modelName string) int {
 	m := geminiMajorRegex.FindStringSubmatch(strings.ToLower(strings.TrimSpace(modelName)))
 	if len(m) >= 2 {
 		if v, err := strconv.Atoi(m[1]); err == nil {
@@ -95,10 +98,15 @@ func extractGeminiMajorVersion(modelName string) int {
 	return 0
 }
 
-// loadAppConfig loads unified settings from embedded JSON defaults and optional ~/.gemtop.json.
-func loadAppConfig(configPath string) (*AppConfig, error) {
+// GetDriftStatus returns model drift detection findings.
+func GetDriftStatus() (detected bool, legacyModels []string, baselineMajor int) {
+	return driftDetected, driftLegacyModels, driftBaselineMajor
+}
+
+// LoadAppConfig loads unified settings from embedded JSON defaults and optional ~/.gemtop.json.
+func LoadAppConfig(configPath string) (*AppConfig, error) {
 	var cfg AppConfig
-	if err := json.Unmarshal([]byte(defaultConfigJSON), &cfg); err != nil {
+	if err := json.Unmarshal([]byte(DefaultConfigJSON), &cfg); err != nil {
 		return nil, fmt.Errorf("failed to parse embedded default config: %w", err)
 	}
 
@@ -106,7 +114,7 @@ func loadAppConfig(configPath string) (*AppConfig, error) {
 	baselineMajor := 0
 	for _, prof := range cfg.Profiles {
 		for mName := range prof.Models {
-			if v := extractGeminiMajorVersion(mName); v > baselineMajor {
+			if v := ExtractGeminiMajorVersion(mName); v > baselineMajor {
 				baselineMajor = v
 			}
 		}
@@ -115,7 +123,7 @@ func loadAppConfig(configPath string) (*AppConfig, error) {
 	driftDetected = false
 	driftLegacyModels = nil
 
-	resolvedPath := expandHome(configPath)
+	resolvedPath := ExpandHome(configPath)
 	if data, err := os.ReadFile(resolvedPath); err == nil {
 		// Attempt to unmarshal user config over defaults.
 		var userCfg AppConfig
@@ -125,7 +133,7 @@ func loadAppConfig(configPath string) (*AppConfig, error) {
 			seenOffending := make(map[string]bool)
 			for _, prof := range userCfg.Profiles {
 				for mName := range prof.Models {
-					if v := extractGeminiMajorVersion(mName); v > 0 && v < baselineMajor {
+					if v := ExtractGeminiMajorVersion(mName); v > 0 && v < baselineMajor {
 						if !seenOffending[mName] {
 							seenOffending[mName] = true
 							offending = append(offending, mName)
@@ -191,15 +199,26 @@ func loadAppConfig(configPath string) (*AppConfig, error) {
 		}
 	}
 
+	appConfig = cfg
 	return &cfg, nil
 }
 
-// saveAppConfig serializes config into formatted JSON and writes it atomically to ~/.gemtop.json
+// SetCurrentAppConfig updates the global configuration in the config package.
+func SetCurrentAppConfig(cfg AppConfig) {
+	appConfig = cfg
+}
+
+// GetCurrentAppConfig returns the current configuration.
+func GetCurrentAppConfig() AppConfig {
+	return appConfig
+}
+
+// SaveAppConfig serializes config into formatted JSON and writes it atomically to ~/.gemtop.json
 // (or targetPath if specified) with secure POSIX permissions 0600.
-func saveAppConfig(config AppConfig, targetPath ...string) error {
-	filePath := expandHome("~/.gemtop.json")
+func SaveAppConfig(config AppConfig, targetPath ...string) error {
+	filePath := ExpandHome("~/.gemtop.json")
 	if len(targetPath) > 0 && targetPath[0] != "" {
-		filePath = expandHome(targetPath[0])
+		filePath = ExpandHome(targetPath[0])
 	}
 
 	data, err := json.MarshalIndent(config, "", "  ")
@@ -247,13 +266,13 @@ func saveAppConfig(config AppConfig, targetPath ...string) error {
 	return nil
 }
 
-// ensureSecureConfigPermissions verifies and secures POSIX permissions on ~/.gemtop.json during application shutdown.
+// EnsureSecureConfigPermissions verifies and secures POSIX permissions on ~/.gemtop.json during application shutdown.
 // If the file exists and its permissions are wider than 0600 (owner read/write only), it locks down the file to 0600
 // and prints a security log.
-func ensureSecureConfigPermissions(targetPath ...string) error {
-	filePath := expandHome("~/.gemtop.json")
+func EnsureSecureConfigPermissions(targetPath ...string) error {
+	filePath := ExpandHome("~/.gemtop.json")
 	if len(targetPath) > 0 && targetPath[0] != "" {
-		filePath = expandHome(targetPath[0])
+		filePath = ExpandHome(targetPath[0])
 	}
 
 	info, err := os.Stat(filePath)
@@ -274,8 +293,8 @@ func ensureSecureConfigPermissions(targetPath ...string) error {
 	return nil
 }
 
-// initProfiles populates built-in paid and free quota presets from appConfig.
-func initProfiles() {
+// InitProfiles populates built-in paid and free quota presets from appConfig.
+func InitProfiles() {
 	profilesLock.Lock()
 	defer profilesLock.Unlock()
 
@@ -287,9 +306,9 @@ func initProfiles() {
 	}
 }
 
-// loadCustomProfiles loads custom quota profiles from the specified JSON file.
-func loadCustomProfiles(filePath string) {
-	resolved := expandHome(filePath)
+// LoadCustomProfiles loads custom quota profiles from the specified JSON file.
+func LoadCustomProfiles(filePath string) {
+	resolved := ExpandHome(filePath)
 	data, err := os.ReadFile(resolved)
 	if err != nil {
 		return // Custom profiles file is optional.
@@ -307,8 +326,8 @@ func loadCustomProfiles(filePath string) {
 	}
 }
 
-// applyOverride parses and applies ad-hoc model quota overrides.
-func applyOverride(activeProfile, overrideStr string) {
+// ApplyOverride parses and applies ad-hoc model quota overrides.
+func ApplyOverride(activeProfile, overrideStr string) {
 	if overrideStr == "" {
 		return
 	}
@@ -354,8 +373,8 @@ func applyOverride(activeProfile, overrideStr string) {
 	profiles[activeProfile] = p
 }
 
-// getLimitsForModel returns quota limits for a model within the given profile.
-func getLimitsForModel(profileName, modelName string) ModelLimits {
+// GetLimitsForModel returns quota limits for a model within the given profile.
+func GetLimitsForModel(profileName, modelName string) ModelLimits {
 	profilesLock.RLock()
 	defer profilesLock.RUnlock()
 
@@ -372,8 +391,40 @@ func getLimitsForModel(profileName, modelName string) ModelLimits {
 	return ModelLimits{RPM: 1000, TPM: 4000000, RPD: 0}
 }
 
-// expandHome expands leading tilde characters to the user's home directory.
-func expandHome(path string) string {
+// GetProfileDescription returns the human-readable description for a profile.
+func GetProfileDescription(profileName string) string {
+	profilesLock.RLock()
+	defer profilesLock.RUnlock()
+	if p, ok := profiles[profileName]; ok && p.Description != "" {
+		return p.Description
+	}
+	return profileName
+}
+
+// GetProfileAPIKey returns any API key configured specifically for this profile.
+func GetProfileAPIKey(profileName string) string {
+	profilesLock.RLock()
+	defer profilesLock.RUnlock()
+	if p, ok := profiles[profileName]; ok {
+		return p.APIKey
+	}
+	return ""
+}
+
+// GetSortedProfileNames returns alphabetically sorted profile names.
+func GetSortedProfileNames() []string {
+	profilesLock.RLock()
+	defer profilesLock.RUnlock()
+	var names []string
+	for k := range profiles {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// ExpandHome expands leading tilde characters to the user's home directory.
+func ExpandHome(path string) string {
 	if strings.HasPrefix(path, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
 			return filepath.Join(home, path[2:])
@@ -382,15 +433,13 @@ func expandHome(path string) string {
 	return path
 }
 
-// resolveStateFilePath returns the isolated session state file path for an instance.
-// If an explicit path is provided via cliStateFile, it is expanded and used directly.
-// Otherwise, if port is non-zero and not 8080, it isolates state to ~/.gemtop-state-<port>.json.
-func resolveStateFilePath(cliStateFile string, port int) string {
+// ResolveStateFilePath returns the isolated session state file path for an instance.
+func ResolveStateFilePath(cliStateFile string, port int) string {
 	if cliStateFile != "" {
-		return expandHome(cliStateFile)
+		return ExpandHome(cliStateFile)
 	}
 	if port > 0 && port != 8080 {
-		return expandHome(fmt.Sprintf("~/.gemtop-state-%d.json", port))
+		return ExpandHome(fmt.Sprintf("~/.gemtop-state-%d.json", port))
 	}
-	return expandHome("~/.gemtop-state.json")
+	return ExpandHome("~/.gemtop-state.json")
 }

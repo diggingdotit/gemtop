@@ -1,13 +1,22 @@
-package main
+// Package stats implements the in-memory capacity metric engine, sliding rate windows (RPM/TPM),
+// 5-minute activity churn calculation, and atomic disk persistence with APFS/ext4 fsync durability.
+package stats
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 )
+
+// UsageMetadata represents trailing token usage metadata returned by the Gemini API.
+type UsageMetadata struct {
+	PromptTokenCount        int `json:"promptTokenCount"`
+	CandidatesTokenCount    int `json:"candidatesTokenCount"`
+	TotalTokenCount         int `json:"totalTokenCount"`
+	CachedContentTokenCount int `json:"cachedContentTokenCount"`
+}
 
 // RequestSample records a discrete timestamped request sample used for rolling window metrics.
 type RequestSample struct {
@@ -59,6 +68,7 @@ type GatewayState struct {
 	HasDeprecatedModels  bool
 	DeprecatedModels     []string
 	BaselineMajorVersion int
+	OnCompletion         func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
 }
 
 // DiskState defines the JSON schema for atomic state persistence in ~/.gemtop-state.json.
@@ -73,14 +83,30 @@ type DiskState struct {
 	Total5xx  int            `json:"total5xx"`
 }
 
-// saveDiskState writes gateway metrics to disk atomically with permissions 0600.
-func saveDiskState(state *GatewayState) {
+// NewGatewayState instantiates a fresh GatewayState instance.
+func NewGatewayState(profile, sortBy string, driftDetected bool, driftLegacyModels []string, driftBaselineMajor int) *GatewayState {
+	return &GatewayState{
+		Models:               make(map[string]*ModelStats),
+		StartTime:            time.Now(),
+		SortBy:               sortBy,
+		CurrentProfile:       profile,
+		HasDeprecatedModels:  driftDetected,
+		DeprecatedModels:     driftLegacyModels,
+		BaselineMajorVersion: driftBaselineMajor,
+	}
+}
+
+// SaveDiskState writes gateway metrics to disk atomically with permissions 0600.
+func SaveDiskState(state *GatewayState, stateFile string, loc *time.Location) error {
 	if stateFile == "" {
-		return
+		return nil
+	}
+	if loc == nil {
+		loc = time.UTC
 	}
 
 	state.RLock()
-	nowPacific := time.Now().In(pacificLoc)
+	nowPacific := time.Now().In(loc)
 	todayStr := nowPacific.Format("2006-01-02")
 
 	disk := DiskState{
@@ -103,13 +129,17 @@ func saveDiskState(state *GatewayState) {
 
 	data, err := json.MarshalIndent(disk, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
 
 	dir := filepath.Dir(stateFile)
-	tmp, err := os.CreateTemp(dir, ".gemtop-*.tmp")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+
+	tmp, err := os.CreateTemp(dir, ".gemtop-state-*.tmp")
 	if err != nil {
-		return
+		return err
 	}
 	tmpName := tmp.Name()
 	defer func() {
@@ -119,37 +149,30 @@ func saveDiskState(state *GatewayState) {
 	_ = tmp.Chmod(0600)
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return
+		return err
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return
+		return err
 	}
 	if err := tmp.Close(); err != nil {
-		return
+		return err
 	}
-	_ = os.Rename(tmpName, stateFile)
+	return os.Rename(tmpName, stateFile)
 }
 
-// loadDiskState loads prior session statistics from ~/.gemtop-state.json (or legacy ~/.gemtop.json if present).
-func loadDiskState(state *GatewayState) {
+// LoadDiskState loads prior session statistics from ~/.gemtop-state.json (or fallback path).
+func LoadDiskState(state *GatewayState, stateFile string, loc *time.Location) {
 	if stateFile == "" {
 		return
 	}
+	if loc == nil {
+		loc = time.UTC
+	}
+
 	data, err := os.ReadFile(stateFile)
 	if err != nil {
-		// Fallback: check legacy state path if user upgraded
-		legacyPath := expandHome("~/.gemtop.json")
-		if legacyData, legacyErr := os.ReadFile(legacyPath); legacyErr == nil {
-			var legacyDisk DiskState
-			if err := json.Unmarshal(legacyData, &legacyDisk); err == nil && legacyDisk.Date != "" {
-				data = legacyData
-			} else {
-				return
-			}
-		} else {
-			return
-		}
+		return
 	}
 
 	var disk DiskState
@@ -157,7 +180,7 @@ func loadDiskState(state *GatewayState) {
 		return
 	}
 
-	nowPacific := time.Now().In(pacificLoc)
+	nowPacific := time.Now().In(loc)
 	todayStr := nowPacific.Format("2006-01-02")
 	isSameDay := disk.Date == todayStr
 
@@ -183,7 +206,7 @@ func loadDiskState(state *GatewayState) {
 		if isSameDay {
 			m.RPD = rpd
 		} else {
-			m.RPD = 0 // Section 4.3: Daily midnight rollover reset.
+			m.RPD = 0 // Daily midnight rollover reset.
 		}
 		if reqs, ok := disk.TotalReqs[name]; ok {
 			m.TotalReqs = reqs
@@ -194,9 +217,12 @@ func loadDiskState(state *GatewayState) {
 	}
 }
 
-// checkPacificMidnightRollover resets daily RPD counters when Pacific date changes.
-func checkPacificMidnightRollover(state *GatewayState, lastDate *string) {
-	nowPacific := time.Now().In(pacificLoc)
+// CheckPacificMidnightRollover resets daily RPD counters when Pacific date changes.
+func CheckPacificMidnightRollover(state *GatewayState, lastDate *string, loc *time.Location, stateFile string) {
+	if loc == nil {
+		loc = time.UTC
+	}
+	nowPacific := time.Now().In(loc)
 	currentDate := nowPacific.Format("2006-01-02")
 
 	if *lastDate != "" && *lastDate != currentDate {
@@ -205,15 +231,15 @@ func checkPacificMidnightRollover(state *GatewayState, lastDate *string) {
 			m.RPD = 0
 		}
 		state.Unlock()
-		saveDiskState(state)
+		_ = SaveDiskState(state, stateFile, loc)
 	}
 	*lastDate = currentDate
 }
 
-// recordCompletion atomically updates gateway and model metrics for a finished request.
-func (s *GatewayState) recordCompletion(modelName string, statusCode int, usage UsageMetadata, hasUsage bool, retryIn time.Duration, clientErr string) {
+// RecordCompletion atomically updates gateway and model metrics for a finished request.
+func (s *GatewayState) RecordCompletion(modelName string, statusCode int, usage UsageMetadata, hasUsage bool, retryIn time.Duration, clientErr string) {
+	var onComplete func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
 	s.Lock()
-	defer s.Unlock()
 
 	now := time.Now()
 
@@ -239,7 +265,7 @@ func (s *GatewayState) recordCompletion(modelName string, statusCode int, usage 
 	const maxTrackedModels = 64
 	m, exists := s.Models[modelName]
 	if !exists {
-		// Section 5.6: Bounded model map cardinality prevents memory exhaustion.
+		// Bounded model map cardinality prevents memory exhaustion.
 		if len(s.Models) >= maxTrackedModels {
 			var oldestName string
 			var oldestTime time.Time
@@ -279,10 +305,16 @@ func (s *GatewayState) recordCompletion(modelName string, statusCode int, usage 
 	}
 	m.WindowHistory = append(m.WindowHistory, sample)
 	m.History5m = append(m.History5m, sample)
+	onComplete = s.OnCompletion
+	s.Unlock()
+
+	if onComplete != nil {
+		onComplete(modelName, statusCode, usage, hasUsage)
+	}
 }
 
-// recalculateWindows refreshes rolling 60-second and 5-minute sliding metrics.
-func (s *GatewayState) recalculateWindows(now time.Time) {
+// RecalculateWindows refreshes rolling 60-second and 5-minute sliding metrics.
+func (s *GatewayState) RecalculateWindows(now time.Time) {
 	s.Lock()
 	defer s.Unlock()
 
@@ -329,48 +361,4 @@ func (s *GatewayState) recalculateWindows(now time.Time) {
 			m.ChurnPercent = 0.0
 		}
 	}
-}
-
-// printPlainLog logs timestamped metrics formatted for screen reader accessibility.
-func (s *GatewayState) printPlainLog(modelName string, statusCode int, _ UsageMetadata, _ bool) {
-	s.RLock()
-	profName := s.CurrentProfile
-	rpm := 0
-	tpm := 0
-	rpd := 0
-	if m := s.Models[modelName]; m != nil {
-		rpm = m.RPM
-		tpm = m.TPM
-		rpd = m.RPD
-	}
-	s.RUnlock()
-
-	limits := getLimitsForModel(profName, modelName)
-	nowStr := time.Now().Format("15:04:05")
-
-	rpmPct := 0
-	if limits.RPM > 0 {
-		rpmPct = int(float64(rpm) / float64(limits.RPM) * 100)
-	}
-	tpmPct := 0
-	if limits.TPM > 0 {
-		tpmPct = int(float64(tpm) / float64(limits.TPM) * 100)
-	}
-
-	status := "OK"
-	if rpmPct >= 90 || tpmPct >= 90 {
-		status = "CRIT ! NEAR LIMIT"
-	} else if rpmPct >= 80 || tpmPct >= 80 {
-		status = "WARN"
-	}
-
-	fmt.Printf("[%s] %s: %d/%d RPM (%d%%), %s/%s TPM (%d%%), RPD: %d/%s. Status: %s. (HTTP %d)\n",
-		nowStr,
-		modelName,
-		rpm, limits.RPM, rpmPct,
-		formatCount(tpm), formatCount(limits.TPM), tpmPct,
-		rpd, formatRPD(limits.RPD),
-		status,
-		statusCode,
-	)
 }

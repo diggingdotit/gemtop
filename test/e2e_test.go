@@ -1,4 +1,4 @@
-package main
+package test
 
 import (
 	"bytes"
@@ -12,6 +12,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"gemtop/internal/config"
+	"gemtop/internal/proxy"
+	"gemtop/internal/stats"
+	"gemtop/internal/tui"
 )
 
 // TestE2EProxyPipeline tests the full reverse proxy pipeline with a mock upstream server:
@@ -83,23 +88,23 @@ func TestE2EProxyPipeline(t *testing.T) {
 	defer upstream.Close()
 
 	// Initialize GatewayState
-	state := &GatewayState{
-		Models:         make(map[string]*ModelStats),
+	state := &stats.GatewayState{
+		Models:         make(map[string]*stats.ModelStats),
 		StartTime:      time.Now(),
 		SortBy:         "tokens",
 		CurrentProfile: "paid",
 	}
 
 	upstreamURL, _ := url.Parse(upstream.URL)
-	proxy := newGatewayReverseProxy(upstreamURL, 10*time.Second, state)
+	proxyHandler := proxy.NewGatewayReverseProxy(upstreamURL, 10*time.Second, state)
 
 	// Create test HTTP server with full gemtop host & origin guards matching main.go
 	proxyServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-		if !isAllowedHost(req.Host) {
+		if !proxy.IsAllowedHost(req.Host) {
 			http.Error(rw, "Forbidden: Invalid Host Header (gemtop loopback guard)", http.StatusForbidden)
 			return
 		}
-		if origin := req.Header.Get("Origin"); origin != "" && !isAllowedOrigin(origin) {
+		if origin := req.Header.Get("Origin"); origin != "" && !proxy.IsAllowedOrigin(origin) {
 			http.Error(rw, "Forbidden: Cross-origin request blocked by gemtop security policy", http.StatusForbidden)
 			return
 		}
@@ -107,7 +112,7 @@ func TestE2EProxyPipeline(t *testing.T) {
 			http.Error(rw, "Forbidden: Cross-site request blocked by gemtop security policy", http.StatusForbidden)
 			return
 		}
-		proxy.ServeHTTP(rw, req)
+		proxyHandler.ServeHTTP(rw, req)
 	}))
 	defer proxyServer.Close()
 
@@ -245,7 +250,7 @@ func TestE2EProxyPipeline(t *testing.T) {
 // TestSecurityHostHeaderGuard tests DNS rebinding and Host header validation.
 func TestSecurityHostHeaderGuard(t *testing.T) {
 	handler := http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-		if !isAllowedHost(req.Host) {
+		if !proxy.IsAllowedHost(req.Host) {
 			http.Error(rw, "Forbidden: Invalid Host Header (gemtop loopback guard)", http.StatusForbidden)
 			return
 		}
@@ -291,11 +296,11 @@ func TestLargeTailBufferBoundedSafety(t *testing.T) {
 	fullData := append(largePrefix, trailingJSON...)
 
 	reader := io.NopCloser(bytes.NewReader(fullData))
-	state := &GatewayState{
-		Models: make(map[string]*ModelStats),
+	state := &stats.GatewayState{
+		Models: make(map[string]*stats.ModelStats),
 	}
 
-	inspecting := newInspectingReadCloser(reader, http.StatusOK, "gemini-3.8-flash", http.Header{}, state)
+	inspecting := proxy.NewInspectingReadCloser(reader, http.StatusOK, "gemini-3.8-flash", http.Header{}, state)
 
 	buf := make([]byte, 8192)
 	totalRead := 0
@@ -309,18 +314,16 @@ func TestLargeTailBufferBoundedSafety(t *testing.T) {
 			t.Fatalf("unexpected read error: %v", err)
 		}
 	}
+
+	tailLen := inspecting.TailBufferLen()
 	_ = inspecting.Close()
 
 	if totalRead != len(fullData) {
 		t.Errorf("total read = %d; want %d", totalRead, len(fullData))
 	}
 
-	// Verify tail buffer length is bounded to maxTailBuf (64 KB)
-	inspecting.mu.Lock()
-	tailLen := len(inspecting.tailBuf)
-	inspecting.mu.Unlock()
-
-	if tailLen > maxTailBuf {
+	// Verify tail buffer length is bounded to MaxTailBuf (64 KB)
+	if tailLen > proxy.MaxTailBuf {
 		t.Errorf("tail buffer exceeded 64 KB limit: length = %d", tailLen)
 	}
 
@@ -352,14 +355,15 @@ func TestCustomProfilesLoading(t *testing.T) {
 		t.Fatalf("failed to write custom profile: %v", err)
 	}
 
-	loadCustomProfiles(profileFile)
+	config.InitProfiles()
+	config.LoadCustomProfiles(profileFile)
 
-	limitsFlash := getLimitsForModel("ai-course-uk", "gemini-3.8-flash")
+	limitsFlash := config.GetLimitsForModel("ai-course-uk", "gemini-3.8-flash")
 	if limitsFlash.RPM != 60 || limitsFlash.TPM != 3000000 || limitsFlash.RPD != 4000 {
 		t.Errorf("custom profile for flash failed: %+v", limitsFlash)
 	}
 
-	limitsPro := getLimitsForModel("ai-course-uk", "gemini-3.1-pro-preview")
+	limitsPro := config.GetLimitsForModel("ai-course-uk", "gemini-3.1-pro-preview")
 	if limitsPro.RPM != 15 || limitsPro.TPM != 1000000 || limitsPro.RPD != 500 {
 		t.Errorf("custom profile for pro failed: %+v", limitsPro)
 	}
@@ -368,12 +372,11 @@ func TestCustomProfilesLoading(t *testing.T) {
 // TestPacificMidnightRollover verifies the Pacific time date boundary rollover resets RPD.
 func TestPacificMidnightRollover(t *testing.T) {
 	loc, _ := time.LoadLocation("America/Los_Angeles")
-	pacificLoc = loc
 
-	state := &GatewayState{
-		Models: make(map[string]*ModelStats),
+	state := &stats.GatewayState{
+		Models: make(map[string]*stats.ModelStats),
 	}
-	state.Models["gemini-3.8-flash"] = &ModelStats{
+	state.Models["gemini-3.8-flash"] = &stats.ModelStats{
 		Name: "gemini-3.8-flash",
 		RPD:  150,
 	}
@@ -382,7 +385,7 @@ func TestPacificMidnightRollover(t *testing.T) {
 	lastDate := "2026-10-08"
 
 	// When current date is evaluated, it should detect rollover and reset RPD to 0
-	checkPacificMidnightRollover(state, &lastDate)
+	stats.CheckPacificMidnightRollover(state, &lastDate, loc, "")
 
 	state.RLock()
 	if state.Models["gemini-3.8-flash"].RPD != 0 {
@@ -393,31 +396,22 @@ func TestPacificMidnightRollover(t *testing.T) {
 
 // TestPlainScreenReaderMode verifies output format for -plain flag.
 func TestPlainScreenReaderMode(t *testing.T) {
-	state := &GatewayState{
-		Models:         make(map[string]*ModelStats),
+	config.InitProfiles()
+
+	state := &stats.GatewayState{
+		Models:         make(map[string]*stats.ModelStats),
 		CurrentProfile: "free",
 	}
 
-	state.Models["gemini-3.8-flash"] = &ModelStats{
+	state.Models["gemini-3.8-flash"] = &stats.ModelStats{
 		Name: "gemini-3.8-flash",
 		RPM:  12,
 		TPM:  1100000,
 		RPD:  1120,
 	}
 
-	// Redirect stdout to inspect format
-	r, w, _ := os.Pipe()
-	oldStdout := os.Stdout
-	os.Stdout = w
-
-	usage := UsageMetadata{PromptTokenCount: 10, CandidatesTokenCount: 15, TotalTokenCount: 25}
-	state.printPlainLog("gemini-3.8-flash", 200, usage, true)
-
-	_ = w.Close()
-	os.Stdout = oldStdout
-
 	var out bytes.Buffer
-	_, _ = io.Copy(&out, r)
+	tui.FprintPlainLog(&out, state, "gemini-3.8-flash", 200)
 	outputStr := out.String()
 
 	// Verify format matches Section 6.5: [12:15:00] gemini-3.8-flash: 12/15 RPM (80%), ... Status: WARN.
@@ -428,27 +422,27 @@ func TestPlainScreenReaderMode(t *testing.T) {
 
 // TestLayoutRendersWithoutCrash verifies TUI string templates compile and render cleanly.
 func TestLayoutRendersWithoutCrash(t *testing.T) {
-	state := &GatewayState{
-		Models:         make(map[string]*ModelStats),
+	state := &stats.GatewayState{
+		Models:         make(map[string]*stats.ModelStats),
 		CurrentProfile: "ai-course-uk",
 		StartTime:      time.Now().Add(-1 * time.Hour),
 		SortBy:         "tokens",
 	}
 
 	// Empty state
-	empty := renderEmptyState(state, 8080)
+	empty := tui.RenderEmptyState(state, 8080)
 	if !strings.Contains(empty, "gemtop") || !strings.Contains(empty, "Ready for traffic") {
 		t.Errorf("empty state render failure: %s", empty)
 	}
 
 	// Help overlay
-	help := renderHelpOverlay()
+	help := tui.RenderHelpOverlay()
 	if !strings.Contains(help, "HELP & METRIC DEFINITIONS") {
 		t.Errorf("help overlay render failure: %s", help)
 	}
 
 	// Active state with models
-	state.Models["gemini-3.8-flash"] = &ModelStats{
+	state.Models["gemini-3.8-flash"] = &stats.ModelStats{
 		Name:          "gemini-3.8-flash",
 		LastSeen:      time.Now(),
 		TotalReqs:     1420,
@@ -460,11 +454,11 @@ func TestLayoutRendersWithoutCrash(t *testing.T) {
 		TPM:           550000,
 		RPD:           1120,
 		ChurnPercent:  18.0,
-		WindowHistory: []RequestSample{{Timestamp: time.Now(), Tokens: 1000}},
-		History5m:     []RequestSample{{Timestamp: time.Now(), Tokens: 1000}},
+		WindowHistory: []stats.RequestSample{{Timestamp: time.Now(), Tokens: 1000}},
+		History5m:     []stats.RequestSample{{Timestamp: time.Now(), Tokens: 1000}},
 	}
 
-	active := renderActiveDashboard(state, 8080)
+	active := tui.RenderActiveDashboard(state, 8080)
 	if (!strings.Contains(active, "TOP 2 ACTIVE MODELS") && !strings.Contains(active, "TOP 3 ACTIVE MODELS")) || !strings.Contains(active, "AGGREGATE TOTALS") {
 		t.Errorf("active dashboard render failure: %s", active)
 	}

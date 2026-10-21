@@ -1,23 +1,22 @@
-package main
+package config
 
 import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
 func TestProfileOverrides(t *testing.T) {
-	cfg, err := loadAppConfig("nonexistent-file.json")
+	cfg, err := LoadAppConfig("nonexistent-file.json")
 	if err != nil {
 		t.Fatalf("failed to load default config: %v", err)
 	}
-	appConfig = *cfg
-	initProfiles()
-	applyOverride("paid", "gemini-3.8-flash:rpm=45,tpm=3000000,rpd=5000")
+	SetCurrentAppConfig(*cfg)
+	InitProfiles()
+	ApplyOverride("paid", "gemini-3.8-flash:rpm=45,tpm=3000000,rpd=5000")
 
-	limits := getLimitsForModel("paid", "gemini-3.8-flash")
+	limits := GetLimitsForModel("paid", "gemini-3.8-flash")
 	if limits.RPM != 45 {
 		t.Errorf("expected RPM 45, got %d", limits.RPM)
 	}
@@ -30,7 +29,7 @@ func TestProfileOverrides(t *testing.T) {
 }
 
 func TestLoadAppConfigEmbeddedDefaults(t *testing.T) {
-	cfg, err := loadAppConfig("/nonexistent/path/to/.gemtop.json")
+	cfg, err := LoadAppConfig("/nonexistent/path/to/.gemtop.json")
 	if err != nil {
 		t.Fatalf("unexpected error loading embedded config: %v", err)
 	}
@@ -95,7 +94,7 @@ func TestLoadAppConfigUserFileOverlay(t *testing.T) {
 		t.Fatalf("failed to write test config file: %v", err)
 	}
 
-	cfg, err := loadAppConfig(customPath)
+	cfg, err := LoadAppConfig(customPath)
 	if err != nil {
 		t.Fatalf("failed to load custom app config: %v", err)
 	}
@@ -138,29 +137,18 @@ func TestConfigurationDriftDetector(t *testing.T) {
 		t.Fatalf("failed to write legacy test config: %v", err)
 	}
 
-	_, err := loadAppConfig(legacyConfigPath)
+	_, err := LoadAppConfig(legacyConfigPath)
 	if err != nil {
 		t.Fatalf("failed to load app config: %v", err)
 	}
 
-	if !driftDetected {
+	detected, legacyModels, _ := GetDriftStatus()
+	if !detected {
 		t.Errorf("expected driftDetected to be true when legacy models are configured")
 	}
 
-	if len(driftLegacyModels) == 0 || driftLegacyModels[0] != "gemini-1.5-flash" {
-		t.Errorf("expected driftLegacyModels to contain 'gemini-1.5-flash', got: %v", driftLegacyModels)
-	}
-
-	state := &GatewayState{
-		CurrentProfile:       "custom",
-		HasDeprecatedModels:  driftDetected,
-		DeprecatedModels:     driftLegacyModels,
-		BaselineMajorVersion: driftBaselineMajor,
-	}
-
-	emptyOutput := renderEmptyState(state, 8080)
-	if !strings.Contains(emptyOutput, "Notice: Your ~/.gemtop.json contains legacy models") {
-		t.Errorf("expected empty state output to contain drift notice, got: %s", emptyOutput)
+	if len(legacyModels) == 0 || legacyModels[0] != "gemini-1.5-flash" {
+		t.Errorf("expected driftLegacyModels to contain 'gemini-1.5-flash', got: %v", legacyModels)
 	}
 }
 
@@ -186,8 +174,8 @@ func TestSaveAppConfigAtomicWrite(t *testing.T) {
 		},
 	}
 
-	if err := saveAppConfig(cfg, configPath); err != nil {
-		t.Fatalf("saveAppConfig failed: %v", err)
+	if err := SaveAppConfig(cfg, configPath); err != nil {
+		t.Fatalf("SaveAppConfig failed: %v", err)
 	}
 
 	// Verify file permissions (0600)
@@ -265,16 +253,17 @@ func TestSaveAppConfigNonDestructiveDrift(t *testing.T) {
 		},
 	}
 
-	if err := saveAppConfig(cfg, configPath); err != nil {
-		t.Fatalf("saveAppConfig failed: %v", err)
+	if err := SaveAppConfig(cfg, configPath); err != nil {
+		t.Fatalf("SaveAppConfig failed: %v", err)
 	}
 
 	// Verify embedded baseline defaults remain intact
-	loadedCfg, err := loadAppConfig(configPath)
+	loadedCfg, err := LoadAppConfig(configPath)
 	if err != nil {
-		t.Fatalf("loadAppConfig failed after save: %v", err)
+		t.Fatalf("LoadAppConfig failed after save: %v", err)
 	}
 
+	_, _, driftBaselineMajor := GetDriftStatus()
 	if driftBaselineMajor != 3 {
 		t.Errorf("expected driftBaselineMajor to remain 3, got %d", driftBaselineMajor)
 	}
@@ -287,7 +276,7 @@ func TestSaveAppConfigNonDestructiveDrift(t *testing.T) {
 func TestEnsureSecureConfigPermissions(t *testing.T) {
 	// Test missing file scenario
 	missingPath := filepath.Join(t.TempDir(), "nonexistent.json")
-	if err := ensureSecureConfigPermissions(missingPath); err != nil {
+	if err := EnsureSecureConfigPermissions(missingPath); err != nil {
 		t.Errorf("expected no error for nonexistent file, got: %v", err)
 	}
 
@@ -304,9 +293,9 @@ func TestEnsureSecureConfigPermissions(t *testing.T) {
 		t.Fatalf("expected initial permissions 0644, got %04o (err: %v)", info.Mode().Perm(), err)
 	}
 
-	// Run ensureSecureConfigPermissions
-	if err := ensureSecureConfigPermissions(configPath); err != nil {
-		t.Fatalf("ensureSecureConfigPermissions failed: %v", err)
+	// Run EnsureSecureConfigPermissions
+	if err := EnsureSecureConfigPermissions(configPath); err != nil {
+		t.Fatalf("EnsureSecureConfigPermissions failed: %v", err)
 	}
 
 	// Verify permissions were tightened to 0600
@@ -352,9 +341,9 @@ func TestExtractGeminiMajorVersion(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := extractGeminiMajorVersion(tt.input)
+			got := ExtractGeminiMajorVersion(tt.input)
 			if got != tt.expected {
-				t.Errorf("extractGeminiMajorVersion(%q) = %d; want %d", tt.input, got, tt.expected)
+				t.Errorf("ExtractGeminiMajorVersion(%q) = %d; want %d", tt.input, got, tt.expected)
 			}
 		})
 	}
@@ -362,7 +351,7 @@ func TestExtractGeminiMajorVersion(t *testing.T) {
 
 func TestTimeoutConfiguration(t *testing.T) {
 	// Test default embedded timeout is 60s
-	cfg, err := loadAppConfig("/nonexistent/path")
+	cfg, err := LoadAppConfig("/nonexistent/path")
 	if err != nil {
 		t.Fatalf("failed to load embedded config: %v", err)
 	}
@@ -378,7 +367,7 @@ func TestTimeoutConfiguration(t *testing.T) {
 		t.Fatalf("failed to write custom config: %v", err)
 	}
 
-	customCfg, err := loadAppConfig(customPath)
+	customCfg, err := LoadAppConfig(customPath)
 	if err != nil {
 		t.Fatalf("failed to load custom config: %v", err)
 	}

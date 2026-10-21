@@ -1,6 +1,6 @@
 # Go build artifacts
-gemtop
-gemtop-*
+/gemtop
+/gemtop-*
 dist/
 *.exe
 *.test

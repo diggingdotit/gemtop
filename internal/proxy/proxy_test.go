@@ -1,4 +1,4 @@
-package main
+package proxy
 
 import (
 	"net/http"
@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gemtop/internal/stats"
 )
 
 func TestResolveModelName(t *testing.T) {
@@ -27,9 +29,9 @@ func TestResolveModelName(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		got := resolveModelName(tt.path)
+		got := ResolveModelName(tt.path)
 		if got != tt.expected {
-			t.Errorf("resolveModelName(%q) = %q; want %q", tt.path, got, tt.expected)
+			t.Errorf("ResolveModelName(%q) = %q; want %q", tt.path, got, tt.expected)
 		}
 	}
 }
@@ -46,7 +48,7 @@ func TestExtractUsageMetadata(t *testing.T) {
 		}
 	}`)
 
-	meta, ok := extractUsageMetadata(stdJSON)
+	meta, ok := ExtractUsageMetadata(stdJSON)
 	if !ok {
 		t.Fatalf("expected usageMetadata to be found in stdJSON")
 	}
@@ -56,7 +58,7 @@ func TestExtractUsageMetadata(t *testing.T) {
 
 	// SSE chunk
 	sseChunk := []byte("data: {\"usageMetadata\": {\"promptTokenCount\": 100, \"candidatesTokenCount\": 200, \"totalTokenCount\": 300, \"cachedContentTokenCount\": 0}}\n\n")
-	metaSSE, okSSE := extractUsageMetadata(sseChunk)
+	metaSSE, okSSE := ExtractUsageMetadata(sseChunk)
 	if !okSSE {
 		t.Fatalf("expected usageMetadata in SSE chunk")
 	}
@@ -66,7 +68,7 @@ func TestExtractUsageMetadata(t *testing.T) {
 
 	// No usage
 	noUsage := []byte(`{"candidates": [{"text": "Just content"}]}`)
-	_, okNone := extractUsageMetadata(noUsage)
+	_, okNone := ExtractUsageMetadata(noUsage)
 	if okNone {
 		t.Errorf("expected no metadata found")
 	}
@@ -80,7 +82,7 @@ func TestExtractErrorMessage(t *testing.T) {
 			"status": "PERMISSION_DENIED"
 		}
 	}`)
-	msg := extractErrorMessage(errBody, 403)
+	msg := ExtractErrorMessage(errBody, 403)
 	if !strings.Contains(msg, "API key not valid") {
 		t.Errorf("expected error message to contain API key not valid, got: %s", msg)
 	}
@@ -100,7 +102,7 @@ func TestIsAllowedHost(t *testing.T) {
 		"[::1]:8080",
 	}
 	for _, h := range allowed {
-		if !isAllowedHost(h) {
+		if !IsAllowedHost(h) {
 			t.Errorf("expected host %q to be allowed", h)
 		}
 	}
@@ -114,23 +116,22 @@ func TestIsAllowedHost(t *testing.T) {
 		"attacker.localhost",
 	}
 	for _, h := range forbidden {
-		if isAllowedHost(h) {
+		if IsAllowedHost(h) {
 			t.Errorf("expected host %q to be forbidden", h)
 		}
 	}
 
 	// Test custom allowed hosts support
-	appConfig.AllowedHosts = []string{"my-dev-workstation.local", "192.168.1.50"}
-	if !isAllowedHost("my-dev-workstation.local") {
+	customAllowed := []string{"my-dev-workstation.local", "192.168.1.50"}
+	if !IsAllowedHost("my-dev-workstation.local", customAllowed) {
 		t.Errorf("expected configured custom host to be allowed")
 	}
-	if !isAllowedHost("192.168.1.50:8080") {
+	if !IsAllowedHost("192.168.1.50:8080", customAllowed) {
 		t.Errorf("expected configured custom IP host to be allowed")
 	}
-	if isAllowedHost("unauthorized.domain.local") {
+	if IsAllowedHost("unauthorized.domain.local", customAllowed) {
 		t.Errorf("expected unauthorized host to still be forbidden")
 	}
-	appConfig.AllowedHosts = nil // Reset
 }
 
 func TestIsAllowedOrigin(t *testing.T) {
@@ -143,7 +144,7 @@ func TestIsAllowedOrigin(t *testing.T) {
 		"http://[::1]:5173",
 	}
 	for _, o := range allowed {
-		if !isAllowedOrigin(o) {
+		if !IsAllowedOrigin(o) {
 			t.Errorf("expected origin %q to be allowed", o)
 		}
 	}
@@ -156,7 +157,7 @@ func TestIsAllowedOrigin(t *testing.T) {
 		"http://192.168.1.1:8080",
 	}
 	for _, o := range forbidden {
-		if isAllowedOrigin(o) {
+		if IsAllowedOrigin(o) {
 			t.Errorf("expected origin %q to be forbidden", o)
 		}
 	}
@@ -164,7 +165,7 @@ func TestIsAllowedOrigin(t *testing.T) {
 
 func TestSanitizeURL(t *testing.T) {
 	raw := "https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSySecret12345&alt=json"
-	sanitized := sanitizeURL(raw)
+	sanitized := SanitizeURL(raw)
 	if strings.Contains(sanitized, "AIzaSySecret12345") {
 		t.Errorf("expected secret to be redacted, got: %s", sanitized)
 	}
@@ -191,7 +192,7 @@ func TestAmbientAPIKeyInjection(t *testing.T) {
 	proxy.Director = func(req *http.Request) {
 		director(req)
 		if req.URL.Query().Get("key") == "" && req.Header.Get("x-goog-api-key") == "" && req.Header.Get("Authorization") == "" {
-			if isAllowedOrigin(req.Header.Get("Origin")) && req.Header.Get("Sec-Fetch-Site") != "cross-site" {
+			if IsAllowedOrigin(req.Header.Get("Origin")) && req.Header.Get("Sec-Fetch-Site") != "cross-site" {
 				if envKey := os.Getenv("GEMINI_API_KEY"); envKey != "" {
 					req.Header.Set("x-goog-api-key", envKey)
 				}
@@ -230,16 +231,14 @@ func TestAmbientAPIKeyInjection(t *testing.T) {
 }
 
 func TestProxyErrorHandler(t *testing.T) {
-	state := &GatewayState{
-		Models: make(map[string]*ModelStats),
-	}
+	state := stats.NewGatewayState("paid", "tokens", false, nil, 3)
 
 	deadBackend, _ := url.Parse("http://127.0.0.1:59999") // closed port
 	proxy := httputil.NewSingleHostReverseProxy(deadBackend)
 	proxy.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, _ error) {
 		state.Lock()
 		state.Total5xx++
-		sanitizedURL := sanitizeURL(req.URL.String())
+		sanitizedURL := SanitizeURL(req.URL.String())
 		state.LastClientError = "502 Bad Gateway (" + sanitizedURL + ")"
 		state.LastClientTime = time.Now()
 		state.Unlock()
@@ -286,14 +285,11 @@ func TestNewGatewayReverseProxyRewrite(t *testing.T) {
 	defer backend.Close()
 
 	u, _ := url.Parse(backend.URL)
-	state := &GatewayState{
-		Models:         make(map[string]*ModelStats),
-		CurrentProfile: "paid",
-	}
+	state := stats.NewGatewayState("paid", "tokens", false, nil, 3)
 
 	t.Setenv("GEMINI_API_KEY", "rewrite-test-key-54321")
 
-	proxy := newGatewayReverseProxy(u, 10*time.Second, state)
+	proxy := NewGatewayReverseProxy(u, 10*time.Second, state)
 	frontend := httptest.NewServer(proxy)
 	defer frontend.Close()
 

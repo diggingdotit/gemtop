@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,9 +21,15 @@ import (
 
 	// Embed IANA timezone database to support Pacific midnight rollover evaluations.
 	_ "time/tzdata"
+
+	"gemtop/internal/config"
+	"gemtop/internal/proxy"
+	"gemtop/internal/stats"
+	"gemtop/internal/terminal"
+	"gemtop/internal/tui"
 )
 
-// Global configuration flags and runtime state.
+// Global configuration flags.
 var (
 	flagPort         = flag.Int("port", 0, "Local loopback port (localhost:<port>)")
 	flagProfile      = flag.String("profile", "", "Active quota profile (paid, free, or custom profile name)")
@@ -39,11 +44,6 @@ var (
 	flagAutoPort     = flag.Bool("auto-port", false, "Automatically bind to the next available loopback port if target port is already in use")
 	flagVersion      = flag.Bool("version", false, "Print gemtop version and exit")
 	flagV            = flag.Bool("v", false, "Print gemtop version and exit (shorthand)")
-
-	keySanitizer = regexp.MustCompile(`([?&]key=)[^&]+`)
-	pacificLoc   *time.Location
-	stateFile    string
-	colorEnabled = true
 )
 
 // main initializes the gateway, starts the HTTP reverse proxy, and runs the TUI loop.
@@ -51,34 +51,35 @@ func main() {
 	flag.Parse()
 
 	if *flagVersion || *flagV {
-		fmt.Printf("gemtop v%s\n", appVersion)
+		fmt.Printf("gemtop v%s\n", config.AppVersion)
 		return
 	}
 
 	// Section 6.3: NO_COLOR Compliance.
 	if os.Getenv("NO_COLOR") != "" || *flagNoColor {
-		colorEnabled = false
+		tui.SetColorEnabled(false)
 	}
 
 	// Section 4.3: America/Los_Angeles Pacific Time location for midnight rollover.
-	var err error
-	pacificLoc, err = time.LoadLocation("America/Los_Angeles")
+	pacificLoc, err := time.LoadLocation("America/Los_Angeles")
 	if err != nil {
 		pacificLoc = time.FixedZone("PST", -8*3600)
 	}
 
 	// Load unified hybrid configuration (Embedded Defaults + ~/.gemtop.json overlay)
-	cfg, cfgErr := loadAppConfig(*flagConfigFile)
+	cfg, cfgErr := config.LoadAppConfig(*flagConfigFile)
 	if cfgErr != nil {
 		log.Printf("Warning: failed to load config: %v", cfgErr)
-		var defaultCfg AppConfig
-		_ = json.Unmarshal([]byte(defaultConfigJSON), &defaultCfg)
+		var defaultCfg config.AppConfig
+		_ = json.Unmarshal([]byte(config.DefaultConfigJSON), &defaultCfg)
 		cfg = &defaultCfg
 	}
-	appConfig = *cfg
+	config.SetCurrentAppConfig(*cfg)
+
+	driftDetected, driftLegacyModels, driftBaselineMajor := config.GetDriftStatus()
 
 	// Apply CLI flag overrides over config file settings (standard precedence)
-	port := appConfig.Port
+	port := cfg.Port
 	if *flagPort > 0 {
 		port = *flagPort
 	}
@@ -113,7 +114,7 @@ func main() {
 		log.Fatalf("Failed to bind on %s: %v", addr, err)
 	}
 
-	activeProfile := appConfig.DefaultProfile
+	activeProfile := cfg.DefaultProfile
 	if *flagProfile != "" {
 		activeProfile = *flagProfile
 	}
@@ -121,7 +122,7 @@ func main() {
 		activeProfile = "paid"
 	}
 
-	targetStr := appConfig.Target
+	targetStr := cfg.Target
 	if *flagTarget != "" {
 		targetStr = *flagTarget
 	}
@@ -129,20 +130,20 @@ func main() {
 		targetStr = "https://generativelanguage.googleapis.com"
 	}
 
-	initProfiles()
-	loadCustomProfiles(*flagProfilesFile)
-	applyOverride(activeProfile, *flagOverride)
+	config.InitProfiles()
+	config.LoadCustomProfiles(*flagProfilesFile)
+	config.ApplyOverride(activeProfile, *flagOverride)
 
 	// Multi-instance state isolation: defaults to ~/.gemtop-state.json (or ~/.gemtop-state-<port>.json for non-default ports)
-	stateFile = resolveStateFilePath(*flagStateFile, port)
+	stateFilePath := config.ResolveStateFilePath(*flagStateFile, port)
 
 	sortByMetric := "tokens"
-	if appConfig.DefaultSortBy != "" {
-		sortByMetric = appConfig.DefaultSortBy
+	if cfg.DefaultSortBy != "" {
+		sortByMetric = cfg.DefaultSortBy
 	}
 
-	gatewayState := &GatewayState{
-		Models:               make(map[string]*ModelStats),
+	gatewayState := &stats.GatewayState{
+		Models:               make(map[string]*stats.ModelStats),
 		StartTime:            time.Now(),
 		SortBy:               sortByMetric,
 		CurrentProfile:       activeProfile,
@@ -151,7 +152,13 @@ func main() {
 		BaselineMajorVersion: driftBaselineMajor,
 	}
 
-	loadDiskState(gatewayState)
+	stats.LoadDiskState(gatewayState, stateFilePath, pacificLoc)
+
+	if *flagPlain {
+		gatewayState.OnCompletion = func(model string, statusCode int, _ stats.UsageMetadata, _ bool) {
+			tui.PrintPlainLog(gatewayState, model, statusCode)
+		}
+	}
 
 	targetURL, err := url.Parse(targetStr)
 	if err != nil {
@@ -162,23 +169,23 @@ func main() {
 	}
 
 	timeoutSec := 60
-	if appConfig.TimeoutSeconds > 0 {
-		timeoutSec = appConfig.TimeoutSeconds
+	if cfg.TimeoutSeconds > 0 {
+		timeoutSec = cfg.TimeoutSeconds
 	}
 	if *flagTimeout > 0 {
 		timeoutSec = *flagTimeout
 	}
 
-	proxy := newGatewayReverseProxy(targetURL, time.Duration(timeoutSec)*time.Second, gatewayState)
+	proxyHandler := proxy.NewGatewayReverseProxy(targetURL, time.Duration(timeoutSec)*time.Second, gatewayState, config.GetProfileAPIKey)
 
 	handler := http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		// Section 5.2: Host header validation (DNS rebinding guard).
-		if !isAllowedHost(req.Host) {
+		if !proxy.IsAllowedHost(req.Host, cfg.AllowedHosts) {
 			http.Error(rw, "Forbidden: Invalid Host Header (gemtop loopback guard)", http.StatusForbidden)
 			return
 		}
 		// Section 5.3: Origin validation (Anti-CSRF / Drive-by cross-site attack guard).
-		if origin := req.Header.Get("Origin"); origin != "" && !isAllowedOrigin(origin) {
+		if origin := req.Header.Get("Origin"); origin != "" && !proxy.IsAllowedOrigin(origin) {
 			http.Error(rw, "Forbidden: Cross-origin request blocked by gemtop security policy", http.StatusForbidden)
 			return
 		}
@@ -187,7 +194,7 @@ func main() {
 			http.Error(rw, "Forbidden: Cross-site request blocked by gemtop security policy", http.StatusForbidden)
 			return
 		}
-		proxy.ServeHTTP(rw, req)
+		proxyHandler.ServeHTTP(rw, req)
 	})
 
 	// Section 5.7: HTTP server timeout hardening against slow connection starvation.
@@ -219,7 +226,7 @@ func main() {
 		// If a second termination signal arrives while shutting down, force terminal restoration and terminate immediately.
 		<-sigChan
 		if isTerminal && !*flagPlain {
-			restoreTerminal()
+			terminal.RestoreTerminal()
 		}
 		os.Exit(130)
 	}()
@@ -244,17 +251,17 @@ func main() {
 	}()
 
 	if isTerminal && !*flagPlain {
-		if _, err := setRawMode(); err == nil {
-			defer restoreTerminal()
-			defer recoverWithTerminalRestore("main loop", nil)
+		if _, err := terminal.SetRawMode(); err == nil {
+			defer terminal.RestoreTerminal()
+			defer terminal.RecoverWithTerminalRestore("main loop", nil)
 			fmt.Print("\033[?1049h\033[?25l") // Enter alternate screen buffer and hide cursor.
 		}
-		go handleKeypresses(gatewayState, cancel, triggerRender)
+		go tui.HandleKeypresses(gatewayState, cancel, triggerRender)
 	}
 
 	refreshDuration := 1 * time.Second
-	if appConfig.RefreshIntervalMS > 0 {
-		refreshDuration = time.Duration(appConfig.RefreshIntervalMS) * time.Millisecond
+	if cfg.RefreshIntervalMS > 0 {
+		refreshDuration = time.Duration(cfg.RefreshIntervalMS) * time.Millisecond
 	}
 	ticker := time.NewTicker(refreshDuration)
 	defer ticker.Stop()
@@ -273,7 +280,7 @@ func main() {
 		if *flagPlain {
 			return
 		}
-		w, h := getTerminalSize()
+		w, h := terminal.GetTerminalSize()
 		if w < 80 || h < 24 {
 			fmt.Print("\033[H\033[2J")
 			fmt.Printf("[gemtop: Terminal too small (need 80x24, currently %dx%d). Enlarge window or run with -plain]\n", w, h)
@@ -288,27 +295,27 @@ func main() {
 
 		var output string
 		if showQuotas {
-			output = renderQuotaOverlay()
+			output = tui.RenderQuotaOverlay()
 		} else if showHelp {
-			output = renderHelpOverlay()
+			output = tui.RenderHelpOverlay()
 		} else if modelCount == 0 {
-			output = renderEmptyState(gatewayState, port)
+			output = tui.RenderEmptyState(gatewayState, port)
 		} else {
-			output = renderActiveDashboard(gatewayState, port, h)
+			output = tui.RenderActiveDashboard(gatewayState, port, h)
 		}
 
-		fmt.Print("\033[H" + formatScreen(output))
+		fmt.Print("\033[H" + tui.FormatScreen(output))
 	}
 
 	for {
 		select {
 		case <-ctx.Done():
-			saveDiskState(gatewayState)
-			if err := ensureSecureConfigPermissions(); err != nil {
+			_ = stats.SaveDiskState(gatewayState, stateFilePath, pacificLoc)
+			if err := config.EnsureSecureConfigPermissions(*flagConfigFile); err != nil {
 				log.Printf("warning: secure config permissions check: %v", err)
 			}
 			if !*flagPlain && isTerminal {
-				restoreTerminal()
+				terminal.RestoreTerminal()
 			}
 			shutdownCtx, sCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = server.Shutdown(shutdownCtx)
@@ -317,14 +324,14 @@ func main() {
 			return
 
 		case <-flushTicker.C:
-			saveDiskState(gatewayState)
+			_ = stats.SaveDiskState(gatewayState, stateFilePath, pacificLoc)
 
 		case <-triggerRender:
 			renderScreen()
 
 		case now := <-ticker.C:
-			checkPacificMidnightRollover(gatewayState, &lastPacificDate)
-			gatewayState.recalculateWindows(now)
+			stats.CheckPacificMidnightRollover(gatewayState, &lastPacificDate, pacificLoc, stateFilePath)
+			gatewayState.RecalculateWindows(now)
 
 			gatewayState.RLock()
 			isPaused := gatewayState.IsPaused

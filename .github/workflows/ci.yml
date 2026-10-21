@@ -33,5 +33,5 @@ jobs:
 
       - name: Test Build Native Binary
         run: |
-          CGO_ENABLED=0 go build -ldflags="-s -w" -o gemtop .
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o gemtop ./cmd/gemtop
           ./gemtop -help || true

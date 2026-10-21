@@ -35,7 +35,7 @@ git clone https://github.com/placeholder-org/gemtop.git
 cd gemtop
 
 # 2. Build natively using Go (CGO_ENABLED=0)
-go build -ldflags="-s -w" -o gemtop .
+go build -ldflags="-s -w" -o gemtop ./cmd/gemtop
 
 # 3. Launch proxy & terminal dashboard
 ./gemtop

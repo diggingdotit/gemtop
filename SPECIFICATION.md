@@ -12,9 +12,18 @@ A zero-install, real-time terminal capacity monitor, local gateway, and quota go
 * **Dependencies:** Strictly 100% Go standard library (`go.mod` has zero external dependencies; compiles with `CGO_ENABLED=0`).
 * **Target Platforms:** POSIX Unix systems — macOS Apple Silicon (`darwin-arm64`), macOS Intel (`darwin-amd64`), Linux (`linux-amd64`, `linux-arm64`).
 * **License:** Apache License 2.0 (`LICENSE`).
-* **Distribution Mechanics:** Source compilation (`go build -ldflags="-s -w" -o gemtop .`) and pre-compiled standalone Go binary releases accompanied by SHA256 integrity checksums (`checksums.txt`).
+* **Distribution Mechanics:** Source compilation (`go build -ldflags="-s -w" -o gemtop ./cmd/gemtop`) and pre-compiled standalone Go binary releases accompanied by SHA256 integrity checksums (`checksums.txt`).
+* **Standard Go Project Layout (`cmd/`, `internal/`, `test/`):**
+  * `cmd/gemtop/`: Composition root and main application entrypoint (`main.go`, `main_test.go`).
+  * `internal/config/`: Configuration models, embedded defaults, user overlay (`~/.gemtop.json`), drift detector, and permission checks (`0600`).
+  * `internal/proxy/`: Reverse proxy engine (`httputil.ReverseProxy.Rewrite`), bounded 64 KB tail stream tap, host/origin security guards.
+  * `internal/stats/`: In-memory metrics engine, rolling 60s windows, 5m churn tracking, atomic disk persistence with `fsync`, and Pacific midnight rollover.
+  * `internal/terminal/`: POSIX terminal control, dimensions (`TIOCGWINSZ`), raw mode, restore hooks, and terminal string sanitization.
+  * `internal/tui/`: ANSI text UI rendering, WCAG double-encoded status badges, sparklines, screen formatters, and interactive keypress navigation.
+  * `test/`: High-level end-to-end black-box integration tests (`e2e_test.go`).
+  * *Unit test co-location:* Unit tests are strictly co-located alongside domain implementations inside `internal/<pkg>/` per standard Go compiler visibility rules (allowing white-box access to package internals), whereas system-level end-to-end integration tests are segregated under `test/` as external black-box consumers.
 * **Style Guide Conformance:** Follows the [Google Go Style Guide](https://google.github.io/styleguide/go/) (Style Decisions & Best Practices):
-  * Package-level documentation comments starting with `// Package main ...`.
+  * Package-level documentation comments starting with `// Package <name> ...`.
   * All exported identifiers documented with complete English sentences beginning with the identifier name.
   * Standardized initialism casing (`URL`, `HTTP`, `JSON`, `API`, `SSE`, `EOF`, `RPM`, `TPM`, `RPD`, `ANSI`, `TTY`, `CSI`, `OSC`).
   * Guard clauses ("Keep the normal path on the left") for clean error handling.
@@ -356,3 +365,11 @@ type AppConfig struct {
 
 ### 14.4 Standardized Semantic Versioning (v0.8.2)
 * Unified SemVer `v0.8.2` across the entire project: application binary, TUI banners (`v0.8.2-local`), CLI version flags (`-v`, `-version`), test assertions, documentation, and specifications.
+
+### 14.5 Standard Go Project Layout Refactoring
+* Migrated from a flat root directory to the canonical Standard Go Project Layout (`cmd/`, `internal/`, `test/`), eliminating GitHub root clutter and cleanly segregating domain boundaries:
+  * `cmd/gemtop/` houses the composition root and CLI binary.
+  * `internal/` encapsulates domain packages (`config`, `proxy`, `stats`, `terminal`, `tui`) with private access rules enforced by the Go compiler.
+  * `test/` houses black-box end-to-end integration tests (`e2e_test.go`).
+  * Unit tests are co-located in `internal/<pkg>/` adjacent to implementation files to preserve white-box testing fidelity.
+  * Root directory is strictly reserved for project-level metadata (`README.md`, `SPECIFICATION.md`, `LICENSE`, `go.mod`, `.github/`).

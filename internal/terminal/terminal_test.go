@@ -1,4 +1,4 @@
-package main
+package terminal
 
 import (
 	"os"
@@ -28,9 +28,9 @@ func TestSanitizeTerminalStringInjection(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		got := sanitizeTerminalString(tt.input)
+		got := SanitizeTerminalString(tt.input)
 		if got != tt.expected {
-			t.Errorf("sanitizeTerminalString(%q) = %q; want %q", tt.input, got, tt.expected)
+			t.Errorf("SanitizeTerminalString(%q) = %q; want %q", tt.input, got, tt.expected)
 		}
 	}
 }
@@ -38,7 +38,7 @@ func TestSanitizeTerminalStringInjection(t *testing.T) {
 func TestRecoverWithTerminalRestoreOnError(t *testing.T) {
 	onErrorCalled := false
 	func() {
-		defer recoverWithTerminalRestore("test source", func() {
+		defer RecoverWithTerminalRestore("test source", func() {
 			onErrorCalled = true
 		})
 		panic("simulated test panic")
@@ -52,7 +52,7 @@ func TestRecoverWithTerminalRestoreOnError(t *testing.T) {
 func TestRecoverWithTerminalRestoreNoPanic(t *testing.T) {
 	onErrorCalled := false
 	func() {
-		defer recoverWithTerminalRestore("test source", func() {
+		defer RecoverWithTerminalRestore("test source", func() {
 			onErrorCalled = true
 		})
 	}()
@@ -63,20 +63,20 @@ func TestRecoverWithTerminalRestoreNoPanic(t *testing.T) {
 }
 
 func TestRestoreTerminalSafeExecution(t *testing.T) {
-	// restoreTerminal should be safe to call multiple times even in test environments without a tty.
+	// RestoreTerminal should be safe to call multiple times even in test environments without a tty.
 	for i := 0; i < 3; i++ {
-		restoreTerminal()
+		RestoreTerminal()
 	}
 }
 
 func TestGetTerminalSizeDimensions(t *testing.T) {
-	w, h := getTerminalSize()
+	w, h := GetTerminalSize()
 	if w <= 0 || h <= 0 {
-		t.Errorf("getTerminalSize() = (%d, %d); expected positive dimensions", w, h)
+		t.Errorf("GetTerminalSize() = (%d, %d); expected positive dimensions", w, h)
 	}
 	// Default or detected should at least be >= 10 columns and rows
 	if w < 10 || h < 5 {
-		t.Errorf("getTerminalSize() = (%d, %d); suspiciously small dimensions", w, h)
+		t.Errorf("GetTerminalSize() = (%d, %d); suspiciously small dimensions", w, h)
 	}
 }
 
@@ -88,7 +88,7 @@ func TestRestoreTerminalAlternateScreenBufferSequence(t *testing.T) {
 	oldStdout := os.Stdout
 	os.Stdout = wPipe
 
-	restoreTerminal()
+	RestoreTerminal()
 
 	_ = wPipe.Close()
 	os.Stdout = oldStdout
@@ -99,10 +99,10 @@ func TestRestoreTerminalAlternateScreenBufferSequence(t *testing.T) {
 
 	// Must contain both cursor reveal (\033[?25h) and alternate screen exit (\033[?1049l)
 	if !strings.Contains(output, "\033[?25h") {
-		t.Errorf("restoreTerminal() missing cursor reveal escape sequence; got: %q", output)
+		t.Errorf("RestoreTerminal() missing cursor reveal escape sequence; got: %q", output)
 	}
 	if !strings.Contains(output, "\033[?1049l") {
-		t.Errorf("restoreTerminal() missing alternate screen buffer exit escape sequence; got: %q", output)
+		t.Errorf("RestoreTerminal() missing alternate screen buffer exit escape sequence; got: %q", output)
 	}
 }
 
