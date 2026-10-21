@@ -9,10 +9,12 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -1151,4 +1153,61 @@ func TestPrintPlainLogConcurrentRace(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	close(stop)
 	wg.Wait()
+}
+
+func TestGetTerminalSizeDimensions(t *testing.T) {
+	w, h := getTerminalSize()
+	if w <= 0 || h <= 0 {
+		t.Errorf("getTerminalSize() = (%d, %d); expected positive dimensions", w, h)
+	}
+	// Default or detected should at least be >= 10 columns and rows
+	if w < 10 || h < 5 {
+		t.Errorf("getTerminalSize() = (%d, %d); suspiciously small dimensions", w, h)
+	}
+}
+
+func TestRestoreTerminalAlternateScreenBufferSequence(t *testing.T) {
+	rPipe, wPipe, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("failed to create pipe: %v", err)
+	}
+	oldStdout := os.Stdout
+	os.Stdout = wPipe
+
+	restoreTerminal()
+
+	_ = wPipe.Close()
+	os.Stdout = oldStdout
+
+	buf := make([]byte, 1024)
+	n, _ := rPipe.Read(buf)
+	output := string(buf[:n])
+
+	// Must contain both cursor reveal (\033[?25h) and alternate screen exit (\033[?1049l)
+	if !strings.Contains(output, "\033[?25h") {
+		t.Errorf("restoreTerminal() missing cursor reveal escape sequence; got: %q", output)
+	}
+	if !strings.Contains(output, "\033[?1049l") {
+		t.Errorf("restoreTerminal() missing alternate screen buffer exit escape sequence; got: %q", output)
+	}
+}
+
+func TestWinchSignalRegistration(t *testing.T) {
+	winchChan := make(chan os.Signal, 1)
+	signal.Notify(winchChan, syscall.SIGWINCH)
+	defer signal.Stop(winchChan)
+
+	// Send SIGWINCH to self to verify kernel delivery and channel receipt
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGWINCH); err != nil {
+		t.Fatalf("failed to send SIGWINCH: %v", err)
+	}
+
+	select {
+	case sig := <-winchChan:
+		if sig != syscall.SIGWINCH {
+			t.Errorf("expected SIGWINCH, got: %v", sig)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatalf("timed out waiting for SIGWINCH signal delivery")
+	}
 }

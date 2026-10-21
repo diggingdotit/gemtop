@@ -30,6 +30,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unsafe"
 
 	// Embed IANA timezone database to support Pacific midnight rollover evaluations.
 	_ "time/tzdata"
@@ -1297,8 +1298,26 @@ func renderSparkline(samples []RequestSample, totalBuckets int) string {
 	return sb.String()
 }
 
-// getTerminalSize inspects the terminal dimensions via stty, defaulting to 80x24.
+// windowSize mirrors the POSIX struct winsize for TIOCGWINSZ ioctl operations.
+type windowSize struct {
+	rows uint16
+	cols uint16
+	x    uint16
+	y    uint16
+}
+
+// getTerminalSize inspects the terminal dimensions via POSIX TIOCGWINSZ ioctl with stty fallback, defaulting to 80x24.
 func getTerminalSize() (int, int) {
+	var ws windowSize
+	// Query standard terminal file descriptors (stdout, stdin, stderr) directly via kernel ioctl
+	for _, fd := range []uintptr{os.Stdout.Fd(), os.Stdin.Fd(), os.Stderr.Fd()} {
+		_, _, err := syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(syscall.TIOCGWINSZ), uintptr(unsafe.Pointer(&ws)))
+		if err == 0 && ws.cols > 0 && ws.rows > 0 {
+			return int(ws.cols), int(ws.rows)
+		}
+	}
+
+	// Fallback to stty command if ioctl is unsupported on unusual PTY or environment
 	cmd := exec.Command("stty", "size")
 	cmd.Stdin = os.Stdin
 	out, err := cmd.Output()
@@ -1747,12 +1766,12 @@ func setRawMode() (*exec.Cmd, error) {
 	return cmd, cmd.Run()
 }
 
-// restoreTerminal restores normal echo terminal line buffering and re-enables cursor visibility.
+// restoreTerminal restores normal echo terminal line buffering, cursor visibility, and primary screen buffer.
 func restoreTerminal() {
 	cmd := exec.Command("stty", "-cbreak", "echo")
 	cmd.Stdin = os.Stdin
 	_ = cmd.Run()
-	fmt.Print("\033[?25h")
+	fmt.Print("\033[?25h\033[?1049l")
 	_ = os.Stdout.Sync()
 }
 
@@ -2082,11 +2101,28 @@ func main() {
 
 	triggerRender := make(chan struct{}, 1)
 
+	// Section 6.1: Instant responsive window resize via POSIX SIGWINCH signal.
+	winchChan := make(chan os.Signal, 1)
+	signal.Notify(winchChan, syscall.SIGWINCH)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-winchChan:
+				select {
+				case triggerRender <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+
 	if isTerminal && !*flagPlain {
 		if _, err := setRawMode(); err == nil {
 			defer restoreTerminal()
 			defer recoverWithTerminalRestore("main loop", nil)
-			fmt.Print("\033[?25l") // Hide cursor.
+			fmt.Print("\033[?1049h\033[?25l") // Enter alternate screen buffer and hide cursor.
 		}
 		go handleKeypresses(gatewayState, cancel, triggerRender)
 	}
