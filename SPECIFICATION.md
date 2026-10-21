@@ -1,4 +1,4 @@
-# gemtop — Specification v0.8.2 (POSIX Unix, Multi-Instance Isolation & Domain Modularization)
+# gemtop — Specification v0.8.3 (POSIX Unix, Multi-Instance Isolation & Standard Go Layout)
 
 A zero-install, real-time terminal capacity monitor, local gateway, and quota governance proxy for the Google Gemini API.
 
@@ -304,7 +304,8 @@ type AppConfig struct {
 * [x] **Domain Modularization:** Cohesive split into domain modules (`config`, `proxy`, `stats`, `terminal`, `tui`, and `main`).
 * [x] **Go 1.22 Proxy Modernization:** Modern `ProxyRequest.Rewrite` reverse proxy architecture.
 * [x] **Modular Test Suite:** 1-to-1 domain test suites and streamlined E2E pipeline.
-* [x] **Semantic Versioning:** Unified `v0.8.2` across binary, CLI flags (`-v`, `-version`), and documentation.
+* [x] **Standard Go Project Layout:** Segregated into `cmd/`, `internal/`, and `test/`.
+* [x] **Semantic Versioning:** Unified `v0.8.3` across binary, CLI flags (`-v`, `-version`), and documentation.
 
 ---
 
@@ -347,29 +348,41 @@ type AppConfig struct {
 ## Section 14: Version 0.8.2 Changelog & Domain Modularization
 
 ### 14.1 Codebase Decomposition
-* Decomposed monolithic 2,240-line `main.go` into six cohesive domain files:
-  * `config.go`: Hybrid configuration loader, user overlay, profile overrides, model drift detection, secure file permissions.
-  * `proxy.go`: Streaming reverse proxy, 64 KB circular tail tap, route resolver, origin/host isolation, and URL sanitization.
-  * `stats.go`: In-memory metric engine, 60s sliding rate windows, 5m churn tracking, atomic disk persistence with `fsync`.
-  * `terminal.go`: POSIX terminal control, alternate screen buffer, ANSI injection shielding, dimensions query, and panic hooks.
-  * `tui.go`: ANSI text UI rendering, sparklines, WCAG double-encoded status badges, line budgets, and help/quota overlays.
-  * `main.go`: Lean composition root for CLI flags, dual-stack loopback listen, signal handling, and server lifecycle.
+* Decomposed monolithic 2,240-line `main.go` into cohesive domain files (`config.go`, `proxy.go`, `stats.go`, `terminal.go`, `tui.go`, and `main.go`).
 
 ### 14.2 Modern Go 1.22 Reverse Proxy Rewrite Pipeline
 * Modernized `httputil.ReverseProxy` by replacing deprecated `Director` with `ProxyRequest.Rewrite` encapsulated within `newGatewayReverseProxy`.
-* Dynamically resolves `state.CurrentProfile` for ambient API key injection while maintaining strict origin security and URL hygiene.
 
 ### 14.3 Test Suite Decomposition & Modernized E2E Pipeline
-* Decomposed monolithic `main_test.go` into 1-to-1 domain test suites (`config_test.go`, `proxy_test.go`, `stats_test.go`, `terminal_test.go`, `tui_test.go`, `main_test.go`).
-* Modernized `e2e_test.go` to test directly through production `newGatewayReverseProxy`, exercising the real rewrite pipeline, header stripping, and streaming inspection end-to-end.
+* Decomposed monolithic `main_test.go` into 1-to-1 domain test suites and modernized `e2e_test.go`.
 
 ### 14.4 Standardized Semantic Versioning (v0.8.2)
-* Unified SemVer `v0.8.2` across the entire project: application binary, TUI banners (`v0.8.2-local`), CLI version flags (`-v`, `-version`), test assertions, documentation, and specifications.
+* Unified SemVer `v0.8.2` across the entire project.
 
-### 14.5 Standard Go Project Layout Refactoring
-* Migrated from a flat root directory to the canonical Standard Go Project Layout (`cmd/`, `internal/`, `test/`), eliminating GitHub root clutter and cleanly segregating domain boundaries:
-  * `cmd/gemtop/` houses the composition root and CLI binary.
-  * `internal/` encapsulates domain packages (`config`, `proxy`, `stats`, `terminal`, `tui`) with private access rules enforced by the Go compiler.
-  * `test/` houses black-box end-to-end integration tests (`e2e_test.go`).
-  * Unit tests are co-located in `internal/<pkg>/` adjacent to implementation files to preserve white-box testing fidelity.
-  * Root directory is strictly reserved for project-level metadata (`README.md`, `SPECIFICATION.md`, `LICENSE`, `go.mod`, `.github/`).
+---
+
+## Section 15: Version 0.8.3 Changelog & Standard Go Project Layout
+
+### 15.1 Standard Go Project Layout Migration
+* Reorganized repository structure into the canonical Standard Go Project Layout (`cmd/`, `internal/`, `test/`), eliminating root clutter on GitHub:
+  * `cmd/gemtop/`: Binary entrypoint and composition root (`main.go`, `main_test.go`).
+  * `internal/config/`: Configuration models, embedded defaults, user overlay, and drift detection.
+  * `internal/proxy/`: Streaming reverse proxy, 64 KB tail inspection tap, origin isolation, and host guards.
+  * `internal/stats/`: In-memory metrics engine, sliding windows, Pacific midnight rollover, and atomic persistence.
+  * `internal/terminal/`: POSIX terminal controls, TIOCGWINSZ dimensions, raw mode, and injection protection.
+  * `internal/tui/`: ANSI dashboard layout, status badges, sparklines, screen formatters, and keybindings.
+  * `test/`: Black-box end-to-end integration tests (`e2e_test.go`).
+
+### 15.2 Internal Package Encapsulation & Test Segregation
+* Enforced Go compiler visibility restrictions: domain packages are private within `internal/` and cannot be imported by external downstream modules.
+* Unit tests remain strictly co-located inside `internal/<pkg>/` to preserve white-box testing fidelity, while high-level system tests reside in `test/`.
+
+### 15.3 Decoupled Telemetry Callback Hooks
+* Introduced thread-safe `OnCompletion` callback hooks in `GatewayState`, completely decoupling accessible screen-reader plain-mode logging from proxy transport internals.
+
+### 15.4 Build & CI Automation
+* Updated all build targets in CI (`ci.yml`) and Release (`release.yml`) workflows to compile `./cmd/gemtop`.
+* Anchored `.gitignore` binary patterns (`/gemtop`, `/gemtop-*`) to the repository root.
+
+### 15.5 Standardized Semantic Versioning (v0.8.3)
+* Unified SemVer `v0.8.3` across binary metadata, banners (`v0.8.3-local`), documentation, test assertions, and release configuration.
