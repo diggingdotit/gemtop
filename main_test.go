@@ -1285,3 +1285,60 @@ func TestStorageDurabilityWithSync(t *testing.T) {
 		t.Errorf("expected Total2xx = 42, got %d", loadedDisk.Total2xx)
 	}
 }
+
+func TestNewGatewayReverseProxyRewrite(t *testing.T) {
+	var receivedKey string
+	var receivedHost string
+	var receivedAcceptEncoding string
+
+	backend := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		receivedKey = req.Header.Get("x-goog-api-key")
+		receivedHost = req.Host
+		receivedAcceptEncoding = req.Header.Get("Accept-Encoding")
+		rw.Header().Set("Content-Type", "application/json")
+		rw.WriteHeader(http.StatusOK)
+		_, _ = rw.Write([]byte(`{"candidates": [], "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 10, "totalTokenCount": 15}}`))
+	}))
+	defer backend.Close()
+
+	u, _ := url.Parse(backend.URL)
+	state := &GatewayState{
+		Models:         make(map[string]*ModelStats),
+		CurrentProfile: "paid",
+	}
+
+	t.Setenv("GEMINI_API_KEY", "rewrite-test-key-54321")
+
+	proxy := newGatewayReverseProxy(u, 10*time.Second, state)
+	frontend := httptest.NewServer(proxy)
+	defer frontend.Close()
+
+	req, _ := http.NewRequest("POST", frontend.URL+"/v1beta/models/gemini-3.8-flash:generateContent", strings.NewReader("{}"))
+	req.Header.Set("Accept-Encoding", "gzip, deflate")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if receivedKey != "rewrite-test-key-54321" {
+		t.Errorf("expected ambient key injected via Rewrite, got: %q", receivedKey)
+	}
+	if receivedHost != u.Host {
+		t.Errorf("expected Host header rewritten to %q, got: %q", u.Host, receivedHost)
+	}
+	if receivedAcceptEncoding != "" {
+		t.Errorf("expected Accept-Encoding stripped, got: %q", receivedAcceptEncoding)
+	}
+
+	// Verify stats accounted properly
+	state.RLock()
+	m, exists := state.Models["gemini-3.8-flash"]
+	total2xx := state.Total2xx
+	state.RUnlock()
+
+	if !exists || m.TotalTokens != 15 || total2xx != 1 {
+		t.Errorf("expected stats to be recorded by ModifyResponse through newGatewayReverseProxy; got exists=%v, tokens=%d, total2xx=%d", exists, m.TotalTokens, total2xx)
+	}
+}

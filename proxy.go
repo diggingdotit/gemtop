@@ -7,7 +7,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +30,76 @@ type GeminiResponse struct {
 }
 
 const maxTailBuf = 64 * 1024 // 64 KB bounded tail buffer.
+
+// newGatewayReverseProxy constructs a configured httputil.ReverseProxy using the Go 1.22+ Rewrite hook.
+func newGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *GatewayState) *httputil.ReverseProxy {
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(targetURL)
+			r.Out.Host = targetURL.Host
+			r.Out.Header.Del("Accept-Encoding") // Section 3.2: Gzip prevention.
+
+			// Fallback: If client did not provide an API key in query params or headers,
+			// inject key from active profile, appConfig, or ambient environment variables ONLY for safe local non-cross-origin requests.
+			if r.In.URL.Query().Get("key") == "" && r.In.Header.Get("x-goog-api-key") == "" && r.In.Header.Get("Authorization") == "" {
+				if isAllowedOrigin(r.In.Header.Get("Origin")) && r.In.Header.Get("Sec-Fetch-Site") != "cross-site" {
+					state.RLock()
+					activeProfile := state.CurrentProfile
+					state.RUnlock()
+
+					keyToInject := ""
+					profilesLock.RLock()
+					if prof, ok := profiles[activeProfile]; ok && prof.APIKey != "" {
+						keyToInject = prof.APIKey
+					}
+					profilesLock.RUnlock()
+					if keyToInject == "" && appConfig.APIKey != "" {
+						keyToInject = appConfig.APIKey
+					}
+					if keyToInject == "" {
+						keyToInject = os.Getenv("GEMINI_API_KEY")
+					}
+					if keyToInject == "" {
+						keyToInject = os.Getenv("GOOGLE_API_KEY")
+					}
+					if keyToInject != "" {
+						r.Out.Header.Set("x-goog-api-key", keyToInject)
+					}
+				}
+			}
+		},
+		FlushInterval: -1, // Section 3.3: Streaming flush.
+		Transport: &http.Transport{
+			DisableCompression:    true, // Prevents automatic gzip injection.
+			ResponseHeaderTimeout: timeout,
+			DialContext: (&net.Dialer{
+				Timeout:   10 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			TLSHandshakeTimeout: 10 * time.Second,
+		},
+		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, _ error) {
+			state.Lock()
+			state.Total5xx++
+			sanitizedURL := sanitizeURL(req.URL.String())
+			errMsg := fmt.Sprintf("502 Bad Gateway (Upstream error for %s)", sanitizedURL)
+			if len(errMsg) > 60 {
+				errMsg = errMsg[:57] + "..."
+			}
+			state.LastClientError = errMsg
+			state.LastClientTime = time.Now()
+			state.Unlock()
+
+			http.Error(rw, "Bad Gateway: Upstream connection error", http.StatusBadGateway)
+		},
+		ModifyResponse: func(res *http.Response) error {
+			modelName := resolveModelName(res.Request.URL.Path)
+			res.Body = newInspectingReadCloser(res.Body, res.StatusCode, modelName, res.Header, state)
+			return nil
+		},
+	}
+	return proxy
+}
 
 // resolveModelName extracts the model ID from the request URL path.
 func resolveModelName(path string) string {
