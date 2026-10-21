@@ -137,6 +137,7 @@ type AppConfig struct {
 	RefreshIntervalMS int                `json:"refresh_interval_ms,omitempty"`
 	DefaultProfile    string             `json:"default_profile,omitempty"`
 	DefaultSortBy     string             `json:"default_sort_by,omitempty"`
+	TimeoutSeconds    int                `json:"timeout_seconds,omitempty"`
 	AllowedHosts      []string           `json:"allowed_hosts,omitempty"`
 	Profiles          map[string]Profile `json:"profiles,omitempty"`
 }
@@ -148,6 +149,7 @@ const defaultConfigJSON = `{
   "refresh_interval_ms": 1000,
   "default_profile": "paid",
   "default_sort_by": "tokens",
+  "timeout_seconds": 60,
   "allowed_hosts": ["localhost", "127.0.0.1", "::1"],
   "profiles": {
     "paid": {
@@ -177,6 +179,7 @@ var (
 	flagProfilesFile = flag.String("profiles-file", "~/.gemtop-profiles.json", "Path to legacy custom profiles JSON (optional)")
 	flagOverride     = flag.String("override", "", "Ad-hoc limit override (e.g. model:rpm=30,rpd=3000)")
 	flagTarget       = flag.String("target", "", "Target upstream URL (e.g. https://generativelanguage.googleapis.com)")
+	flagTimeout      = flag.Int("timeout", 0, "Upstream response header timeout in seconds (default 60)")
 	flagPlain        = flag.Bool("plain", false, "Non-interactive accessible stream mode")
 	flagNoColor      = flag.Bool("no-color", false, "Strips all ANSI colors; activates monochrome layout")
 	flagStateFile    = flag.String("state-file", "", "Custom path to session state JSON file (default ~/.gemtop-state.json or ~/.gemtop-state-<port>.json)")
@@ -272,6 +275,9 @@ func loadAppConfig(configPath string) (*AppConfig, error) {
 			if userCfg.DefaultSortBy != "" {
 				cfg.DefaultSortBy = userCfg.DefaultSortBy
 			}
+			if userCfg.TimeoutSeconds > 0 {
+				cfg.TimeoutSeconds = userCfg.TimeoutSeconds
+			}
 			if len(userCfg.AllowedHosts) > 0 {
 				cfg.AllowedHosts = append(userCfg.AllowedHosts, userCfg.AllowedHosts...)
 			}
@@ -342,6 +348,11 @@ func saveAppConfig(config AppConfig, targetPath ...string) error {
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("failed to write config bytes: %w", err)
+	}
+
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("failed to sync temp config to disk: %w", err)
 	}
 
 	if err := tmp.Close(); err != nil {
@@ -548,6 +559,10 @@ func saveDiskState(state *GatewayState) {
 
 	_ = tmp.Chmod(0600)
 	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		return
 	}
@@ -1981,11 +1996,19 @@ func main() {
 		log.Fatalf("Invalid target URL scheme: %s (must be http or https)", targetURL.Scheme)
 	}
 
+	timeoutSec := 60
+	if appConfig.TimeoutSeconds > 0 {
+		timeoutSec = appConfig.TimeoutSeconds
+	}
+	if *flagTimeout > 0 {
+		timeoutSec = *flagTimeout
+	}
+
 	proxy := httputil.NewSingleHostReverseProxy(targetURL)
 	proxy.FlushInterval = -1 // Section 3.3: Streaming flush.
 	proxy.Transport = &http.Transport{
 		DisableCompression:    true, // Prevents automatic gzip injection.
-		ResponseHeaderTimeout: 30 * time.Second,
+		ResponseHeaderTimeout: time.Duration(timeoutSec) * time.Second,
 		DialContext: (&net.Dialer{
 			Timeout:   10 * time.Second,
 			KeepAlive: 30 * time.Second,

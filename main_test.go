@@ -1211,3 +1211,77 @@ func TestWinchSignalRegistration(t *testing.T) {
 		t.Fatalf("timed out waiting for SIGWINCH signal delivery")
 	}
 }
+
+func TestTimeoutConfiguration(t *testing.T) {
+	// Test default embedded timeout is 60s
+	cfg, err := loadAppConfig("/nonexistent/path")
+	if err != nil {
+		t.Fatalf("failed to load embedded config: %v", err)
+	}
+	if cfg.TimeoutSeconds != 60 {
+		t.Errorf("expected default timeout 60s, got %d", cfg.TimeoutSeconds)
+	}
+
+	// Test user overlay can override timeout
+	tmpDir := t.TempDir()
+	customPath := filepath.Join(tmpDir, ".gemtop.json")
+	customJSON := `{"timeout_seconds": 120}`
+	if err := os.WriteFile(customPath, []byte(customJSON), 0644); err != nil {
+		t.Fatalf("failed to write custom config: %v", err)
+	}
+
+	customCfg, err := loadAppConfig(customPath)
+	if err != nil {
+		t.Fatalf("failed to load custom config: %v", err)
+	}
+	if customCfg.TimeoutSeconds != 120 {
+		t.Errorf("expected overridden timeout 120s, got %d", customCfg.TimeoutSeconds)
+	}
+}
+
+func TestStorageDurabilityWithSync(t *testing.T) {
+	tmpDir := t.TempDir()
+	configFile := filepath.Join(tmpDir, "config.json")
+	stateFilePath := filepath.Join(tmpDir, "state.json")
+
+	// Verify saveAppConfig writes and flushes cleanly
+	testCfg := AppConfig{Port: 8888, TimeoutSeconds: 45}
+	if err := saveAppConfig(testCfg, configFile); err != nil {
+		t.Fatalf("saveAppConfig failed: %v", err)
+	}
+
+	data, err := os.ReadFile(configFile)
+	if err != nil {
+		t.Fatalf("failed to read persisted config file: %v", err)
+	}
+	var loadedCfg AppConfig
+	if err := json.Unmarshal(data, &loadedCfg); err != nil {
+		t.Fatalf("failed to parse persisted config: %v", err)
+	}
+	if loadedCfg.Port != 8888 || loadedCfg.TimeoutSeconds != 45 {
+		t.Errorf("loaded config %+v does not match written config", loadedCfg)
+	}
+
+	// Verify saveDiskState writes and flushes cleanly
+	oldStateFile := stateFile
+	stateFile = stateFilePath
+	defer func() { stateFile = oldStateFile }()
+
+	gState := &GatewayState{
+		Total2xx: 42,
+		Models:   make(map[string]*ModelStats),
+	}
+	saveDiskState(gState)
+
+	stateData, err := os.ReadFile(stateFilePath)
+	if err != nil {
+		t.Fatalf("failed to read persisted state file: %v", err)
+	}
+	var loadedDisk DiskState
+	if err := json.Unmarshal(stateData, &loadedDisk); err != nil {
+		t.Fatalf("failed to parse persisted state: %v", err)
+	}
+	if loadedDisk.Total2xx != 42 {
+		t.Errorf("expected Total2xx = 42, got %d", loadedDisk.Total2xx)
+	}
+}
