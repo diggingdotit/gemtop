@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -92,27 +91,20 @@ func TestE2EProxyPipeline(t *testing.T) {
 	}
 
 	upstreamURL, _ := url.Parse(upstream.URL)
-	proxy := httputil.NewSingleHostReverseProxy(upstreamURL)
-	proxy.FlushInterval = -1
-	proxy.Transport = &http.Transport{
-		DisableCompression: true,
-	}
-	origDirector := proxy.Director
-	proxy.Director = func(req *http.Request) {
-		origDirector(req)
-		req.Host = upstreamURL.Host
-		req.Header.Del("Accept-Encoding")
-	}
-	proxy.ModifyResponse = func(res *http.Response) error {
-		modelName := resolveModelName(res.Request.URL.Path)
-		res.Body = newInspectingReadCloser(res.Body, res.StatusCode, modelName, res.Header, state)
-		return nil
-	}
+	proxy := newGatewayReverseProxy(upstreamURL, 10*time.Second, state)
 
-	// Create test HTTP server with host guard
+	// Create test HTTP server with full gemtop host & origin guards matching main.go
 	proxyServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		if !isAllowedHost(req.Host) {
-			http.Error(rw, "Forbidden: Invalid Host Header", http.StatusForbidden)
+			http.Error(rw, "Forbidden: Invalid Host Header (gemtop loopback guard)", http.StatusForbidden)
+			return
+		}
+		if origin := req.Header.Get("Origin"); origin != "" && !isAllowedOrigin(origin) {
+			http.Error(rw, "Forbidden: Cross-origin request blocked by gemtop security policy", http.StatusForbidden)
+			return
+		}
+		if fetchSite := req.Header.Get("Sec-Fetch-Site"); fetchSite == "cross-site" {
+			http.Error(rw, "Forbidden: Cross-site request blocked by gemtop security policy", http.StatusForbidden)
 			return
 		}
 		proxy.ServeHTTP(rw, req)

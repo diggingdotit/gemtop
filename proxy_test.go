@@ -1,0 +1,328 @@
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestResolveModelName(t *testing.T) {
+	tests := []struct {
+		path     string
+		expected string
+	}{
+		{"/v1beta/models/gemini-3.8-flash:generateContent", "gemini-3.8-flash"},
+		{"/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent", "gemini-3.1-pro-preview"},
+		{"/v1/models/gemini-3.5-flash-lite", "gemini-3.5-flash-lite"},
+		{"/v1beta/models/text-embedding-004:embedContent", "text-embedding-004"},
+		{"/models/gemini-3.8-flash", "gemini-3.8-flash"},
+		{"/v1beta/models", "system-or-meta"},
+		{"/", "system-or-meta"},
+		{"/health", "system-or-meta"},
+	}
+
+	for _, tt := range tests {
+		got := resolveModelName(tt.path)
+		if got != tt.expected {
+			t.Errorf("resolveModelName(%q) = %q; want %q", tt.path, got, tt.expected)
+		}
+	}
+}
+
+func TestExtractUsageMetadata(t *testing.T) {
+	// Standard JSON
+	stdJSON := []byte(`{
+		"candidates": [{"content": {"parts": [{"text": "Hello world"}]}}],
+		"usageMetadata": {
+			"promptTokenCount": 12,
+			"candidatesTokenCount": 25,
+			"totalTokenCount": 37,
+			"cachedContentTokenCount": 5
+		}
+	}`)
+
+	meta, ok := extractUsageMetadata(stdJSON)
+	if !ok {
+		t.Fatalf("expected usageMetadata to be found in stdJSON")
+	}
+	if meta.PromptTokenCount != 12 || meta.CandidatesTokenCount != 25 || meta.TotalTokenCount != 37 || meta.CachedContentTokenCount != 5 {
+		t.Errorf("unexpected metadata values: %+v", meta)
+	}
+
+	// SSE chunk
+	sseChunk := []byte("data: {\"usageMetadata\": {\"promptTokenCount\": 100, \"candidatesTokenCount\": 200, \"totalTokenCount\": 300, \"cachedContentTokenCount\": 0}}\n\n")
+	metaSSE, okSSE := extractUsageMetadata(sseChunk)
+	if !okSSE {
+		t.Fatalf("expected usageMetadata in SSE chunk")
+	}
+	if metaSSE.TotalTokenCount != 300 {
+		t.Errorf("expected 300 total tokens, got %d", metaSSE.TotalTokenCount)
+	}
+
+	// No usage
+	noUsage := []byte(`{"candidates": [{"text": "Just content"}]}`)
+	_, okNone := extractUsageMetadata(noUsage)
+	if okNone {
+		t.Errorf("expected no metadata found")
+	}
+}
+
+func TestExtractErrorMessage(t *testing.T) {
+	errBody := []byte(`{
+		"error": {
+			"code": 403,
+			"message": "API key not valid. Please pass a valid API key.",
+			"status": "PERMISSION_DENIED"
+		}
+	}`)
+	msg := extractErrorMessage(errBody, 403)
+	if !strings.Contains(msg, "API key not valid") {
+		t.Errorf("expected error message to contain API key not valid, got: %s", msg)
+	}
+}
+
+func TestIsAllowedHost(t *testing.T) {
+	allowed := []string{
+		"localhost",
+		"localhost:8080",
+		"localhost.",
+		"LOCALHOST:8080",
+		"127.0.0.1",
+		"127.0.0.1:8080",
+		"127.0.0.2",
+		"127.0.0.2:9000",
+		"::1",
+		"[::1]:8080",
+	}
+	for _, h := range allowed {
+		if !isAllowedHost(h) {
+			t.Errorf("expected host %q to be allowed", h)
+		}
+	}
+
+	forbidden := []string{
+		"example.com",
+		"google.com",
+		"0.0.0.0",
+		"evil.attacker.com:8080",
+		"192.168.1.5",
+		"attacker.localhost",
+	}
+	for _, h := range forbidden {
+		if isAllowedHost(h) {
+			t.Errorf("expected host %q to be forbidden", h)
+		}
+	}
+
+	// Test custom allowed hosts support
+	appConfig.AllowedHosts = []string{"my-dev-workstation.local", "192.168.1.50"}
+	if !isAllowedHost("my-dev-workstation.local") {
+		t.Errorf("expected configured custom host to be allowed")
+	}
+	if !isAllowedHost("192.168.1.50:8080") {
+		t.Errorf("expected configured custom IP host to be allowed")
+	}
+	if isAllowedHost("unauthorized.domain.local") {
+		t.Errorf("expected unauthorized host to still be forbidden")
+	}
+	appConfig.AllowedHosts = nil // Reset
+}
+
+func TestIsAllowedOrigin(t *testing.T) {
+	allowed := []string{
+		"", // CLI clients without Origin
+		"http://localhost",
+		"http://localhost:3000",
+		"http://127.0.0.1:8080",
+		"http://127.0.0.1:8080",
+		"http://[::1]:5173",
+	}
+	for _, o := range allowed {
+		if !isAllowedOrigin(o) {
+			t.Errorf("expected origin %q to be allowed", o)
+		}
+	}
+
+	forbidden := []string{
+		"https://evil.com",
+		"http://malicious.org:8080",
+		"http://attacker.localhost:8080",
+		"http://0.0.0.0:8080",
+		"http://192.168.1.1:8080",
+	}
+	for _, o := range forbidden {
+		if isAllowedOrigin(o) {
+			t.Errorf("expected origin %q to be forbidden", o)
+		}
+	}
+}
+
+func TestSanitizeURL(t *testing.T) {
+	raw := "https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSySecret12345&alt=json"
+	sanitized := sanitizeURL(raw)
+	if strings.Contains(sanitized, "AIzaSySecret12345") {
+		t.Errorf("expected secret to be redacted, got: %s", sanitized)
+	}
+	if !strings.Contains(sanitized, "key=[REDACTED]") {
+		t.Errorf("expected key=[REDACTED], got: %s", sanitized)
+	}
+}
+
+func TestAmbientAPIKeyInjection(t *testing.T) {
+	var receivedKey string
+	backend := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		receivedKey = req.Header.Get("x-goog-api-key")
+		rw.WriteHeader(http.StatusOK)
+		_, _ = rw.Write([]byte(`{"candidates": []}`))
+	}))
+	defer backend.Close()
+
+	u, _ := url.Parse(backend.URL)
+	proxy := httputil.NewSingleHostReverseProxy(u)
+	director := proxy.Director
+
+	t.Setenv("GEMINI_API_KEY", "ambient-test-secret-key-12345")
+
+	proxy.Director = func(req *http.Request) {
+		director(req)
+		if req.URL.Query().Get("key") == "" && req.Header.Get("x-goog-api-key") == "" && req.Header.Get("Authorization") == "" {
+			if isAllowedOrigin(req.Header.Get("Origin")) && req.Header.Get("Sec-Fetch-Site") != "cross-site" {
+				if envKey := os.Getenv("GEMINI_API_KEY"); envKey != "" {
+					req.Header.Set("x-goog-api-key", envKey)
+				}
+			}
+		}
+	}
+
+	frontend := httptest.NewServer(proxy)
+	defer frontend.Close()
+
+	// Safe local request without Origin
+	resp, err := http.Get(frontend.URL + "/v1beta/models/gemini-3.8-flash:generateContent")
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if receivedKey != "ambient-test-secret-key-12345" {
+		t.Errorf("expected ambient API key to be injected for local request, got: %q", receivedKey)
+	}
+
+	// Unsafe cross-site request: ambient key must NOT be injected
+	receivedKey = ""
+	req, _ := http.NewRequest("GET", frontend.URL+"/v1beta/models/gemini-3.8-flash:generateContent", nil)
+	req.Header.Set("Origin", "https://evil.com")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	resp2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	_ = resp2.Body.Close()
+
+	if receivedKey != "" {
+		t.Errorf("expected ambient key to NOT be injected for cross-site origin, got: %q", receivedKey)
+	}
+}
+
+func TestProxyErrorHandler(t *testing.T) {
+	state := &GatewayState{
+		Models: make(map[string]*ModelStats),
+	}
+
+	deadBackend, _ := url.Parse("http://127.0.0.1:59999") // closed port
+	proxy := httputil.NewSingleHostReverseProxy(deadBackend)
+	proxy.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, _ error) {
+		state.Lock()
+		state.Total5xx++
+		sanitizedURL := sanitizeURL(req.URL.String())
+		state.LastClientError = "502 Bad Gateway (" + sanitizedURL + ")"
+		state.LastClientTime = time.Now()
+		state.Unlock()
+
+		http.Error(rw, "Bad Gateway", http.StatusBadGateway)
+	}
+
+	srv := httptest.NewServer(proxy)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/v1beta/models/gemini-3.8-flash:generateContent?key=AIzaSySecret999")
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Errorf("expected 502 Bad Gateway, got %d", resp.StatusCode)
+	}
+	if state.Total5xx != 1 {
+		t.Errorf("expected Total5xx=1, got %d", state.Total5xx)
+	}
+	if strings.Contains(state.LastClientError, "AIzaSySecret999") {
+		t.Errorf("expected secret to be redacted in LastClientError, got: %s", state.LastClientError)
+	}
+	if !strings.Contains(state.LastClientError, "key=[REDACTED]") {
+		t.Errorf("expected redacted key in LastClientError, got: %s", state.LastClientError)
+	}
+}
+
+func TestNewGatewayReverseProxyRewrite(t *testing.T) {
+	var receivedKey string
+	var receivedHost string
+	var receivedAcceptEncoding string
+
+	backend := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		receivedKey = req.Header.Get("x-goog-api-key")
+		receivedHost = req.Host
+		receivedAcceptEncoding = req.Header.Get("Accept-Encoding")
+		rw.Header().Set("Content-Type", "application/json")
+		rw.WriteHeader(http.StatusOK)
+		_, _ = rw.Write([]byte(`{"candidates": [], "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 10, "totalTokenCount": 15}}`))
+	}))
+	defer backend.Close()
+
+	u, _ := url.Parse(backend.URL)
+	state := &GatewayState{
+		Models:         make(map[string]*ModelStats),
+		CurrentProfile: "paid",
+	}
+
+	t.Setenv("GEMINI_API_KEY", "rewrite-test-key-54321")
+
+	proxy := newGatewayReverseProxy(u, 10*time.Second, state)
+	frontend := httptest.NewServer(proxy)
+	defer frontend.Close()
+
+	req, _ := http.NewRequest("POST", frontend.URL+"/v1beta/models/gemini-3.8-flash:generateContent", strings.NewReader("{}"))
+	req.Header.Set("Accept-Encoding", "gzip, deflate")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if receivedKey != "rewrite-test-key-54321" {
+		t.Errorf("expected ambient key injected via Rewrite, got: %q", receivedKey)
+	}
+	if receivedHost != u.Host {
+		t.Errorf("expected Host header rewritten to %q, got: %q", u.Host, receivedHost)
+	}
+	if receivedAcceptEncoding != "" {
+		t.Errorf("expected Accept-Encoding stripped, got: %q", receivedAcceptEncoding)
+	}
+
+	// Verify stats accounted properly
+	state.RLock()
+	m, exists := state.Models["gemini-3.8-flash"]
+	total2xx := state.Total2xx
+	state.RUnlock()
+
+	if !exists || m.TotalTokens != 15 || total2xx != 1 {
+		t.Errorf("expected stats to be recorded by ModifyResponse through newGatewayReverseProxy; got exists=%v, tokens=%d, total2xx=%d", exists, m.TotalTokens, total2xx)
+	}
+}
