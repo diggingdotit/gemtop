@@ -1,0 +1,376 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+// RequestSample records a discrete timestamped request sample used for rolling window metrics.
+type RequestSample struct {
+	Timestamp time.Time
+	Tokens    int
+}
+
+// ModelStats holds real-time telemetry, sliding-window rates, and cumulative quotas for a model.
+type ModelStats struct {
+	Name         string
+	LastSeen     time.Time
+	TotalReqs    int
+	TotalTokens  int
+	PromptTokens int
+	OutputTokens int
+	CachedTokens int
+
+	// Rolling 60-second window.
+	WindowHistory []RequestSample
+	RPM           int
+	TPM           int
+
+	// 5-minute churn tracking.
+	History5m    []RequestSample
+	ChurnPercent float64
+
+	// Daily requests counter (resets 00:00 Pacific Time).
+	RPD int
+}
+
+// GatewayState maintains global gateway health, HTTP status breakdowns, and model metrics.
+type GatewayState struct {
+	sync.RWMutex
+	Models               map[string]*ModelStats
+	Total2xx             int
+	Total4xx             int
+	Total429             int
+	Total5xx             int
+	Last429Time          time.Time
+	Last429RetryIn       time.Duration
+	LastClientError      string
+	LastClientTime       time.Time
+	StartTime            time.Time
+	IsPaused             bool
+	SortBy               string // "tokens" or "requests"
+	ShowHelp             bool
+	ShowQuotas           bool
+	CurrentProfile       string
+	HasDeprecatedModels  bool
+	DeprecatedModels     []string
+	BaselineMajorVersion int
+}
+
+// DiskState defines the JSON schema for atomic state persistence in ~/.gemtop-state.json.
+type DiskState struct {
+	Date      string         `json:"date"` // YYYY-MM-DD in Pacific Time.
+	RPDCounts map[string]int `json:"rpdCounts"`
+	TotalReqs map[string]int `json:"totalReqs"`
+	Tokens    map[string]int `json:"tokens"`
+	Total2xx  int            `json:"total2xx"`
+	Total4xx  int            `json:"total4xx"`
+	Total429  int            `json:"total429"`
+	Total5xx  int            `json:"total5xx"`
+}
+
+// saveDiskState writes gateway metrics to disk atomically with permissions 0600.
+func saveDiskState(state *GatewayState) {
+	if stateFile == "" {
+		return
+	}
+
+	state.RLock()
+	nowPacific := time.Now().In(pacificLoc)
+	todayStr := nowPacific.Format("2006-01-02")
+
+	disk := DiskState{
+		Date:      todayStr,
+		RPDCounts: make(map[string]int),
+		TotalReqs: make(map[string]int),
+		Tokens:    make(map[string]int),
+		Total2xx:  state.Total2xx,
+		Total4xx:  state.Total4xx,
+		Total429:  state.Total429,
+		Total5xx:  state.Total5xx,
+	}
+
+	for name, m := range state.Models {
+		disk.RPDCounts[name] = m.RPD
+		disk.TotalReqs[name] = m.TotalReqs
+		disk.Tokens[name] = m.TotalTokens
+	}
+	state.RUnlock()
+
+	data, err := json.MarshalIndent(disk, "", "  ")
+	if err != nil {
+		return
+	}
+
+	dir := filepath.Dir(stateFile)
+	tmp, err := os.CreateTemp(dir, ".gemtop-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		_ = os.Remove(tmpName) // Clean up if rename fails
+	}()
+
+	_ = tmp.Chmod(0600)
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		return
+	}
+	_ = os.Rename(tmpName, stateFile)
+}
+
+// loadDiskState loads prior session statistics from ~/.gemtop-state.json (or legacy ~/.gemtop.json if present).
+func loadDiskState(state *GatewayState) {
+	if stateFile == "" {
+		return
+	}
+	data, err := os.ReadFile(stateFile)
+	if err != nil {
+		// Fallback: check legacy state path if user upgraded
+		legacyPath := expandHome("~/.gemtop.json")
+		if legacyData, legacyErr := os.ReadFile(legacyPath); legacyErr == nil {
+			var legacyDisk DiskState
+			if err := json.Unmarshal(legacyData, &legacyDisk); err == nil && legacyDisk.Date != "" {
+				data = legacyData
+			} else {
+				return
+			}
+		} else {
+			return
+		}
+	}
+
+	var disk DiskState
+	if err := json.Unmarshal(data, &disk); err != nil {
+		return
+	}
+
+	nowPacific := time.Now().In(pacificLoc)
+	todayStr := nowPacific.Format("2006-01-02")
+	isSameDay := disk.Date == todayStr
+
+	state.Lock()
+	defer state.Unlock()
+
+	state.Total2xx = disk.Total2xx
+	state.Total4xx = disk.Total4xx
+	state.Total429 = disk.Total429
+	state.Total5xx = disk.Total5xx
+
+	for name, rpd := range disk.RPDCounts {
+		m, exists := state.Models[name]
+		if !exists {
+			m = &ModelStats{
+				Name:          name,
+				LastSeen:      time.Now(),
+				WindowHistory: make([]RequestSample, 0),
+				History5m:     make([]RequestSample, 0),
+			}
+			state.Models[name] = m
+		}
+		if isSameDay {
+			m.RPD = rpd
+		} else {
+			m.RPD = 0 // Section 4.3: Daily midnight rollover reset.
+		}
+		if reqs, ok := disk.TotalReqs[name]; ok {
+			m.TotalReqs = reqs
+		}
+		if toks, ok := disk.Tokens[name]; ok {
+			m.TotalTokens = toks
+		}
+	}
+}
+
+// checkPacificMidnightRollover resets daily RPD counters when Pacific date changes.
+func checkPacificMidnightRollover(state *GatewayState, lastDate *string) {
+	nowPacific := time.Now().In(pacificLoc)
+	currentDate := nowPacific.Format("2006-01-02")
+
+	if *lastDate != "" && *lastDate != currentDate {
+		state.Lock()
+		for _, m := range state.Models {
+			m.RPD = 0
+		}
+		state.Unlock()
+		saveDiskState(state)
+	}
+	*lastDate = currentDate
+}
+
+// recordCompletion atomically updates gateway and model metrics for a finished request.
+func (s *GatewayState) recordCompletion(modelName string, statusCode int, usage UsageMetadata, hasUsage bool, retryIn time.Duration, clientErr string) {
+	s.Lock()
+	defer s.Unlock()
+
+	now := time.Now()
+
+	switch {
+	case statusCode >= 200 && statusCode < 300:
+		s.Total2xx++
+	case statusCode == 429: // http.StatusTooManyRequests
+		s.Total429++
+		s.Total4xx++
+		s.Last429Time = now
+		s.Last429RetryIn = retryIn
+	case statusCode >= 400 && statusCode < 500:
+		s.Total4xx++
+	case statusCode >= 500:
+		s.Total5xx++
+	}
+
+	if statusCode >= 400 && clientErr != "" {
+		s.LastClientError = clientErr
+		s.LastClientTime = now
+	}
+
+	const maxTrackedModels = 64
+	m, exists := s.Models[modelName]
+	if !exists {
+		// Section 5.6: Bounded model map cardinality prevents memory exhaustion.
+		if len(s.Models) >= maxTrackedModels {
+			var oldestName string
+			var oldestTime time.Time
+			for name, existingModel := range s.Models {
+				if oldestName == "" || existingModel.LastSeen.Before(oldestTime) {
+					oldestName = name
+					oldestTime = existingModel.LastSeen
+				}
+			}
+			delete(s.Models, oldestName)
+		}
+
+		m = &ModelStats{
+			Name:          modelName,
+			WindowHistory: make([]RequestSample, 0),
+			History5m:     make([]RequestSample, 0),
+		}
+		s.Models[modelName] = m
+	}
+
+	m.LastSeen = now
+	m.TotalReqs++
+	m.RPD++
+
+	tokensAdded := 0
+	if hasUsage {
+		tokensAdded = usage.TotalTokenCount
+		m.TotalTokens += usage.TotalTokenCount
+		m.PromptTokens += usage.PromptTokenCount
+		m.OutputTokens += usage.CandidatesTokenCount
+		m.CachedTokens += usage.CachedContentTokenCount
+	}
+
+	sample := RequestSample{
+		Timestamp: now,
+		Tokens:    tokensAdded,
+	}
+	m.WindowHistory = append(m.WindowHistory, sample)
+	m.History5m = append(m.History5m, sample)
+}
+
+// recalculateWindows refreshes rolling 60-second and 5-minute sliding metrics.
+func (s *GatewayState) recalculateWindows(now time.Time) {
+	s.Lock()
+	defer s.Unlock()
+
+	cutoff60s := now.Add(-60 * time.Second)
+	cutoff5m := now.Add(-5 * time.Minute)
+	cutoffPrior4m := now.Add(-4 * time.Minute)
+
+	for _, m := range s.Models {
+		valid60 := m.WindowHistory[:0]
+		rpm := 0
+		tpm := 0
+		for _, samp := range m.WindowHistory {
+			if samp.Timestamp.After(cutoff60s) {
+				valid60 = append(valid60, samp)
+				rpm++
+				tpm += samp.Tokens
+			}
+		}
+		m.WindowHistory = valid60
+		m.RPM = rpm
+		m.TPM = tpm
+
+		valid5m := m.History5m[:0]
+		recent1mTokens := 0
+		prior4mTokens := 0
+		for _, samp := range m.History5m {
+			if samp.Timestamp.After(cutoff5m) {
+				valid5m = append(valid5m, samp)
+				if samp.Timestamp.After(cutoff60s) {
+					recent1mTokens += samp.Tokens
+				} else if samp.Timestamp.After(cutoffPrior4m) {
+					prior4mTokens += samp.Tokens
+				}
+			}
+		}
+		m.History5m = valid5m
+
+		priorAvgPerMin := float64(prior4mTokens) / 3.0
+		if priorAvgPerMin > 0 {
+			m.ChurnPercent = ((float64(recent1mTokens) - priorAvgPerMin) / priorAvgPerMin) * 100.0
+		} else if recent1mTokens > 0 {
+			m.ChurnPercent = 100.0
+		} else {
+			m.ChurnPercent = 0.0
+		}
+	}
+}
+
+// printPlainLog logs timestamped metrics formatted for screen reader accessibility.
+func (s *GatewayState) printPlainLog(modelName string, statusCode int, _ UsageMetadata, _ bool) {
+	s.RLock()
+	profName := s.CurrentProfile
+	rpm := 0
+	tpm := 0
+	rpd := 0
+	if m := s.Models[modelName]; m != nil {
+		rpm = m.RPM
+		tpm = m.TPM
+		rpd = m.RPD
+	}
+	s.RUnlock()
+
+	limits := getLimitsForModel(profName, modelName)
+	nowStr := time.Now().Format("15:04:05")
+
+	rpmPct := 0
+	if limits.RPM > 0 {
+		rpmPct = int(float64(rpm) / float64(limits.RPM) * 100)
+	}
+	tpmPct := 0
+	if limits.TPM > 0 {
+		tpmPct = int(float64(tpm) / float64(limits.TPM) * 100)
+	}
+
+	status := "OK"
+	if rpmPct >= 90 || tpmPct >= 90 {
+		status = "CRIT ! NEAR LIMIT"
+	} else if rpmPct >= 80 || tpmPct >= 80 {
+		status = "WARN"
+	}
+
+	fmt.Printf("[%s] %s: %d/%d RPM (%d%%), %s/%s TPM (%d%%), RPD: %d/%s. Status: %s. (HTTP %d)\n",
+		nowStr,
+		modelName,
+		rpm, limits.RPM, rpmPct,
+		formatCount(tpm), formatCount(limits.TPM), tpmPct,
+		rpd, formatRPD(limits.RPD),
+		status,
+		statusCode,
+	)
+}

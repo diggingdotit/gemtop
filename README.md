@@ -5,13 +5,13 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-emerald.svg)](LICENSE)
 
 > **Zero-install, real-time terminal capacity monitor, quota tracker, and local reverse proxy gateway for the Google Gemini API.**  
-> Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v1.42 specification.  
+> Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v0.8.2 specification.  
 > **Repository:** [https://github.com/placeholder-org/gemtop](https://github.com/placeholder-org/gemtop)
 
 ```text
 [Local App / IDE / SDK] ──(HTTP)──> [localhost:8080 (Dual-Stack)] ──(TLS)──> [generativelanguage.googleapis.com]
                                            │
-                            Director: Strip Accept-Encoding & Ambient Key Guard
+                            Rewrite: Strip Accept-Encoding & Ambient Key Guard
                             Transport: DisableCompression = true & Timeout Hardening
                             ReverseProxy: FlushInterval = -1 (Unbuffered SSE)
                             Stream Tap: 64 KB Bounded Tail Inspection (Zero-Alloc)
@@ -35,7 +35,7 @@ git clone https://github.com/placeholder-org/gemtop.git
 cd gemtop
 
 # 2. Build natively using Go (CGO_ENABLED=0)
-go build -ldflags="-s -w" -o gemtop main.go
+go build -ldflags="-s -w" -o gemtop .
 
 # 3. Launch proxy & terminal dashboard
 ./gemtop
@@ -150,7 +150,7 @@ const ai = new GoogleGenAI({
 For non-Go environments, standalone pre-compiled binaries are available under [GitHub Releases](https://github.com/placeholder-org/gemtop/releases) with SHA256 checksum manifests:
 
 ```bash
-VERSION="v1.41.0"
+VERSION="v0.8.2"
 PLATFORM="darwin-arm64" # Options: darwin-arm64, darwin-amd64, linux-amd64, linux-arm64
 
 # 1. Download binary and checksum manifesto
@@ -213,22 +213,28 @@ Inside `gemtop`, simply press `[l]` at any time to view these URLs directly in y
 
 ```text
 Usage of gemtop:
-  -port int
-        Local loopback port (default 8080)
-  -profile string
-        Active quota profile: paid, free, or custom (default "paid")
+  -auto-port
+        Automatically bind to the next available loopback port if target port is already in use
   -config string
         Path to unified configuration JSON (default "~/.gemtop.json")
+  -no-color
+        Strips all ANSI colors; activates monochrome layout
   -override string
         Ad-hoc limit override (e.g. -override="gemini-3.8-flash:rpm=30")
-  -target string
-        Target upstream URL (default "https://generativelanguage.googleapis.com")
   -plain
         Non-interactive accessible stream log mode (ideal for CI/CD & screen readers)
-  -no-color
-        Strips ANSI color formatting (respects NO_COLOR env var)
+  -port int
+        Local loopback port (localhost:<port>) (default 8080)
+  -profile string
+        Active quota profile: paid, free, or custom (default "paid")
+  -profiles-file string
+        Path to legacy custom profiles JSON (optional) (default "~/.gemtop-profiles.json")
   -state-file string
         Custom path to session state JSON file (default ~/.gemtop-state.json or ~/.gemtop-state-<port>.json)
-  -auto-port
-        Automatically bind to the next available loopback port if target port is in use
+  -target string
+        Target upstream URL (default "https://generativelanguage.googleapis.com")
+  -timeout int
+        Upstream response header timeout in seconds (default 60)
+  -v, -version
+        Print gemtop version and exit
 ```
