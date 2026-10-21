@@ -45,4 +45,10 @@ func TestFlagDefaults(t *testing.T) {
 	if *flagNoColor != false {
 		t.Errorf("expected default flagNoColor false, got true")
 	}
+	if *flagVersion != false {
+		t.Errorf("expected default flagVersion false, got true")
+	}
+	if *flagV != false {
+		t.Errorf("expected default flagV false, got true")
+	}
 }

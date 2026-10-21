@@ -37,6 +37,8 @@ var (
 	flagNoColor      = flag.Bool("no-color", false, "Strips all ANSI colors; activates monochrome layout")
 	flagStateFile    = flag.String("state-file", "", "Custom path to session state JSON file (default ~/.gemtop-state.json or ~/.gemtop-state-<port>.json)")
 	flagAutoPort     = flag.Bool("auto-port", false, "Automatically bind to the next available loopback port if target port is already in use")
+	flagVersion      = flag.Bool("version", false, "Print gemtop version and exit")
+	flagV            = flag.Bool("v", false, "Print gemtop version and exit (shorthand)")
 
 	keySanitizer = regexp.MustCompile(`([?&]key=)[^&]+`)
 	pacificLoc   *time.Location
@@ -47,6 +49,11 @@ var (
 // main initializes the gateway, starts the HTTP reverse proxy, and runs the TUI loop.
 func main() {
 	flag.Parse()
+
+	if *flagVersion || *flagV {
+		fmt.Printf("gemtop v%s\n", appVersion)
+		return
+	}
 
 	// Section 6.3: NO_COLOR Compliance.
 	if os.Getenv("NO_COLOR") != "" || *flagNoColor {

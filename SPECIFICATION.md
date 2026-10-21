@@ -1,4 +1,4 @@
-# gemtop — Specification v1.42 (POSIX Unix, Multi-Instance Isolation & Quota Discovery)
+# gemtop — Specification v0.8.2 (POSIX Unix, Multi-Instance Isolation & Domain Modularization)
 
 A zero-install, real-time terminal capacity monitor, local gateway, and quota governance proxy for the Google Gemini API.
 
@@ -12,7 +12,7 @@ A zero-install, real-time terminal capacity monitor, local gateway, and quota go
 * **Dependencies:** Strictly 100% Go standard library (`go.mod` has zero external dependencies; compiles with `CGO_ENABLED=0`).
 * **Target Platforms:** POSIX Unix systems — macOS Apple Silicon (`darwin-arm64`), macOS Intel (`darwin-amd64`), Linux (`linux-amd64`, `linux-arm64`).
 * **License:** Apache License 2.0 (`LICENSE`).
-* **Distribution Mechanics:** Source compilation (`go build -ldflags="-s -w" -o gemtop main.go`) and pre-compiled standalone Go binary releases accompanied by SHA256 integrity checksums (`checksums.txt`).
+* **Distribution Mechanics:** Source compilation (`go build -ldflags="-s -w" -o gemtop .`) and pre-compiled standalone Go binary releases accompanied by SHA256 integrity checksums (`checksums.txt`).
 * **Style Guide Conformance:** Follows the [Google Go Style Guide](https://google.github.io/styleguide/go/) (Style Decisions & Best Practices):
   * Package-level documentation comments starting with `// Package main ...`.
   * All exported identifiers documented with complete English sentences beginning with the identifier name.
@@ -185,9 +185,9 @@ type AppConfig struct {
 * Go's `net.Listen("tcp", "localhost:8080")` resolves dual-stack `127.0.0.1` and `::1`.
 * **Automatic Port Fallback (`-auto-port`):** When enabled, automatically increments and binds to the next available loopback port (`port+1` ... `port+10`) if the initial port is occupied.
 
-### 3.2 Gzip Prevention
+### 3.2 Gzip Prevention & Rewrite Architecture
 * Google Gemini API returns compressed JSON responses when clients emit `Accept-Encoding: gzip`.
-* In `Director`: Strip incoming `Accept-Encoding` header (`req.Header.Del("Accept-Encoding")`).
+* In `Rewrite` (`ProxyRequest.Rewrite`): Strip incoming `Accept-Encoding` header (`req.Header.Del("Accept-Encoding")`), rewrite target host, and inject ambient API keys (`GEMINI_API_KEY` / `GOOGLE_API_KEY`) for verified loopback origins.
 * In `Transport`: Explicitly configure `DisableCompression: true`.
 
 ### 3.3 Streaming Low-Latency Forwarding
@@ -267,8 +267,14 @@ type AppConfig struct {
 
 ## Section 9: Verification & E2E Testing
 
-* Unit tests in `main_test.go` covering model parsing, metadata extraction, host filtering, and state path resolution.
-* End-to-end tests in `e2e_test.go` executing end-to-end proxy requests against live loopback listeners.
+* **Domain Unit Tests:** Decomposed 1-to-1 into focused domain test suites:
+  * `config_test.go`: Hybrid defaults, user overlay, profile overrides, model drift detection, secure file permissions (`0600`), timeout configuration.
+  * `proxy_test.go`: Model route extraction, usage metadata streaming parser, error message extraction, loopback/origin security, URL redaction, Go 1.22 `Rewrite` pipeline.
+  * `stats_test.go`: 60s sliding window rates, 5m churn tracking, atomic disk persistence with `fsync`, port-based state file namespacing.
+  * `terminal_test.go`: C0/C1/Bidi injection shielding, `TIOCGWINSZ` terminal sizing, alternate screen restoration, panic hooks, `SIGWINCH` delivery.
+  * `tui_test.go`: WCAG 2.1 status badge formatting, Unicode sparklines, box visual geometry (76 columns), responsive 24/30-line layouts, plain log concurrency race safety.
+  * `main_test.go`: Server error context cancellation, CLI flag defaults, and composition root lifecycle.
+* **End-to-End Tests (`e2e_test.go`):** Executes full end-to-end proxy requests against live loopback HTTP/SSE mock servers using `newGatewayReverseProxy` with complete host/origin guards matching `main.go`.
 
 ---
 
@@ -286,6 +292,10 @@ type AppConfig struct {
 * [x] **Active Models Only:** Gemini 3.8 Flash, 3.5 Flash-Lite, 3.1 Pro-Preview.
 * [x] **Multi-Instance Isolation:** Port-namespaced state files.
 * [x] **POSIX Multi-Platform:** macOS and Linux support.
+* [x] **Domain Modularization:** Cohesive split into domain modules (`config`, `proxy`, `stats`, `terminal`, `tui`, and `main`).
+* [x] **Go 1.22 Proxy Modernization:** Modern `ProxyRequest.Rewrite` reverse proxy architecture.
+* [x] **Modular Test Suite:** 1-to-1 domain test suites and streamlined E2E pipeline.
+* [x] **Semantic Versioning:** Unified `v0.8.2` across binary, CLI flags (`-v`, `-version`), and documentation.
 
 ---
 
@@ -322,3 +332,27 @@ type AppConfig struct {
 
 ### 13.5 Open-Source Apache 2.0 Licensing
 * Official `LICENSE` file containing the Apache License 2.0, providing explicit patent protection and open-source licensing clarity.
+
+---
+
+## Section 14: Version 0.8.2 Changelog & Domain Modularization
+
+### 14.1 Codebase Decomposition
+* Decomposed monolithic 2,240-line `main.go` into six cohesive domain files:
+  * `config.go`: Hybrid configuration loader, user overlay, profile overrides, model drift detection, secure file permissions.
+  * `proxy.go`: Streaming reverse proxy, 64 KB circular tail tap, route resolver, origin/host isolation, and URL sanitization.
+  * `stats.go`: In-memory metric engine, 60s sliding rate windows, 5m churn tracking, atomic disk persistence with `fsync`.
+  * `terminal.go`: POSIX terminal control, alternate screen buffer, ANSI injection shielding, dimensions query, and panic hooks.
+  * `tui.go`: ANSI text UI rendering, sparklines, WCAG double-encoded status badges, line budgets, and help/quota overlays.
+  * `main.go`: Lean composition root for CLI flags, dual-stack loopback listen, signal handling, and server lifecycle.
+
+### 14.2 Modern Go 1.22 Reverse Proxy Rewrite Pipeline
+* Modernized `httputil.ReverseProxy` by replacing deprecated `Director` with `ProxyRequest.Rewrite` encapsulated within `newGatewayReverseProxy`.
+* Dynamically resolves `state.CurrentProfile` for ambient API key injection while maintaining strict origin security and URL hygiene.
+
+### 14.3 Test Suite Decomposition & Modernized E2E Pipeline
+* Decomposed monolithic `main_test.go` into 1-to-1 domain test suites (`config_test.go`, `proxy_test.go`, `stats_test.go`, `terminal_test.go`, `tui_test.go`, `main_test.go`).
+* Modernized `e2e_test.go` to test directly through production `newGatewayReverseProxy`, exercising the real rewrite pipeline, header stripping, and streaming inspection end-to-end.
+
+### 14.4 Standardized Semantic Versioning (v0.8.2)
+* Unified SemVer `v0.8.2` across the entire project: application binary, TUI banners (`v0.8.2-local`), CLI version flags (`-v`, `-version`), test assertions, documentation, and specifications.

@@ -87,6 +87,13 @@ func TestBoxAlignmentAndWidths(t *testing.T) {
 }
 
 func TestVersionBanner(t *testing.T) {
+	if appVersion != "0.8.2" {
+		t.Errorf("expected appVersion '0.8.2', got: %s", appVersion)
+	}
+	if appVersionBanner != "v0.8.2-local" {
+		t.Errorf("expected appVersionBanner 'v0.8.2-local', got: %s", appVersionBanner)
+	}
+
 	state := &GatewayState{
 		Models:         make(map[string]*ModelStats),
 		CurrentProfile: "free",
@@ -94,8 +101,8 @@ func TestVersionBanner(t *testing.T) {
 	}
 
 	empty := renderEmptyState(state, 8080)
-	if !strings.Contains(empty, "v0.8.0-local") {
-		t.Errorf("expected empty state to feature v0.8.0-local banner, got: %s", empty)
+	if !strings.Contains(empty, appVersionBanner) {
+		t.Errorf("expected empty state to feature %s banner, got: %s", appVersionBanner, empty)
 	}
 
 	state.Models["gemini-3.8-flash"] = &ModelStats{
@@ -103,8 +110,8 @@ func TestVersionBanner(t *testing.T) {
 		LastSeen: time.Now(),
 	}
 	active := renderActiveDashboard(state, 8080)
-	if !strings.Contains(active, "v0.8.0-local") {
-		t.Errorf("expected active dashboard to feature v0.8.0-local banner, got: %s", active)
+	if !strings.Contains(active, appVersionBanner) {
+		t.Errorf("expected active dashboard to feature %s banner, got: %s", appVersionBanner, active)
 	}
 }
 

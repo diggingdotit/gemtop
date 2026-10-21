@@ -308,7 +308,7 @@ func renderEmptyState(state *GatewayState, port int) string {
 	}
 	profilesLock.RUnlock()
 
-	writeLine(&buf, makeBoxTop("gemtop ────────────────────────────────── [ v0.8.0-local ]"))
+	writeLine(&buf, makeBoxTop("gemtop ────────────────────────────────── [ "+appVersionBanner+" ]"))
 	writeLine(&buf, makeBoxRow(fmt.Sprintf("Proxy:   http://localhost:%d ➔ generativelanguage.googleapis.com", port)))
 	writeLine(&buf, makeBoxRowSplit(fmt.Sprintf("Profile: [ %s ]", pName), "Status: ● READY & LISTENING"))
 	writeLine(&buf, makeBoxBottom())
@@ -325,7 +325,7 @@ func renderEmptyState(state *GatewayState, port int) string {
 		if len(state.DeprecatedModels) > 0 {
 			offending = fmt.Sprintf(" (%s)", strings.Join(state.DeprecatedModels, ", "))
 		}
-		buf.WriteString(fmt.Sprintf(" ⚠️  Notice: Your ~/.gemtop.json contains legacy models (version < v%d%s).\n     Run without ~/.gemtop.json to inherit the embedded v0.8.0 defaults.\n\n", baseline, offending))
+		buf.WriteString(fmt.Sprintf(" ⚠️  Notice: Your ~/.gemtop.json contains legacy models (version < v%d%s).\n     Run without ~/.gemtop.json to inherit the embedded v%s defaults.\n\n", baseline, offending, appVersion))
 	}
 	buf.WriteString(" How to connect your environment:\n")
 	buf.WriteString(" ────────────────────────────────────────────────────────────────────────────\n")
@@ -402,7 +402,7 @@ type modelOrder struct {
 
 // renderDashboardHeader formats the top proxy status header box.
 func renderDashboardHeader(buf *strings.Builder, pName string, activeModelsCount int, uptimeStr string, statusLabel string, port int) {
-	writeLine(buf, makeBoxTop("gemtop ────────────────────────────────── [ v0.8.0-local ]"))
+	writeLine(buf, makeBoxTop("gemtop ────────────────────────────────── [ "+appVersionBanner+" ]"))
 	writeLine(buf, makeBoxRow(fmt.Sprintf("Proxy:   http://localhost:%d ➔ generativelanguage.googleapis.com", port)))
 	writeLine(buf, makeBoxRowSplit(fmt.Sprintf("Profile: [ %s ]", pName), fmt.Sprintf("Active Models: %-2d   Uptime: %s", activeModelsCount, uptimeStr)))
 	writeLine(buf, makeBoxRowSplit("Status:  "+statusLabel, "Host Filter: ACTIVE (Dual-Stack)"))

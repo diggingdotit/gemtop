@@ -11,6 +11,12 @@ import (
 	"sync"
 )
 
+// Application version metadata.
+const (
+	appVersion       = "0.8.2"
+	appVersionBanner = "v0.8.2-local"
+)
+
 // ModelLimits specifies quota limits for requests per minute (RPM), tokens per minute (TPM), and daily requests (RPD).
 type ModelLimits struct {
 	RPM int `json:"rpm"`
