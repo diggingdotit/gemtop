@@ -1,15 +1,20 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -1005,5 +1010,278 @@ func TestResolveStateFilePath(t *testing.T) {
 				t.Errorf("resolveStateFilePath(%q, %d) = %q; want %q", tt.cliStateFile, tt.port, got, tt.expected)
 			}
 		})
+	}
+}
+
+func TestRecoverWithTerminalRestoreOnError(t *testing.T) {
+	onErrorCalled := false
+	func() {
+		defer recoverWithTerminalRestore("test source", func() {
+			onErrorCalled = true
+		})
+		panic("simulated test panic")
+	}()
+
+	if !onErrorCalled {
+		t.Errorf("expected onError to be called during panic recovery")
+	}
+}
+
+func TestRecoverWithTerminalRestoreNoPanic(t *testing.T) {
+	onErrorCalled := false
+	func() {
+		defer recoverWithTerminalRestore("test source", func() {
+			onErrorCalled = true
+		})
+	}()
+
+	if onErrorCalled {
+		t.Errorf("expected onError NOT to be called when no panic occurs")
+	}
+}
+
+func TestRestoreTerminalSafeExecution(t *testing.T) {
+	// restoreTerminal should be safe to call multiple times even in test environments without a tty.
+	for i := 0; i < 3; i++ {
+		restoreTerminal()
+	}
+}
+
+func TestProxyServerServeErrorCancelsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	server := &http.Server{}
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to create listener: %v", err)
+	}
+	_ = l.Close() // Close immediately to force server.Serve error.
+
+	go func() {
+		if err := server.Serve(l); err != nil && err != http.ErrServerClosed {
+			cancel()
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		// Success: context was canceled when Serve returned error instead of abruptly exiting.
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for context cancel on server.Serve error")
+	}
+}
+
+func TestPrintPlainLogConcurrentRace(t *testing.T) {
+	state := &GatewayState{
+		Models:         make(map[string]*ModelStats),
+		CurrentProfile: "paid",
+	}
+
+	modelName := "gemini-3.8-flash"
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+
+	// Redirect stdout to avoid polluting test output
+	rPipe, wPipe, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("failed to create pipe: %v", err)
+	}
+	oldStdout := os.Stdout
+	os.Stdout = wPipe
+	defer func() {
+		_ = wPipe.Close()
+		os.Stdout = oldStdout
+	}()
+
+	// Drain pipe concurrently so the os.Pipe buffer never fills and blocks
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			_, readErr := rPipe.Read(buf)
+			if readErr != nil {
+				return
+			}
+		}
+	}()
+
+	// 1. Writer goroutine: continuously records completions (updates RPD, tokens, history)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		usage := UsageMetadata{PromptTokenCount: 10, CandidatesTokenCount: 20, TotalTokenCount: 30}
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				state.recordCompletion(modelName, 200, usage, true, 0, "")
+			}
+		}
+	}()
+
+	// 2. Writer goroutine: continuously recalculates sliding windows (updates RPM, TPM, churn)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				state.recalculateWindows(time.Now())
+			}
+		}
+	}()
+
+	// 3. Reader goroutines: continuously invoke printPlainLog concurrently
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					state.printPlainLog(modelName, 200, UsageMetadata{}, true)
+				}
+			}
+		}()
+	}
+
+	// Run stress test under full concurrency
+	time.Sleep(100 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+}
+
+func TestGetTerminalSizeDimensions(t *testing.T) {
+	w, h := getTerminalSize()
+	if w <= 0 || h <= 0 {
+		t.Errorf("getTerminalSize() = (%d, %d); expected positive dimensions", w, h)
+	}
+	// Default or detected should at least be >= 10 columns and rows
+	if w < 10 || h < 5 {
+		t.Errorf("getTerminalSize() = (%d, %d); suspiciously small dimensions", w, h)
+	}
+}
+
+func TestRestoreTerminalAlternateScreenBufferSequence(t *testing.T) {
+	rPipe, wPipe, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("failed to create pipe: %v", err)
+	}
+	oldStdout := os.Stdout
+	os.Stdout = wPipe
+
+	restoreTerminal()
+
+	_ = wPipe.Close()
+	os.Stdout = oldStdout
+
+	buf := make([]byte, 1024)
+	n, _ := rPipe.Read(buf)
+	output := string(buf[:n])
+
+	// Must contain both cursor reveal (\033[?25h) and alternate screen exit (\033[?1049l)
+	if !strings.Contains(output, "\033[?25h") {
+		t.Errorf("restoreTerminal() missing cursor reveal escape sequence; got: %q", output)
+	}
+	if !strings.Contains(output, "\033[?1049l") {
+		t.Errorf("restoreTerminal() missing alternate screen buffer exit escape sequence; got: %q", output)
+	}
+}
+
+func TestWinchSignalRegistration(t *testing.T) {
+	winchChan := make(chan os.Signal, 1)
+	signal.Notify(winchChan, syscall.SIGWINCH)
+	defer signal.Stop(winchChan)
+
+	// Send SIGWINCH to self to verify kernel delivery and channel receipt
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGWINCH); err != nil {
+		t.Fatalf("failed to send SIGWINCH: %v", err)
+	}
+
+	select {
+	case sig := <-winchChan:
+		if sig != syscall.SIGWINCH {
+			t.Errorf("expected SIGWINCH, got: %v", sig)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatalf("timed out waiting for SIGWINCH signal delivery")
+	}
+}
+
+func TestTimeoutConfiguration(t *testing.T) {
+	// Test default embedded timeout is 60s
+	cfg, err := loadAppConfig("/nonexistent/path")
+	if err != nil {
+		t.Fatalf("failed to load embedded config: %v", err)
+	}
+	if cfg.TimeoutSeconds != 60 {
+		t.Errorf("expected default timeout 60s, got %d", cfg.TimeoutSeconds)
+	}
+
+	// Test user overlay can override timeout
+	tmpDir := t.TempDir()
+	customPath := filepath.Join(tmpDir, ".gemtop.json")
+	customJSON := `{"timeout_seconds": 120}`
+	if err := os.WriteFile(customPath, []byte(customJSON), 0644); err != nil {
+		t.Fatalf("failed to write custom config: %v", err)
+	}
+
+	customCfg, err := loadAppConfig(customPath)
+	if err != nil {
+		t.Fatalf("failed to load custom config: %v", err)
+	}
+	if customCfg.TimeoutSeconds != 120 {
+		t.Errorf("expected overridden timeout 120s, got %d", customCfg.TimeoutSeconds)
+	}
+}
+
+func TestStorageDurabilityWithSync(t *testing.T) {
+	tmpDir := t.TempDir()
+	configFile := filepath.Join(tmpDir, "config.json")
+	stateFilePath := filepath.Join(tmpDir, "state.json")
+
+	// Verify saveAppConfig writes and flushes cleanly
+	testCfg := AppConfig{Port: 8888, TimeoutSeconds: 45}
+	if err := saveAppConfig(testCfg, configFile); err != nil {
+		t.Fatalf("saveAppConfig failed: %v", err)
+	}
+
+	data, err := os.ReadFile(configFile)
+	if err != nil {
+		t.Fatalf("failed to read persisted config file: %v", err)
+	}
+	var loadedCfg AppConfig
+	if err := json.Unmarshal(data, &loadedCfg); err != nil {
+		t.Fatalf("failed to parse persisted config: %v", err)
+	}
+	if loadedCfg.Port != 8888 || loadedCfg.TimeoutSeconds != 45 {
+		t.Errorf("loaded config %+v does not match written config", loadedCfg)
+	}
+
+	// Verify saveDiskState writes and flushes cleanly
+	oldStateFile := stateFile
+	stateFile = stateFilePath
+	defer func() { stateFile = oldStateFile }()
+
+	gState := &GatewayState{
+		Total2xx: 42,
+		Models:   make(map[string]*ModelStats),
+	}
+	saveDiskState(gState)
+
+	stateData, err := os.ReadFile(stateFilePath)
+	if err != nil {
+		t.Fatalf("failed to read persisted state file: %v", err)
+	}
+	var loadedDisk DiskState
+	if err := json.Unmarshal(stateData, &loadedDisk); err != nil {
+		t.Fatalf("failed to parse persisted state: %v", err)
+	}
+	if loadedDisk.Total2xx != 42 {
+		t.Errorf("expected Total2xx = 42, got %d", loadedDisk.Total2xx)
 	}
 }

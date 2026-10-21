@@ -22,6 +22,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +30,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unsafe"
 
 	// Embed IANA timezone database to support Pacific midnight rollover evaluations.
 	_ "time/tzdata"
@@ -135,6 +137,7 @@ type AppConfig struct {
 	RefreshIntervalMS int                `json:"refresh_interval_ms,omitempty"`
 	DefaultProfile    string             `json:"default_profile,omitempty"`
 	DefaultSortBy     string             `json:"default_sort_by,omitempty"`
+	TimeoutSeconds    int                `json:"timeout_seconds,omitempty"`
 	AllowedHosts      []string           `json:"allowed_hosts,omitempty"`
 	Profiles          map[string]Profile `json:"profiles,omitempty"`
 }
@@ -146,6 +149,7 @@ const defaultConfigJSON = `{
   "refresh_interval_ms": 1000,
   "default_profile": "paid",
   "default_sort_by": "tokens",
+  "timeout_seconds": 60,
   "allowed_hosts": ["localhost", "127.0.0.1", "::1"],
   "profiles": {
     "paid": {
@@ -175,6 +179,7 @@ var (
 	flagProfilesFile = flag.String("profiles-file", "~/.gemtop-profiles.json", "Path to legacy custom profiles JSON (optional)")
 	flagOverride     = flag.String("override", "", "Ad-hoc limit override (e.g. model:rpm=30,rpd=3000)")
 	flagTarget       = flag.String("target", "", "Target upstream URL (e.g. https://generativelanguage.googleapis.com)")
+	flagTimeout      = flag.Int("timeout", 0, "Upstream response header timeout in seconds (default 60)")
 	flagPlain        = flag.Bool("plain", false, "Non-interactive accessible stream mode")
 	flagNoColor      = flag.Bool("no-color", false, "Strips all ANSI colors; activates monochrome layout")
 	flagStateFile    = flag.String("state-file", "", "Custom path to session state JSON file (default ~/.gemtop-state.json or ~/.gemtop-state-<port>.json)")
@@ -270,6 +275,9 @@ func loadAppConfig(configPath string) (*AppConfig, error) {
 			if userCfg.DefaultSortBy != "" {
 				cfg.DefaultSortBy = userCfg.DefaultSortBy
 			}
+			if userCfg.TimeoutSeconds > 0 {
+				cfg.TimeoutSeconds = userCfg.TimeoutSeconds
+			}
 			if len(userCfg.AllowedHosts) > 0 {
 				cfg.AllowedHosts = append(userCfg.AllowedHosts, userCfg.AllowedHosts...)
 			}
@@ -340,6 +348,11 @@ func saveAppConfig(config AppConfig, targetPath ...string) error {
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("failed to write config bytes: %w", err)
+	}
+
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("failed to sync temp config to disk: %w", err)
 	}
 
 	if err := tmp.Close(); err != nil {
@@ -546,6 +559,10 @@ func saveDiskState(state *GatewayState) {
 
 	_ = tmp.Chmod(0600)
 	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		return
 	}
@@ -954,20 +971,18 @@ func (s *GatewayState) recalculateWindows(now time.Time) {
 func (s *GatewayState) printPlainLog(modelName string, statusCode int, _ UsageMetadata, _ bool) {
 	s.RLock()
 	profName := s.CurrentProfile
-	m := s.Models[modelName]
-	s.RUnlock()
-
-	limits := getLimitsForModel(profName, modelName)
-	nowStr := time.Now().Format("15:04:05")
-
 	rpm := 0
 	tpm := 0
 	rpd := 0
-	if m != nil {
+	if m := s.Models[modelName]; m != nil {
 		rpm = m.RPM
 		tpm = m.TPM
 		rpd = m.RPD
 	}
+	s.RUnlock()
+
+	limits := getLimitsForModel(profName, modelName)
+	nowStr := time.Now().Format("15:04:05")
 
 	rpmPct := 0
 	if limits.RPM > 0 {
@@ -1298,8 +1313,26 @@ func renderSparkline(samples []RequestSample, totalBuckets int) string {
 	return sb.String()
 }
 
-// getTerminalSize inspects the terminal dimensions via stty, defaulting to 80x24.
+// windowSize mirrors the POSIX struct winsize for TIOCGWINSZ ioctl operations.
+type windowSize struct {
+	rows uint16
+	cols uint16
+	x    uint16
+	y    uint16
+}
+
+// getTerminalSize inspects the terminal dimensions via POSIX TIOCGWINSZ ioctl with stty fallback, defaulting to 80x24.
 func getTerminalSize() (int, int) {
+	var ws windowSize
+	// Query standard terminal file descriptors (stdout, stdin, stderr) directly via kernel ioctl
+	for _, fd := range []uintptr{os.Stdout.Fd(), os.Stdin.Fd(), os.Stderr.Fd()} {
+		_, _, err := syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(syscall.TIOCGWINSZ), uintptr(unsafe.Pointer(&ws)))
+		if err == 0 && ws.cols > 0 && ws.rows > 0 {
+			return int(ws.cols), int(ws.rows)
+		}
+	}
+
+	// Fallback to stty command if ioctl is unsupported on unusual PTY or environment
 	cmd := exec.Command("stty", "size")
 	cmd.Stdin = os.Stdin
 	out, err := cmd.Output()
@@ -1748,16 +1781,35 @@ func setRawMode() (*exec.Cmd, error) {
 	return cmd, cmd.Run()
 }
 
-// restoreTerminal restores normal echo terminal line buffering and re-enables cursor visibility.
+// restoreTerminal restores normal echo terminal line buffering, cursor visibility, and primary screen buffer.
 func restoreTerminal() {
 	cmd := exec.Command("stty", "-cbreak", "echo")
 	cmd.Stdin = os.Stdin
 	_ = cmd.Run()
-	fmt.Print("\033[?25h")
+	fmt.Print("\033[?25h\033[?1049l")
+	_ = os.Stdout.Sync()
+}
+
+// recoverWithTerminalRestore catches runtime panics, restores the terminal to a safe state,
+// logs diagnostic information to stderr, and initiates clean process termination or calls onError.
+func recoverWithTerminalRestore(source string, onError func()) {
+	if r := recover(); r != nil {
+		restoreTerminal()
+		fmt.Fprintf(os.Stderr, "\n🚨 gemtop unexpected panic in %s: %v\n", source, r)
+		debug.PrintStack()
+		if onError != nil {
+			onError()
+		} else {
+			os.Exit(2)
+		}
+	}
 }
 
 // handleKeypresses processes interactive user keypresses in cbreak mode.
 func handleKeypresses(state *GatewayState, cancel context.CancelFunc, triggerRender chan struct{}) {
+	defer recoverWithTerminalRestore("keypress handler", func() {
+		cancel()
+	})
 	reader := bufio.NewReader(os.Stdin)
 	for {
 		b, err := reader.ReadByte()
@@ -1944,11 +1996,19 @@ func main() {
 		log.Fatalf("Invalid target URL scheme: %s (must be http or https)", targetURL.Scheme)
 	}
 
+	timeoutSec := 60
+	if appConfig.TimeoutSeconds > 0 {
+		timeoutSec = appConfig.TimeoutSeconds
+	}
+	if *flagTimeout > 0 {
+		timeoutSec = *flagTimeout
+	}
+
 	proxy := httputil.NewSingleHostReverseProxy(targetURL)
 	proxy.FlushInterval = -1 // Section 3.3: Streaming flush.
 	proxy.Transport = &http.Transport{
 		DisableCompression:    true, // Prevents automatic gzip injection.
-		ResponseHeaderTimeout: 30 * time.Second,
+		ResponseHeaderTimeout: time.Duration(timeoutSec) * time.Second,
 		DialContext: (&net.Dialer{
 			Timeout:   10 * time.Second,
 			KeepAlive: 30 * time.Second,
@@ -2040,27 +2100,52 @@ func main() {
 
 	go func() {
 		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("Proxy error: %v", err)
+			log.Printf("Proxy error: %v", err)
+			cancel()
 		}
-	}()
-
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
-	go func() {
-		<-sigChan
-		cancel()
 	}()
 
 	// Section 6.1: Terminal raw mode guard.
 	fi, err := os.Stdin.Stat()
 	isTerminal := err == nil && (fi.Mode()&os.ModeCharDevice) != 0
 
+	sigChan := make(chan os.Signal, 2)
+	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	go func() {
+		<-sigChan
+		cancel()
+		// If a second termination signal arrives while shutting down, force terminal restoration and terminate immediately.
+		<-sigChan
+		if isTerminal && !*flagPlain {
+			restoreTerminal()
+		}
+		os.Exit(130)
+	}()
+
 	triggerRender := make(chan struct{}, 1)
+
+	// Section 6.1: Instant responsive window resize via POSIX SIGWINCH signal.
+	winchChan := make(chan os.Signal, 1)
+	signal.Notify(winchChan, syscall.SIGWINCH)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-winchChan:
+				select {
+				case triggerRender <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
 
 	if isTerminal && !*flagPlain {
 		if _, err := setRawMode(); err == nil {
 			defer restoreTerminal()
-			fmt.Print("\033[?25l") // Hide cursor.
+			defer recoverWithTerminalRestore("main loop", nil)
+			fmt.Print("\033[?1049h\033[?25l") // Enter alternate screen buffer and hide cursor.
 		}
 		go handleKeypresses(gatewayState, cancel, triggerRender)
 	}
