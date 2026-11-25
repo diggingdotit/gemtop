@@ -46,5 +46,5 @@ jobs:
 
       - name: Run gitleaks (Secret Scan)
         run: |
-          go install github.com/gitleaks/gitleaks/v8@latest
+          go install github.com/zricethezav/gitleaks/v8@latest
           gitleaks detect --source . --redact --verbose
