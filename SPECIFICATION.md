@@ -7,7 +7,7 @@ A zero-install, real-time terminal capacity monitor, local gateway, and quota go
 ## Section 1: Project Overview & Engineering Standards
 
 * **Binary Name:** `gemtop`
-* **Repository Placeholder:** [https://github.com/placeholder-org/gemtop](https://github.com/placeholder-org/gemtop)
+* **Repository:** [https://github.com/diggingdotit/gemtop](https://github.com/diggingdotit/gemtop)
 * **Implementation Language:** Go 1.22+
 * **Dependencies:** Strictly 100% Go standard library (`go.mod` has zero external dependencies; compiles with `CGO_ENABLED=0`).
 * **Target Platforms:** POSIX Unix systems — macOS Apple Silicon (`darwin-arm64`), macOS Intel (`darwin-amd64`), Linux (`linux-amd64`, `linux-arm64`).
