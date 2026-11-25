@@ -1,4 +1,4 @@
-# gemtop — Specification v0.8.3 (POSIX Unix, Multi-Instance Isolation & Standard Go Layout)
+# gemtop — Specification v0.8.4 (POSIX Unix, Multi-Instance Isolation & Gemini 4 Defaults)
 
 A zero-install, real-time terminal capacity monitor, local gateway, and quota governance proxy for the Google Gemini API.
 
@@ -306,7 +306,7 @@ type AppConfig struct {
 * [x] **Go 1.22 Proxy Modernization:** Modern `ProxyRequest.Rewrite` reverse proxy architecture.
 * [x] **Modular Test Suite:** 1-to-1 domain unit test suites, multi-package integration suite (`tests/integration_test.go`), and compiled-binary E2E suite (`tests/e2e_test.go`).
 * [x] **Standard Go Project Layout:** Segregated into `cmd/`, `internal/`, and `tests/`.
-* [x] **Semantic Versioning:** Unified `v0.8.3` across binary, CLI flags (`-v`, `-version`), and documentation.
+* [x] **Semantic Versioning:** Unified `v0.8.4` across binary, CLI flags (`-v`, `-version`), and documentation.
 
 ---
 
@@ -387,3 +387,25 @@ type AppConfig struct {
 
 ### 15.5 Standardized Semantic Versioning (v0.8.3)
 * Unified SemVer `v0.8.3` across binary metadata, banners (`v0.8.3-local`), documentation, test assertions, and release configuration.
+
+---
+
+## Section 16: Version 0.8.4 Changelog — Gemini 4 Defaults, Binary E2E & CI Hardening
+
+### 16.1 Gemini 4 Embedded Defaults & Drift Baseline
+* Updated `DefaultConfigJSON` to the active Gemini 4 element lineup (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`), raising the drift detector baseline from major version `3` to `4`.
+* Updated `README.md` examples to `gemini-4-neon` and added a direct link to the live Google AI Studio Rate Limits dashboard (`https://aistudio.google.com/rate-limit`).
+
+### 16.2 Bug Fixes
+* Fixed `AllowedHosts` overlay merge in `config.LoadAppConfig` so user hosts append onto default loopback hosts instead of overwriting defaults and duplicating entries.
+* Fixed a latent response-body drain race and nil dereference in `TestNewGatewayReverseProxyRewrite`.
+
+### 16.3 Test Suite Expansion (`tests/`)
+* Renamed `test/e2e_test.go` to `tests/integration_test.go` (`package tests`) to separate in-process multi-package integration tests from compiled-binary E2E tests.
+* Added `tests/e2e_test.go` (`TestBinaryE2E`) compiling `./cmd/gemtop` and verifying `-v`, live proxying, `main.go` Host/Origin/Fetch-Metadata guards, `-port` collision / `-auto-port` fallback, `-plain` stdout logging, and graceful `SIGINT` state flushing.
+* Added unit tests for `ResolveStateFilePath` and `GetProfileAPIKey`.
+
+### 16.4 CI & Release Workflow Hardening
+* Upgraded `ci.yml` and `release.yml` to `go-version: 'stable'` so builds always include current Go stdlib HTTP/TLS security patches.
+* Enabled CI on `development` pushes/PRs with `concurrency` cancellation, least-privilege `permissions`, `gofmt` verification, and `-race -count=1` execution.
+* Added `gofmt`, `go vet`, `-race` tests, and a tag-vs-binary version guard (`./dist/gemtop-linux-amd64 -v` == `gemtop ${GITHUB_REF_NAME}`) to `release.yml`.
