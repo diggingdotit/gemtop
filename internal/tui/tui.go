@@ -322,7 +322,7 @@ func RenderEmptyState(state *stats.GatewayState, port int) string {
 	if state.HasDeprecatedModels {
 		baseline := state.BaselineMajorVersion
 		if baseline == 0 {
-			baseline = 3
+			baseline = 4
 		}
 		offending := ""
 		if len(state.DeprecatedModels) > 0 {

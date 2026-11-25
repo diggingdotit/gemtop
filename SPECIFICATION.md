@@ -76,8 +76,10 @@ Local reverse proxies binding to loopback addresses (`localhost`) face distinct 
 
 ## Section 2: Data Models & Go Types
 
+### 2.1 Telemetry & State Models (`internal/stats`)
+
 ```go
-package main
+package stats
 
 import (
 	"sync"
@@ -147,19 +149,7 @@ type GatewayState struct {
 	HasDeprecatedModels  bool
 	DeprecatedModels     []string
 	BaselineMajorVersion int
-}
-
-// ModelLimits specifies quota limits for requests per minute (RPM), tokens per minute (TPM), and daily requests (RPD).
-type ModelLimits struct {
-	RPM int `json:"rpm"`
-	TPM int `json:"tpm"`
-	RPD int `json:"rpd"` // 0 indicates Unlimited (Inf).
-}
-
-// Profile groups quota limit definitions for multiple models under an environment tier.
-type Profile struct {
-	Description string                 `json:"description"`
-	Models      map[string]ModelLimits `json:"models"`
+	OnCompletion         func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
 }
 
 // DiskState defines the JSON schema for atomic state persistence in ~/.gemtop-state.json.
@@ -173,16 +163,38 @@ type DiskState struct {
 	Total429  int            `json:"total429"`
 	Total5xx  int            `json:"total5xx"`
 }
+```
+
+### 2.2 Configuration Models (`internal/config`)
+
+```go
+package config
+
+// ModelLimits specifies quota limits for requests per minute (RPM), tokens per minute (TPM), and daily requests (RPD).
+type ModelLimits struct {
+	RPM int `json:"rpm"`
+	TPM int `json:"tpm"`
+	RPD int `json:"rpd"` // 0 indicates Unlimited (Inf).
+}
+
+// Profile groups quota limit definitions for multiple models under an environment tier.
+type Profile struct {
+	Description string                 `json:"description,omitempty"`
+	APIKey      string                 `json:"api_key,omitempty"`
+	Models      map[string]ModelLimits `json:"models"`
+}
 
 // AppConfig represents unified configuration for gemtop parsed from embedded defaults and ~/.gemtop.json.
 type AppConfig struct {
-	Port              int                `json:"port"`
-	Target            string             `json:"target"`
-	RefreshIntervalMS int                `json:"refresh_interval_ms"`
-	DefaultProfile    string             `json:"default_profile"`
-	DefaultSortBy     string             `json:"default_sort_by"`
-	AllowedHosts      []string           `json:"allowed_hosts"`
-	Profiles          map[string]Profile `json:"profiles"`
+	Port              int                `json:"port,omitempty"`
+	Target            string             `json:"target,omitempty"`
+	APIKey            string             `json:"api_key,omitempty"`
+	RefreshIntervalMS int                `json:"refresh_interval_ms,omitempty"`
+	DefaultProfile    string             `json:"default_profile,omitempty"`
+	DefaultSortBy     string             `json:"default_sort_by,omitempty"`
+	TimeoutSeconds    int                `json:"timeout_seconds,omitempty"`
+	AllowedHosts      []string           `json:"allowed_hosts,omitempty"`
+	Profiles          map[string]Profile `json:"profiles,omitempty"`
 }
 ```
 
@@ -219,12 +231,12 @@ type AppConfig struct {
 
 ## Section 4: Hybrid Configuration & State Persistence
 
-### 4.1 Hybrid Configuration System (`loadAppConfig`)
+### 4.1 Hybrid Configuration System (`config.LoadAppConfig`)
 * **Embedded Defaults:** `const DefaultConfigJSON` embedded in the binary containing active Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`) and default settings (`port: 8080`, `refresh_interval_ms: 1000`, etc.). Exact per-project quotas from Google AI Studio can be overlaid via `~/.gemtop.json` or `-override`.
-* **User Settings Overlay:** On startup, `loadAppConfig` checks for an optional `~/.gemtop.json` settings file. If present, it unmarshals user settings over the defaults.
+* **User Settings Overlay:** On startup, `config.LoadAppConfig` checks for an optional `~/.gemtop.json` settings file. If present, it unmarshals user settings over the defaults.
 * **CLI Precedence:** Explicit CLI flags (`-port`, `-profile`, `-config`, `-state-file`, `-auto-port`, `-target`) take precedence over both file settings and embedded defaults.
 
-### 4.2 Telemetry Persistence (`resolveStateFilePath`)
+### 4.2 Telemetry Persistence (`config.ResolveStateFilePath`)
 * Daily session statistics (RPD counts, token totals, HTTP status breakdowns) are persisted atomically to `~/.gemtop-state.json`.
 * **Multi-Instance State Isolation:** Non-default ports (e.g. `8081`) automatically namespace their disk state to `~/.gemtop-state-<port>.json` (e.g. `~/.gemtop-state-8081.json`), unless an explicit path is specified via `-state-file`.
 * **Periodic 30-Second Auto-Flush:** A dedicated background timer periodically saves disk state so crashes or hard termination never lose more than 30 seconds of telemetry.
@@ -248,8 +260,8 @@ type AppConfig struct {
 ## Section 6: ANSI Terminal Formatting & Layout Engine
 
 * **WCAG 2.1 Double-Encoding:** Color-coded status badges (`[OK]` green, `[WARN]` yellow, `[CRIT]` red) with visual text markers.
-* **Visible Width Calculation (`visibleWidth`):** ANSI sequences and zero-width runes are stripped for exact column measurements.
-* **Screen Anti-Ghosting (`formatScreen`):** Emits `\033[K` on every line and `\033[J` on the screen base.
+* **Visible Width Calculation (`tui.VisibleWidth`):** ANSI sequences and zero-width runes are stripped for exact column measurements.
+* **Screen Anti-Ghosting (`tui.FormatScreen`):** Emits `\033[K` on every line and `\033[J` on the screen base.
 
 ---
 
@@ -268,10 +280,10 @@ type AppConfig struct {
 
 ## Section 8: Model Drift Detection System
 
-* Automatically extracts model generation number via `extractGeminiMajorVersion`.
-* Evaluates configured models against embedded baseline major generation (v3).
-* Warns if legacy models (< v3) are detected in `~/.gemtop.json`.
-* Backed by table-driven test suite `TestExtractGeminiMajorVersion` in `main_test.go`.
+* Automatically extracts model generation number via `config.ExtractGeminiMajorVersion`.
+* Evaluates configured models against embedded baseline major generation (v4).
+* Warns if legacy models (< v4) are detected in `~/.gemtop.json`.
+* Backed by table-driven test suite `TestExtractGeminiMajorVersion` in `internal/config/config_test.go`.
 
 ---
 
