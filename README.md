@@ -65,8 +65,8 @@ In another terminal window, verify live traffic streaming through `gemtop`:
 # Connectivity & Model Listing
 curl "http://localhost:8080/v1beta/models?key=$GEMINI_API_KEY"
 
-# Generative Inference Test (gemini-3.8-flash)
-curl -X POST "http://localhost:8080/v1beta/models/gemini-3.8-flash:generateContent?key=$GEMINI_API_KEY" \
+# Generative Inference Test (gemini-4-neon)
+curl -X POST "http://localhost:8080/v1beta/models/gemini-4-neon:generateContent?key=$GEMINI_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"contents":[{"parts":[{"text":"Explain quantum computing in one sentence."}]}]}'
 ```
@@ -80,7 +80,7 @@ Common HTTP issues and 1-line self-service resolutions:
 | Symptom / Error | Root Cause | 1-Line Fix / Solution |
 | :--- | :--- | :--- |
 | **HTTP 403 `PERMISSION_DENIED`**<br>`Unregistered callers` | Client omitted `?key=` query parameter or `x-goog-api-key` header. | Pass `?key=$GEMINI_API_KEY` or export `GEMINI_API_KEY` in shell before starting `./gemtop` (auto-injects for local loopback). |
-| **HTTP 429 `RESOURCE_EXHAUSTED`**<br>`Rate limit ceiling reached` | Quota exceeded on current model for RPM/TPM/RPD limits. | Press `[p]` in terminal dashboard to switch profile from `paid` to `custom`, or use `-override="gemini-3.8-flash:rpm=1000"`. |
+| **HTTP 429 `RESOURCE_EXHAUSTED`**<br>`Rate limit ceiling reached` | Quota exceeded on current model for RPM/TPM/RPD limits. | Press `[p]` in terminal dashboard to switch profile from `paid` to `custom`, or use `-override="gemini-4-neon:rpm=1000"`. |
 | **Connection Refused**<br>`curl: (7) Failed to connect` | `gemtop` proxy server is not running on port 8080. | Launch `./gemtop -port=8080` or verify port availability with `lsof -i :8080`. |
 | **Garbled Terminal / Screen Drift** | Terminal window resized or ANSI sequences interrupted. | Press `[Ctrl+L]` to force screen redraw, or run `./gemtop -plain` for accessible plain text streaming log mode. |
 
@@ -112,9 +112,9 @@ GEMINI_API_ENDPOINT=http://localhost:8080
 {
   "models": [
     {
-      "title": "Gemini 3.8 Flash (via gemtop)",
+      "title": "Gemini 4 Neon (via gemtop)",
       "provider": "gemini",
-      "model": "gemini-3.8-flash",
+      "model": "gemini-4-neon",
       "apiKey": "your-api-key",
       "apiBase": "http://localhost:8080"
     }
@@ -188,12 +188,14 @@ While `gemtop` is running in your terminal, press any of these keys:
 
 Because the Google Gemini Developer API does not expose a quota query endpoint for developer API keys, use these direct official Google portals:
 
-1. **Google AI Studio (API Keys & Billing Setup)**: [https://aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)  
+1. **Google AI Studio (Live Rate Limits Dashboard)**: [https://aistudio.google.com/rate-limit](https://aistudio.google.com/rate-limit)  
+   *Inspect your exact project-level Gemini 4 RPM, TPM, and RPD allocations for your current billing tier.*
+2. **Google AI Studio (API Keys & Billing Setup)**: [https://aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)  
    *Inspect whether your API key is on the Free Tier or Pay-as-you-go, and manage linked Google Cloud project billing.*
-2. **Google Cloud Console (IAM & Quotas)**: [https://console.cloud.google.com/iam-admin/quotas?service=generativelanguage.googleapis.com](https://console.cloud.google.com/iam-admin/quotas?service=generativelanguage.googleapis.com)  
+3. **Google Cloud Console (IAM & Quotas)**: [https://console.cloud.google.com/iam-admin/quotas?service=generativelanguage.googleapis.com](https://console.cloud.google.com/iam-admin/quotas?service=generativelanguage.googleapis.com)  
    *View project-level quotas and submit requests for Quota Increases (e.g. 10,000 RPM).*
-3. **Official Gemini Pricing & Rate Limits Reference**: [https://ai.google.dev/pricing](https://ai.google.dev/pricing)  
-   *Official Google documentation detailing standard RPM, TPM, and RPD allocations per model and token pricing.*
+4. **Official Gemini Pricing & Rate Limits Reference**: [https://ai.google.dev/pricing](https://ai.google.dev/pricing)  
+   *Official Google documentation detailing standard tier allocations and token pricing.*
 
 Inside `gemtop`, simply press `[l]` at any time to view these URLs directly in your terminal.
 
@@ -220,7 +222,7 @@ Usage of gemtop:
   -no-color
         Strips all ANSI colors; activates monochrome layout
   -override string
-        Ad-hoc limit override (e.g. -override="gemini-3.8-flash:rpm=30")
+        Ad-hoc limit override (e.g. -override="gemini-4-neon:rpm=30")
   -plain
         Non-interactive accessible stream log mode (ideal for CI/CD & screen readers)
   -port int
