@@ -208,6 +208,7 @@ Inside `gemtop`, simply press `[l]` at any time to view these URLs directly in y
 * **Credential Masking:** Query string API keys (`?key=...`) are sanitized in logs, error outputs, and TUI metrics (`key=[REDACTED]`).
 * **Terminal Injection Shield:** Strips control characters (C0/C1), Unicode Bidi Overrides, and unsafe line breaks from model output streams.
 * **Atomic State Flushing:** Atomic POSIX `0600` owner-only file writes for `~/.gemtop-state.json` and `~/.gemtop.json`.
+* **Automated CI Security Gates:** Every push/PR and weekly schedule runs `govulncheck` (Go stdlib CVE reachability), `gosec` (Go SAST), and `gitleaks` (full-history secret scanning) with 40-char SHA-pinned GitHub Actions.
 
 ---
 

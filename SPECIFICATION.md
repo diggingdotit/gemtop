@@ -35,6 +35,7 @@ The codebase must pass `go vet ./...`, `staticcheck ./...`, and `gopls` with **z
 1. **Loop Break Semantics (`SA4011`):** In Go, a bare `break` statement inside a `switch` branch only exits the `switch`, not an enclosing `for` loop. When parsing JSON or streaming tokens inside a loop, labeled breaks (`break scanLoop`) must be used to terminate the loop immediately upon completion.
 2. **Zero-Allocation String Assembly (`writestring`):** `strings.Builder` is designed specifically to eliminate temporary heap allocations. Concatenating strings via `+` in `WriteString(expr + "\n")` forces a temporary heap allocation. All multi-line construction must use `writeLine(b *strings.Builder, s string)` or `b.WriteByte('\n')` to ensure zero allocations.
 3. **Explicit Parameter Discarding (`unusedparams`):** Signatures satisfying callbacks or interfaces where certain parameters are intentionally disregarded (such as accessible screen-reader logging) must declare those parameters with blank identifiers (`_ UsageMetadata, _ bool`).
+4. **Automated Security Gates (`.github/workflows/security.yml`):** Every push/PR to `main` and `development` plus a weekly Monday 06:00 UTC schedule runs `govulncheck ./...` (reachable Go stdlib CVEs), `gosec ./...` (Go SAST with audited inline `// #nosec` justifications for `G103`, `G304`, and `G117`), and `gitleaks detect --source . --redact --verbose` (full-history secret scanning, with `.gitleaksignore` restricted to 3 audited historical dummy test-fixture fingerprints). All third-party GitHub Actions across `ci.yml`, `release.yml`, and `security.yml` are pinned to full 40-character commit SHAs.
 
 ### 1.2 Zero-Trust Local Proxy Security Architecture & Hybrid Configuration
 Local reverse proxies binding to loopback addresses (`localhost`) face distinct attack surfaces from browser sandboxes, local scripts, and terminal emulators:
@@ -409,3 +410,8 @@ type AppConfig struct {
 * Upgraded `ci.yml` and `release.yml` to `go-version: 'stable'` so builds always include current Go stdlib HTTP/TLS security patches.
 * Enabled CI on `development` pushes/PRs with `concurrency` cancellation, least-privilege `permissions`, `gofmt` verification, and `-race -count=1` execution.
 * Added `gofmt`, `go vet`, `-race` tests, and a tag-vs-binary version guard (`./dist/gemtop-linux-amd64 -v` == `gemtop ${GITHUB_REF_NAME}`) to `release.yml`.
+
+### 16.5 Automated Security Pipeline & Supply-Chain Pinning
+* Added `.github/workflows/security.yml` (`ubuntu-latest`) running `govulncheck`, `gosec`, and `gitleaks` on push/PR and weekly Monday cron.
+* Pinned all GitHub Actions across `ci.yml`, `release.yml`, and `security.yml` to immutable 40-character commit SHAs (`actions/checkout` v7.0.1, `actions/setup-go` v7.1.0, `softprops/action-gh-release` v3.0.4).
+* Added audited inline `#nosec` justifications (`G103`, `G304`, `G117`) and `.gitleaksignore` (3 audited historical dummy test-key fingerprints).
