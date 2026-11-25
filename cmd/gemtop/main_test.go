@@ -51,4 +51,7 @@ func TestFlagDefaults(t *testing.T) {
 	if *flagV != false {
 		t.Errorf("expected default flagV false, got true")
 	}
+	if *flagResetState != false {
+		t.Errorf("expected default flagResetState false, got true")
+	}
 }

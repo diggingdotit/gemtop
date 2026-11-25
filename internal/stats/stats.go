@@ -69,6 +69,7 @@ type GatewayState struct {
 	DeprecatedModels     []string
 	BaselineMajorVersion int
 	OnCompletion         func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
+	OnClear              func()
 }
 
 // DiskState defines the JSON schema for atomic state persistence in ~/.gemtop-state.json.
@@ -161,7 +162,9 @@ func SaveDiskState(state *GatewayState, stateFile string, loc *time.Location) er
 	return os.Rename(tmpName, stateFile)
 }
 
-// LoadDiskState loads prior session statistics from ~/.gemtop-state.json (or fallback path).
+// LoadDiskState loads same-day session statistics from ~/.gemtop-state.json (or fallback path).
+// When the persisted file is from a previous Pacific date, it starts with a clean daily slate
+// so stale historical models do not repopulate the dashboard with zero traffic.
 func LoadDiskState(state *GatewayState, stateFile string, loc *time.Location) {
 	if stateFile == "" {
 		return
@@ -183,7 +186,10 @@ func LoadDiskState(state *GatewayState, stateFile string, loc *time.Location) {
 
 	nowPacific := time.Now().In(loc)
 	todayStr := nowPacific.Format("2006-01-02")
-	isSameDay := disk.Date == todayStr
+	if disk.Date != todayStr {
+		// Previous Pacific day's state: start fresh instead of reviving stale models.
+		return
+	}
 
 	state.Lock()
 	defer state.Unlock()
@@ -194,6 +200,9 @@ func LoadDiskState(state *GatewayState, stateFile string, loc *time.Location) {
 	state.Total5xx = disk.Total5xx
 
 	for name, rpd := range disk.RPDCounts {
+		if rpd <= 0 {
+			continue
+		}
 		m, exists := state.Models[name]
 		if !exists {
 			m = &ModelStats{
@@ -204,17 +213,34 @@ func LoadDiskState(state *GatewayState, stateFile string, loc *time.Location) {
 			}
 			state.Models[name] = m
 		}
-		if isSameDay {
-			m.RPD = rpd
-		} else {
-			m.RPD = 0 // Daily midnight rollover reset.
-		}
+		m.RPD = rpd
 		if reqs, ok := disk.TotalReqs[name]; ok {
 			m.TotalReqs = reqs
 		}
 		if toks, ok := disk.Tokens[name]; ok {
 			m.TotalTokens = toks
 		}
+	}
+}
+
+// Reset clears all tracked models, rolling windows, and gateway status counters,
+// then invokes the optional OnClear hook (outside the mutex) to persist the cleared state.
+func (s *GatewayState) Reset() {
+	s.Lock()
+	s.Models = make(map[string]*ModelStats)
+	s.Total2xx = 0
+	s.Total4xx = 0
+	s.Total429 = 0
+	s.Total5xx = 0
+	s.Last429Time = time.Time{}
+	s.Last429RetryIn = 0
+	s.LastClientError = ""
+	s.LastClientTime = time.Time{}
+	onClear := s.OnClear
+	s.Unlock()
+
+	if onClear != nil {
+		onClear()
 	}
 }
 

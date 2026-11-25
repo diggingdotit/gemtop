@@ -801,14 +801,7 @@ func HandleKeypresses(state *stats.GatewayState, cancel context.CancelFunc, trig
 			state.ShowQuotas = false
 			state.Unlock()
 		case 'c', 'C':
-			state.Lock()
-			for _, m := range state.Models {
-				m.WindowHistory = nil
-				m.History5m = nil
-				m.RPM = 0
-				m.TPM = 0
-			}
-			state.Unlock()
+			state.Reset()
 		case 's', 'S':
 			state.Lock()
 			if state.SortBy == "tokens" {

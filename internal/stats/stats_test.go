@@ -144,3 +144,128 @@ func TestStorageDurabilityWithSync(t *testing.T) {
 		t.Errorf("expected Total2xx = 42, got %d", loadedDisk.Total2xx)
 	}
 }
+
+func TestLoadDiskStatePrunesPreviousDayModels(t *testing.T) {
+	tmpDir := t.TempDir()
+	stateFile := filepath.Join(tmpDir, ".gemtop-state.json")
+	loc := time.FixedZone("PST", -8*3600)
+
+	yesterday := time.Now().In(loc).AddDate(0, 0, -1).Format("2006-01-02")
+	stale := DiskState{
+		Date:      yesterday,
+		RPDCounts: map[string]int{"gemini-2.0-flash": 25},
+		TotalReqs: map[string]int{"gemini-2.0-flash": 25},
+		Tokens:    map[string]int{"gemini-2.0-flash": 50000},
+		Total2xx:  25,
+		Total4xx:  3,
+	}
+	raw, err := json.Marshal(stale)
+	if err != nil {
+		t.Fatalf("failed to marshal stale state: %v", err)
+	}
+	if err := os.WriteFile(stateFile, raw, 0600); err != nil {
+		t.Fatalf("failed to write stale state file: %v", err)
+	}
+
+	loaded := &GatewayState{Models: make(map[string]*ModelStats)}
+	LoadDiskState(loaded, stateFile, loc)
+
+	if len(loaded.Models) != 0 {
+		t.Errorf("expected 0 models loaded from previous day's state, got %d (%v)", len(loaded.Models), loaded.Models)
+	}
+	if loaded.Total2xx != 0 || loaded.Total4xx != 0 {
+		t.Errorf("expected zeroed status counters from previous day's state, got 2xx=%d 4xx=%d", loaded.Total2xx, loaded.Total4xx)
+	}
+}
+
+func TestLoadDiskStateSkipsZeroRPDModelsSameDay(t *testing.T) {
+	tmpDir := t.TempDir()
+	stateFile := filepath.Join(tmpDir, ".gemtop-state.json")
+	loc := time.FixedZone("PST", -8*3600)
+
+	today := time.Now().In(loc).Format("2006-01-02")
+	sameDay := DiskState{
+		Date: today,
+		RPDCounts: map[string]int{
+			"gemini-4-neon":    12,
+			"gemini-2.0-flash": 0,
+		},
+		TotalReqs: map[string]int{
+			"gemini-4-neon":    12,
+			"gemini-2.0-flash": 50,
+		},
+		Tokens: map[string]int{
+			"gemini-4-neon":    24000,
+			"gemini-2.0-flash": 90000,
+		},
+		Total2xx: 12,
+	}
+	raw, err := json.Marshal(sameDay)
+	if err != nil {
+		t.Fatalf("failed to marshal same-day state: %v", err)
+	}
+	if err := os.WriteFile(stateFile, raw, 0600); err != nil {
+		t.Fatalf("failed to write same-day state file: %v", err)
+	}
+
+	loaded := &GatewayState{Models: make(map[string]*ModelStats)}
+	LoadDiskState(loaded, stateFile, loc)
+
+	if _, exists := loaded.Models["gemini-2.0-flash"]; exists {
+		t.Errorf("expected zero-RPD ghost model gemini-2.0-flash to be skipped")
+	}
+	m, ok := loaded.Models["gemini-4-neon"]
+	if !ok || m.RPD != 12 || m.TotalTokens != 24000 {
+		t.Errorf("expected active gemini-4-neon to be loaded with RPD=12, Tokens=24000, got %+v", m)
+	}
+}
+
+func TestGatewayStateReset(t *testing.T) {
+	tmpDir := t.TempDir()
+	stateFile := filepath.Join(tmpDir, "state.json")
+	loc := time.UTC
+
+	clearedCallbackFired := false
+	state := &GatewayState{
+		Models:          make(map[string]*ModelStats),
+		Total2xx:        10,
+		Total4xx:        2,
+		Total429:        1,
+		Total5xx:        1,
+		LastClientError: "bad key",
+	}
+	state.Models["gemini-4-neon"] = &ModelStats{
+		Name:        "gemini-4-neon",
+		RPD:         10,
+		TotalReqs:   10,
+		TotalTokens: 5000,
+	}
+	state.OnClear = func() {
+		clearedCallbackFired = true
+		_ = SaveDiskState(state, stateFile, loc)
+	}
+
+	state.Reset()
+
+	if !clearedCallbackFired {
+		t.Errorf("expected OnClear callback to be invoked on Reset")
+	}
+	if len(state.Models) != 0 {
+		t.Errorf("expected 0 models after Reset, got %d", len(state.Models))
+	}
+	if state.Total2xx != 0 || state.Total4xx != 0 || state.Total429 != 0 || state.Total5xx != 0 || state.LastClientError != "" {
+		t.Errorf("expected all gateway counters and errors cleared after Reset")
+	}
+
+	raw, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatalf("expected OnClear to flush state file: %v", err)
+	}
+	var disk DiskState
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		t.Fatalf("failed to parse flushed state: %v", err)
+	}
+	if len(disk.RPDCounts) != 0 || disk.Total2xx != 0 {
+		t.Errorf("expected empty persisted DiskState after Reset, got %+v", disk)
+	}
+}

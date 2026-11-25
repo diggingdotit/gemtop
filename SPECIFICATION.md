@@ -1,4 +1,4 @@
-# gemtop — Specification v0.8.4 (POSIX Unix, Multi-Instance Isolation & Gemini 4 Defaults)
+# gemtop — Specification v0.8.5 (POSIX Unix, Multi-Instance Isolation & Gemini 4 Defaults)
 
 A zero-install, real-time terminal capacity monitor, local gateway, and quota governance proxy for the Google Gemini API.
 
@@ -150,6 +150,7 @@ type GatewayState struct {
 	DeprecatedModels     []string
 	BaselineMajorVersion int
 	OnCompletion         func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
+	OnClear              func()
 }
 
 // DiskState defines the JSON schema for atomic state persistence in ~/.gemtop-state.json.
@@ -234,13 +235,13 @@ type AppConfig struct {
 ### 4.1 Hybrid Configuration System (`config.LoadAppConfig`)
 * **Embedded Defaults:** `const DefaultConfigJSON` embedded in the binary containing active Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`) and default settings (`port: 8080`, `refresh_interval_ms: 1000`, etc.). Exact per-project quotas from Google AI Studio can be overlaid via `~/.gemtop.json` or `-override`.
 * **User Settings Overlay:** On startup, `config.LoadAppConfig` checks for an optional `~/.gemtop.json` settings file. If present, it unmarshals user settings over the defaults.
-* **CLI Precedence:** Explicit CLI flags (`-port`, `-profile`, `-config`, `-state-file`, `-auto-port`, `-target`) take precedence over both file settings and embedded defaults.
+* **CLI Precedence:** Explicit CLI flags (`-port`, `-profile`, `-config`, `-state-file`, `-reset-state`, `-auto-port`, `-target`) take precedence over both file settings and embedded defaults.
 
 ### 4.2 Telemetry Persistence (`config.ResolveStateFilePath`)
 * Daily session statistics (RPD counts, token totals, HTTP status breakdowns) are persisted atomically to `~/.gemtop-state.json`.
 * **Multi-Instance State Isolation:** Non-default ports (e.g. `8081`) automatically namespace their disk state to `~/.gemtop-state-<port>.json` (e.g. `~/.gemtop-state-8081.json`), unless an explicit path is specified via `-state-file`.
 * **Periodic 30-Second Auto-Flush:** A dedicated background timer periodically saves disk state so crashes or hard termination never lose more than 30 seconds of telemetry.
-* Resets automatically at 00:00 Pacific Time (`PacificLoc`).
+* **Daily Slate Pruning & Manual Reset:** Resets automatically at 00:00 Pacific Time (`PacificLoc`). On startup, `stats.LoadDiskState` starts clean when the persisted state file is from a previous Pacific date and skips zero-RPD ghost models, preventing stale historical models from reappearing with zero traffic. Operators can also start fresh via `-reset-state` or clear and flush immediately via `[c]` (`GatewayState.Reset()` + `OnClear`).
 
 ---
 
@@ -271,7 +272,7 @@ type AppConfig struct {
 * `[Space]`: Pause / Resume screen rendering (counters continue in background).
 * `[p]`: Cycle active quota profile (`paid` ➔ `free` ➔ `custom`).
 * `[s]`: Toggle model ranking metric (Tokens vs Requests).
-* `[c]`: Clear active rolling window counters.
+* `[c]`: Clear active models, rolling counters, and status totals, flushing the clean state to disk immediately.
 * `[h]` / `[?]`: Open Help & Metric Definitions overlay.
 * `[l]`: Open Google Gemini Quota Portals & Limits navigation overlay.
 * `[q]` / `Ctrl+C`: Graceful shutdown with state flush and terminal restoration.
@@ -319,7 +320,7 @@ type AppConfig struct {
 * [x] **Go 1.22 Proxy Modernization:** Modern `ProxyRequest.Rewrite` reverse proxy architecture.
 * [x] **Modular Test Suite:** 1-to-1 domain unit test suites, multi-package integration suite (`tests/integration_test.go`), and compiled-binary E2E suite (`tests/e2e_test.go`).
 * [x] **Standard Go Project Layout:** Segregated into `cmd/`, `internal/`, and `tests/`.
-* [x] **Semantic Versioning:** Unified `v0.8.4` across binary, CLI flags (`-v`, `-version`), and documentation.
+* [x] **Semantic Versioning:** Unified `v0.8.5` across binary, CLI flags (`-v`, `-version`), and documentation.
 
 ---
 
@@ -427,3 +428,19 @@ type AppConfig struct {
 * Added `.github/workflows/security.yml` (`ubuntu-latest`) running `govulncheck`, `gosec`, and `gitleaks` on push/PR and weekly Monday cron.
 * Pinned all GitHub Actions across `ci.yml`, `release.yml`, and `security.yml` to immutable 40-character commit SHAs (`actions/checkout` v7.0.1, `actions/setup-go` v7.1.0, `softprops/action-gh-release` v3.0.4).
 * Added audited inline `#nosec` justifications (`G103`, `G304`, `G117`) and `.gitleaksignore` (3 audited historical dummy test-key fingerprints).
+
+---
+
+## Section 17: Version 0.8.5 Changelog — Daily Slate Pruning, Clear Disk Flush & `-reset-state`
+
+### 17.1 Stale Model Pruning on Startup (Issue #4)
+* Updated `stats.LoadDiskState` to start with a clean daily slate whenever `~/.gemtop-state.json` is from a previous Pacific date (`disk.Date != todayStr`), preventing stale historical models (such as legacy `gemini-2.x` entries) and old HTTP status totals from reappearing with zero traffic.
+* Skipped zero-RPD ghost model entries (`rpd <= 0`) on same-day loads.
+
+### 17.2 Full `[c]` Clear with Disk Persistence & `-reset-state` Flag
+* Added `GatewayState.Reset()` and an `OnClear func()` callback wired in `cmd/gemtop/main.go` so pressing `[c]` clears tracked models, rolling windows, and status totals and immediately flushes the clean state to disk.
+* Added the `-reset-state` CLI flag to start fresh and overwrite any persisted state file on startup.
+* Added unit tests (`TestLoadDiskStatePrunesPreviousDayModels`, `TestLoadDiskStateSkipsZeroRPDModelsSameDay`, `TestGatewayStateReset`) and compiled-binary E2E coverage (`TestBinaryE2E/reset_state_flag`).
+
+### 17.3 Standardized Semantic Versioning (v0.8.5)
+* Unified SemVer `v0.8.5` across binary metadata (`AppVersion`), banners (`v0.8.5-local`), test assertions, `README.md`, and `SPECIFICATION.md`.

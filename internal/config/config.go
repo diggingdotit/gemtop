@@ -16,8 +16,8 @@ import (
 
 // Application version metadata.
 const (
-	AppVersion       = "0.8.4"
-	AppVersionBanner = "v0.8.4-local"
+	AppVersion       = "0.8.5"
+	AppVersionBanner = "v0.8.5-local"
 )
 
 // ModelLimits specifies quota limits for requests per minute (RPM), tokens per minute (TPM), and daily requests (RPD).

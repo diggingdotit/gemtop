@@ -41,6 +41,7 @@ var (
 	flagPlain        = flag.Bool("plain", false, "Non-interactive accessible stream mode")
 	flagNoColor      = flag.Bool("no-color", false, "Strips all ANSI colors; activates monochrome layout")
 	flagStateFile    = flag.String("state-file", "", "Custom path to session state JSON file (default ~/.gemtop-state.json or ~/.gemtop-state-<port>.json)")
+	flagResetState   = flag.Bool("reset-state", false, "Start with a clean session state and clear any persisted state file")
 	flagAutoPort     = flag.Bool("auto-port", false, "Automatically bind to the next available loopback port if target port is already in use")
 	flagVersion      = flag.Bool("version", false, "Print gemtop version and exit")
 	flagV            = flag.Bool("v", false, "Print gemtop version and exit (shorthand)")
@@ -152,7 +153,15 @@ func main() {
 		BaselineMajorVersion: driftBaselineMajor,
 	}
 
-	stats.LoadDiskState(gatewayState, stateFilePath, pacificLoc)
+	gatewayState.OnClear = func() {
+		_ = stats.SaveDiskState(gatewayState, stateFilePath, pacificLoc)
+	}
+
+	if *flagResetState {
+		_ = stats.SaveDiskState(gatewayState, stateFilePath, pacificLoc)
+	} else {
+		stats.LoadDiskState(gatewayState, stateFilePath, pacificLoc)
+	}
 
 	if *flagPlain {
 		gatewayState.OnCompletion = func(model string, statusCode int, _ stats.UsageMetadata, _ bool) {

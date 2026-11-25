@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-emerald.svg)](LICENSE)
 
 > **Zero-install, real-time terminal capacity monitor, quota tracker, and local reverse proxy gateway for the Google Gemini API.**  
-> Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v0.8.4 specification.  
+> Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v0.8.5 specification.  
 > **Repository:** [https://github.com/placeholder-org/gemtop](https://github.com/placeholder-org/gemtop)
 
 ```text
@@ -150,7 +150,7 @@ const ai = new GoogleGenAI({
 For non-Go environments, standalone pre-compiled binaries are available under [GitHub Releases](https://github.com/placeholder-org/gemtop/releases) with SHA256 checksum manifests:
 
 ```bash
-VERSION="v0.8.4"
+VERSION="v0.8.5"
 PLATFORM="darwin-arm64" # Options: darwin-arm64, darwin-amd64, linux-amd64, linux-arm64
 
 # 1. Download binary and checksum manifesto
@@ -178,7 +178,7 @@ While `gemtop` is running in your terminal, press any of these keys:
 | `[p]` | **Cycle Quota Profile** | Toggles between `paid`, `free`, and `custom` profile settings. |
 | `[s]` | **Toggle Metric Sorting** | Toggles model ranking by **Token Volume** vs **Request Count**. |
 | `[l]` | **Quota Discovery Overlay** | Displays direct links to Google AI Studio and Google Cloud Quota portals. |
-| `[c]` | **Clear Session Data** | Resets active rolling counters and sliding history windows. |
+| `[c]` | **Clear Session Data** | Resets active models, counters, and sliding windows, and flushes cleared state to disk. |
 | `[h]` / `[?]` | **Toggle Help Overlay** | Displays keybinding summary and metric definitions in terminal. |
 | `[q]` / `Ctrl+C` | **Clean Exit** | Flushes state to `~/.gemtop-state.json`, restores cursor and TTY attributes. |
 
@@ -232,6 +232,8 @@ Usage of gemtop:
         Active quota profile: paid, free, or custom (default "paid")
   -profiles-file string
         Path to legacy custom profiles JSON (optional) (default "~/.gemtop-profiles.json")
+  -reset-state
+        Start with a clean session state and clear any persisted state file
   -state-file string
         Custom path to session state JSON file (default ~/.gemtop-state.json or ~/.gemtop-state-<port>.json)
   -target string

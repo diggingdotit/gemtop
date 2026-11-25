@@ -334,4 +334,78 @@ func TestBinaryE2E(t *testing.T) {
 			t.Fatalf("auto-port process did not exit cleanly: %v", err)
 		}
 	})
+
+	t.Run("reset_state_flag", func(t *testing.T) {
+		port := findFreeLocalPort(t)
+		addr := fmt.Sprintf("localhost:%d", port)
+		cfgPath := filepath.Join(tmpDir, "reset-config.json")
+		profilesPath := filepath.Join(tmpDir, "reset-profiles.json")
+		statePath := filepath.Join(tmpDir, "reset-state.json")
+
+		// Pre-populate a same-day state file with a stale legacy model.
+		loc, err := time.LoadLocation("America/Los_Angeles")
+		if err != nil {
+			loc = time.FixedZone("PST", -8*3600)
+		}
+		stale := stats.DiskState{
+			Date:      time.Now().In(loc).Format("2006-01-02"),
+			RPDCounts: map[string]int{"gemini-2.0-flash": 99},
+			TotalReqs: map[string]int{"gemini-2.0-flash": 99},
+			Tokens:    map[string]int{"gemini-2.0-flash": 123456},
+			Total2xx:  99,
+		}
+		raw, err := json.Marshal(stale)
+		if err != nil {
+			t.Fatalf("failed to marshal stale state: %v", err)
+		}
+		if err := os.WriteFile(statePath, raw, 0600); err != nil {
+			t.Fatalf("failed to seed stale state file: %v", err)
+		}
+
+		var stdout, stderr syncBuffer
+		cmd := exec.Command(
+			binPath,
+			"-plain",
+			"-no-color",
+			"-reset-state",
+			"-port", strconv.Itoa(port),
+			"-config", cfgPath,
+			"-profiles-file", profilesPath,
+			"-state-file", statePath,
+		)
+		cmd.Env = isolatedEnv
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("failed to start gemtop with -reset-state: %v", err)
+		}
+		t.Cleanup(func() {
+			if cmd.Process != nil && cmd.ProcessState == nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			}
+		})
+
+		waitForTCPReady(t, addr, 3*time.Second, &stdout, &stderr)
+
+		if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+			t.Fatalf("failed to send SIGINT: %v", err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("gemtop -reset-state did not exit cleanly: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		}
+
+		clearedRaw, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatalf("failed to read state file after -reset-state: %v", err)
+		}
+		var cleared stats.DiskState
+		if err := json.Unmarshal(clearedRaw, &cleared); err != nil {
+			t.Fatalf("failed to unmarshal cleared state: %v", err)
+		}
+		if len(cleared.RPDCounts) != 0 || cleared.Total2xx != 0 {
+			t.Errorf("expected empty state after -reset-state, got %+v", cleared)
+		}
+	})
 }
