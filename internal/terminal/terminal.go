@@ -27,6 +27,7 @@ func GetTerminalSize() (int, int) {
 	var ws windowSize
 	// Query standard terminal file descriptors (stdout, stdin, stderr) directly via kernel ioctl
 	for _, fd := range []uintptr{os.Stdout.Fd(), os.Stdin.Fd(), os.Stderr.Fd()} {
+		// #nosec G103 -- TIOCGWINSZ ioctl requires passing a pointer to the stack-allocated windowSize struct.
 		_, _, err := syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(syscall.TIOCGWINSZ), uintptr(unsafe.Pointer(&ws)))
 		if err == 0 && ws.cols > 0 && ws.rows > 0 {
 			return int(ws.cols), int(ws.rows)

@@ -128,6 +128,7 @@ func LoadAppConfig(configPath string) (*AppConfig, error) {
 	driftLegacyModels = nil
 
 	resolvedPath := ExpandHome(configPath)
+	// #nosec G304 -- configPath is explicitly provided by the local CLI operator.
 	if data, err := os.ReadFile(resolvedPath); err == nil {
 		// Attempt to unmarshal user config over defaults.
 		var userCfg AppConfig
@@ -313,6 +314,7 @@ func InitProfiles() {
 // LoadCustomProfiles loads custom quota profiles from the specified JSON file.
 func LoadCustomProfiles(filePath string) {
 	resolved := ExpandHome(filePath)
+	// #nosec G304 -- filePath is explicitly provided by the local CLI operator.
 	data, err := os.ReadFile(resolved)
 	if err != nil {
 		return // Custom profiles file is optional.

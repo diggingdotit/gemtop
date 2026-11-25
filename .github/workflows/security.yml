@@ -1,0 +1,50 @@
+name: Security (govulncheck, gosec, gitleaks)
+
+on:
+  push:
+    branches: [ main, development ]
+  pull_request:
+    branches: [ main, development ]
+  schedule:
+    # Weekly scan for newly disclosed Go stdlib CVEs (Mondays 06:00 UTC)
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security:
+    name: Security Scans (Ubuntu)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code (Full History for Secret Scan)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: Run govulncheck (Go Stdlib CVE Scan)
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+      - name: Run gosec (Go SAST)
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@latest
+          gosec ./...
+
+      - name: Run gitleaks (Secret Scan)
+        run: |
+          go install github.com/gitleaks/gitleaks/v8@latest
+          gitleaks detect --source . --redact --verbose

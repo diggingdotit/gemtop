@@ -170,6 +170,7 @@ func LoadDiskState(state *GatewayState, stateFile string, loc *time.Location) {
 		loc = time.UTC
 	}
 
+	// #nosec G304 -- stateFile is resolved from the local CLI operator's flag or home directory.
 	data, err := os.ReadFile(stateFile)
 	if err != nil {
 		return
