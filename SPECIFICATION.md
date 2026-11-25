@@ -13,15 +13,15 @@ A zero-install, real-time terminal capacity monitor, local gateway, and quota go
 * **Target Platforms:** POSIX Unix systems — macOS Apple Silicon (`darwin-arm64`), macOS Intel (`darwin-amd64`), Linux (`linux-amd64`, `linux-arm64`).
 * **License:** Apache License 2.0 (`LICENSE`).
 * **Distribution Mechanics:** Source compilation (`go build -ldflags="-s -w" -o gemtop ./cmd/gemtop`) and pre-compiled standalone Go binary releases accompanied by SHA256 integrity checksums (`checksums.txt`).
-* **Standard Go Project Layout (`cmd/`, `internal/`, `test/`):**
+* **Standard Go Project Layout (`cmd/`, `internal/`, `tests/`):**
   * `cmd/gemtop/`: Composition root and main application entrypoint (`main.go`, `main_test.go`).
   * `internal/config/`: Configuration models, embedded defaults, user overlay (`~/.gemtop.json`), drift detector, and permission checks (`0600`).
   * `internal/proxy/`: Reverse proxy engine (`httputil.ReverseProxy.Rewrite`), bounded 64 KB tail stream tap, host/origin security guards.
   * `internal/stats/`: In-memory metrics engine, rolling 60s windows, 5m churn tracking, atomic disk persistence with `fsync`, and Pacific midnight rollover.
   * `internal/terminal/`: POSIX terminal control, dimensions (`TIOCGWINSZ`), raw mode, restore hooks, and terminal string sanitization.
   * `internal/tui/`: ANSI text UI rendering, WCAG double-encoded status badges, sparklines, screen formatters, and interactive keypress navigation.
-  * `test/`: High-level end-to-end black-box integration tests (`e2e_test.go`).
-  * *Unit test co-location:* Unit tests are strictly co-located alongside domain implementations inside `internal/<pkg>/` per standard Go compiler visibility rules (allowing white-box access to package internals), whereas system-level end-to-end integration tests are segregated under `test/` as external black-box consumers.
+  * `tests/`: Multi-package integration tests (`integration_test.go`) and future compiled-binary E2E tests.
+  * *Unit test co-location:* Unit tests are strictly co-located alongside domain implementations inside `internal/<pkg>/` per standard Go compiler visibility rules (allowing white-box access to package internals), whereas multi-package integration and system-level tests are segregated under `tests/` as external black-box consumers.
 * **Style Guide Conformance:** Follows the [Google Go Style Guide](https://google.github.io/styleguide/go/) (Style Decisions & Best Practices):
   * Package-level documentation comments starting with `// Package <name> ...`.
   * All exported identifiers documented with complete English sentences beginning with the identifier name.
@@ -283,7 +283,7 @@ type AppConfig struct {
   * `terminal_test.go`: C0/C1/Bidi injection shielding, `TIOCGWINSZ` terminal sizing, alternate screen restoration, panic hooks, `SIGWINCH` delivery.
   * `tui_test.go`: WCAG 2.1 status badge formatting, Unicode sparklines, box visual geometry (76 columns), responsive 24/30-line layouts, plain log concurrency race safety.
   * `main_test.go`: Server error context cancellation, CLI flag defaults, and composition root lifecycle.
-* **End-to-End Tests (`e2e_test.go`):** Executes full end-to-end proxy requests against live loopback HTTP/SSE mock servers using `newGatewayReverseProxy` with complete host/origin guards matching `main.go`.
+* **Integration Tests (`tests/integration_test.go`):** Executes full in-process proxy pipelines against live loopback HTTP/SSE mock servers using `proxy.NewGatewayReverseProxy` with complete host/origin guards matching `main.go`. Reserved alongside room for future compiled-binary E2E tests (`tests/e2e_test.go`).
 
 ---
 
@@ -303,8 +303,8 @@ type AppConfig struct {
 * [x] **POSIX Multi-Platform:** macOS and Linux support.
 * [x] **Domain Modularization:** Cohesive split into domain modules (`config`, `proxy`, `stats`, `terminal`, `tui`, and `main`).
 * [x] **Go 1.22 Proxy Modernization:** Modern `ProxyRequest.Rewrite` reverse proxy architecture.
-* [x] **Modular Test Suite:** 1-to-1 domain test suites and streamlined E2E pipeline.
-* [x] **Standard Go Project Layout:** Segregated into `cmd/`, `internal/`, and `test/`.
+* [x] **Modular Test Suite:** 1-to-1 domain unit test suites and isolated multi-package integration suite (`tests/integration_test.go`).
+* [x] **Standard Go Project Layout:** Segregated into `cmd/`, `internal/`, and `tests/`.
 * [x] **Semantic Versioning:** Unified `v0.8.3` across binary, CLI flags (`-v`, `-version`), and documentation.
 
 ---
