@@ -1,0 +1,4 @@
+# Audited false positives: dummy test fixture "ambient-test-secret-key-12345" in historical unit tests
+e61dd2afca8450d7bff61bdf380800288d13f7d0:proxy_test.go:generic-api-key:189
+5b7aa025a1676939889c905defcb222548a53e5c:public/main_test.go:generic-api-key:598
+5b7aa025a1676939889c905defcb222548a53e5c:main_test.go:generic-api-key:718
