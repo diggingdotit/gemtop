@@ -47,7 +47,9 @@ type AppConfig struct {
 	Profiles          map[string]Profile `json:"profiles,omitempty"`
 }
 
-// DefaultConfigJSON contains the embedded default configuration with active Gemini 3.8, 3.5, and 3.1 models.
+// DefaultConfigJSON contains the embedded default configuration with active Gemini 4 models
+// (Hydrogen, Neon, Argon, Carbon). Exact project-level rate limits vary by Google AI Studio
+// billing tier and can be customized via ~/.gemtop.json or -override.
 const DefaultConfigJSON = `{
   "port": 8080,
   "target": "https://generativelanguage.googleapis.com",
@@ -60,17 +62,19 @@ const DefaultConfigJSON = `{
     "paid": {
       "description": "Google Gemini Paid Tier (Default)",
       "models": {
-        "gemini-3.8-flash":        { "rpm": 1000, "tpm": 4000000, "rpd": 0 },
-        "gemini-3.5-flash-lite":   { "rpm": 1000, "tpm": 4000000, "rpd": 0 },
-        "gemini-3.1-pro-preview":  { "rpm": 360,  "tpm": 2000000, "rpd": 0 }
+        "gemini-4-hydrogen": { "rpm": 1000, "tpm": 4000000, "rpd": 0 },
+        "gemini-4-neon":     { "rpm": 1000, "tpm": 4000000, "rpd": 0 },
+        "gemini-4-argon":    { "rpm": 360,  "tpm": 2000000, "rpd": 0 },
+        "gemini-4-carbon":   { "rpm": 360,  "tpm": 2000000, "rpd": 0 }
       }
     },
     "free": {
       "description": "Google Gemini Free Tier",
       "models": {
-        "gemini-3.8-flash":        { "rpm": 15, "tpm": 1000000, "rpd": 1500 },
-        "gemini-3.5-flash-lite":   { "rpm": 15, "tpm": 1000000, "rpd": 1500 },
-        "gemini-3.1-pro-preview":  { "rpm": 2,  "tpm": 32000,   "rpd": 50 }
+        "gemini-4-hydrogen": { "rpm": 15, "tpm": 1000000, "rpd": 1500 },
+        "gemini-4-neon":     { "rpm": 5,  "tpm": 250000,  "rpd": 100 },
+        "gemini-4-argon":    { "rpm": 2,  "tpm": 32000,   "rpd": 50 },
+        "gemini-4-carbon":   { "rpm": 2,  "tpm": 32000,   "rpd": 50 }
       }
     }
   }
@@ -168,7 +172,7 @@ func LoadAppConfig(configPath string) (*AppConfig, error) {
 				cfg.TimeoutSeconds = userCfg.TimeoutSeconds
 			}
 			if len(userCfg.AllowedHosts) > 0 {
-				cfg.AllowedHosts = append(userCfg.AllowedHosts, userCfg.AllowedHosts...)
+				cfg.AllowedHosts = append(cfg.AllowedHosts, userCfg.AllowedHosts...)
 			}
 			if len(userCfg.Profiles) > 0 {
 				if cfg.Profiles == nil {

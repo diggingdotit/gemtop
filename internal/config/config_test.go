@@ -43,32 +43,36 @@ func TestLoadAppConfigEmbeddedDefaults(t *testing.T) {
 		t.Errorf("expected default refresh 1000ms, got %d", cfg.RefreshIntervalMS)
 	}
 
-	// Verify Gemini 3.8 and 3.5 models in paid profile
+	// Verify active Gemini 4 models in paid profile
 	paid, ok := cfg.Profiles["paid"]
 	if !ok {
 		t.Fatalf("missing paid profile")
 	}
-	g38f, has38f := paid.Models["gemini-3.8-flash"]
-	if !has38f || g38f.RPM != 1000 || g38f.TPM != 4000000 {
-		t.Errorf("missing or invalid gemini-3.8-flash in paid tier: %+v", g38f)
+	g4h, has4h := paid.Models["gemini-4-hydrogen"]
+	if !has4h || g4h.RPM != 1000 || g4h.TPM != 4000000 {
+		t.Errorf("missing or invalid gemini-4-hydrogen in paid tier: %+v", g4h)
 	}
-	g35l, has35l := paid.Models["gemini-3.5-flash-lite"]
-	if !has35l || g35l.RPM != 1000 || g35l.TPM != 4000000 {
-		t.Errorf("missing or invalid gemini-3.5-flash-lite in paid tier: %+v", g35l)
+	g4n, has4n := paid.Models["gemini-4-neon"]
+	if !has4n || g4n.RPM != 1000 || g4n.TPM != 4000000 {
+		t.Errorf("missing or invalid gemini-4-neon in paid tier: %+v", g4n)
 	}
-	g31p, has31p := paid.Models["gemini-3.1-pro-preview"]
-	if !has31p || g31p.RPM != 360 || g31p.TPM != 2000000 {
-		t.Errorf("missing or invalid gemini-3.1-pro-preview in paid tier: %+v", g31p)
+	g4a, has4a := paid.Models["gemini-4-argon"]
+	if !has4a || g4a.RPM != 360 || g4a.TPM != 2000000 {
+		t.Errorf("missing or invalid gemini-4-argon in paid tier: %+v", g4a)
+	}
+	g4c, has4c := paid.Models["gemini-4-carbon"]
+	if !has4c || g4c.RPM != 360 || g4c.TPM != 2000000 {
+		t.Errorf("missing or invalid gemini-4-carbon in paid tier: %+v", g4c)
 	}
 
-	// Verify Gemini 3.8 in free profile
+	// Verify Gemini 4 baseline in free profile
 	free, ok := cfg.Profiles["free"]
 	if !ok {
 		t.Fatalf("missing free profile")
 	}
-	free38f, hasFree38f := free.Models["gemini-3.8-flash"]
-	if !hasFree38f || free38f.RPM != 15 || free38f.RPD != 1500 {
-		t.Errorf("missing or invalid gemini-3.8-flash in free tier: %+v", free38f)
+	free4h, hasFree4h := free.Models["gemini-4-hydrogen"]
+	if !hasFree4h || free4h.RPM != 15 || free4h.RPD != 1500 {
+		t.Errorf("missing or invalid gemini-4-hydrogen in free tier: %+v", free4h)
 	}
 }
 
@@ -116,6 +120,16 @@ func TestLoadAppConfigUserFileOverlay(t *testing.T) {
 	if _, ok := cfg.Profiles["paid"]; !ok {
 		t.Errorf("expected paid profile to be retained")
 	}
+	// Verify AllowedHosts preserves defaults and appends user host without duplication
+	wantHosts := []string{"localhost", "127.0.0.1", "::1", "internal-dev.local"}
+	if len(cfg.AllowedHosts) != len(wantHosts) {
+		t.Fatalf("AllowedHosts = %v; want %v", cfg.AllowedHosts, wantHosts)
+	}
+	for i, h := range wantHosts {
+		if cfg.AllowedHosts[i] != h {
+			t.Errorf("AllowedHosts[%d] = %q; want %q (full: %v)", i, cfg.AllowedHosts[i], h, cfg.AllowedHosts)
+		}
+	}
 }
 
 func TestConfigurationDriftDetector(t *testing.T) {
@@ -142,9 +156,12 @@ func TestConfigurationDriftDetector(t *testing.T) {
 		t.Fatalf("failed to load app config: %v", err)
 	}
 
-	detected, legacyModels, _ := GetDriftStatus()
+	detected, legacyModels, baselineMajor := GetDriftStatus()
 	if !detected {
 		t.Errorf("expected driftDetected to be true when legacy models are configured")
+	}
+	if baselineMajor != 4 {
+		t.Errorf("expected drift baselineMajor = 4, got %d", baselineMajor)
 	}
 
 	if len(legacyModels) == 0 || legacyModels[0] != "gemini-1.5-flash" {
@@ -247,7 +264,7 @@ func TestSaveAppConfigNonDestructiveDrift(t *testing.T) {
 			"paid": {
 				Description: "Saved Paid Tier",
 				Models: map[string]ModelLimits{
-					"gemini-3.8-flash": {RPM: 1000, TPM: 4000000, RPD: 0},
+					"gemini-4-neon": {RPM: 1000, TPM: 4000000, RPD: 0},
 				},
 			},
 		},
@@ -264,8 +281,8 @@ func TestSaveAppConfigNonDestructiveDrift(t *testing.T) {
 	}
 
 	_, _, driftBaselineMajor := GetDriftStatus()
-	if driftBaselineMajor != 3 {
-		t.Errorf("expected driftBaselineMajor to remain 3, got %d", driftBaselineMajor)
+	if driftBaselineMajor != 4 {
+		t.Errorf("expected driftBaselineMajor to remain 4, got %d", driftBaselineMajor)
 	}
 
 	if _, ok := loadedCfg.Profiles["free"]; !ok {
@@ -314,11 +331,17 @@ func TestExtractGeminiMajorVersion(t *testing.T) {
 		input    string
 		expected int
 	}{
-		// Active Gemini 3.x models
-		{"active 3.8 flash", "gemini-3.8-flash", 3},
-		{"active 3.5 flash lite", "gemini-3.5-flash-lite", 3},
-		{"active 3.1 pro preview", "gemini-3.1-pro-preview", 3},
-		{"active 3.0 flash", "gemini-3.0-flash", 3},
+		// Active Gemini 4.x element codenames
+		{"active 4 hydrogen", "gemini-4-hydrogen", 4},
+		{"active 4 neon", "gemini-4-neon", 4},
+		{"active 4 argon", "gemini-4-argon", 4},
+		{"active 4 carbon", "gemini-4-carbon", 4},
+
+		// Prior Gemini 3.x models
+		{"prior 3.8 flash", "gemini-3.8-flash", 3},
+		{"prior 3.5 flash lite", "gemini-3.5-flash-lite", 3},
+		{"prior 3.1 pro preview", "gemini-3.1-pro-preview", 3},
+		{"prior 3.0 flash", "gemini-3.0-flash", 3},
 
 		// Legacy Gemini 1.x / 2.x models
 		{"legacy 1.5 pro", "gemini-1.5-pro", 1},

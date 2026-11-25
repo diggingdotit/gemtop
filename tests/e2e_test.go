@@ -142,7 +142,7 @@ func TestBinaryE2E(t *testing.T) {
 		waitForTCPReady(t, addr, 3*time.Second, &stdout, &stderr)
 
 		client := &http.Client{Timeout: 3 * time.Second}
-		proxyURL := fmt.Sprintf("http://%s/v1beta/models/gemini-3.8-flash:generateContent", addr)
+		proxyURL := fmt.Sprintf("http://%s/v1beta/models/gemini-4-neon:generateContent", addr)
 
 		// 1. Valid proxied request succeeds and passes through upstream body.
 		req, err := http.NewRequest(http.MethodPost, proxyURL, strings.NewReader(`{"contents":[]}`))
@@ -212,8 +212,8 @@ func TestBinaryE2E(t *testing.T) {
 		}
 
 		outStr := stdout.String()
-		if !strings.Contains(outStr, "gemini-3.8-flash") {
-			t.Errorf("expected plain mode stdout to log gemini-3.8-flash completion, got:\n%s", outStr)
+		if !strings.Contains(outStr, "gemini-4-neon") {
+			t.Errorf("expected plain mode stdout to log gemini-4-neon completion, got:\n%s", outStr)
 		}
 		if !strings.Contains(outStr, "Clean shutdown completed.") {
 			t.Errorf("expected clean shutdown message in stdout, got:\n%s", outStr)
@@ -227,11 +227,11 @@ func TestBinaryE2E(t *testing.T) {
 		if err := json.Unmarshal(rawState, &persisted); err != nil {
 			t.Fatalf("failed to unmarshal persisted state: %v", err)
 		}
-		if gotReq := persisted.TotalReqs["gemini-3.8-flash"]; gotReq != 1 {
-			t.Errorf("persisted TotalReqs[gemini-3.8-flash] = %d; want 1", gotReq)
+		if gotReq := persisted.TotalReqs["gemini-4-neon"]; gotReq != 1 {
+			t.Errorf("persisted TotalReqs[gemini-4-neon] = %d; want 1", gotReq)
 		}
-		if gotTok := persisted.Tokens["gemini-3.8-flash"]; gotTok != 20 {
-			t.Errorf("persisted Tokens[gemini-3.8-flash] = %d; want 20", gotTok)
+		if gotTok := persisted.Tokens["gemini-4-neon"]; gotTok != 20 {
+			t.Errorf("persisted Tokens[gemini-4-neon] = %d; want 20", gotTok)
 		}
 		if persisted.Total2xx != 1 {
 			t.Errorf("persisted Total2xx = %d; want 1", persisted.Total2xx)
@@ -318,7 +318,7 @@ func TestBinaryE2E(t *testing.T) {
 
 		waitForTCPReady(t, boundAddr, 2*time.Second, &stdout, &stderr)
 
-		resp, err := http.Get(fmt.Sprintf("http://%s/v1beta/models/gemini-3.8-flash:generateContent", boundAddr))
+		resp, err := http.Get(fmt.Sprintf("http://%s/v1beta/models/gemini-4-neon:generateContent", boundAddr))
 		if err != nil {
 			t.Fatalf("request to auto-port %s failed: %v", boundAddr, err)
 		}

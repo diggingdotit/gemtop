@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -18,6 +19,8 @@ func TestResolveModelName(t *testing.T) {
 		path     string
 		expected string
 	}{
+		{"/v1beta/models/gemini-4-neon:generateContent", "gemini-4-neon"},
+		{"/v1beta/models/gemini-4-carbon:streamGenerateContent", "gemini-4-carbon"},
 		{"/v1beta/models/gemini-3.8-flash:generateContent", "gemini-3.8-flash"},
 		{"/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent", "gemini-3.1-pro-preview"},
 		{"/v1/models/gemini-3.5-flash-lite", "gemini-3.5-flash-lite"},
@@ -300,6 +303,7 @@ func TestNewGatewayReverseProxyRewrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
+	_, _ = io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 
 	if receivedKey != "rewrite-test-key-54321" {
@@ -316,9 +320,13 @@ func TestNewGatewayReverseProxyRewrite(t *testing.T) {
 	state.RLock()
 	m, exists := state.Models["gemini-3.8-flash"]
 	total2xx := state.Total2xx
+	var totalTokens int
+	if exists {
+		totalTokens = m.TotalTokens
+	}
 	state.RUnlock()
 
-	if !exists || m.TotalTokens != 15 || total2xx != 1 {
-		t.Errorf("expected stats to be recorded by ModifyResponse through newGatewayReverseProxy; got exists=%v, tokens=%d, total2xx=%d", exists, m.TotalTokens, total2xx)
+	if !exists || totalTokens != 15 || total2xx != 1 {
+		t.Errorf("expected stats to be recorded by ModifyResponse through newGatewayReverseProxy; got exists=%v, tokens=%d, total2xx=%d", exists, totalTokens, total2xx)
 	}
 }
