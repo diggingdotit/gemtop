@@ -1,0 +1,337 @@
+package tests
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"gemtop/internal/config"
+	"gemtop/internal/stats"
+)
+
+// syncBuffer is a goroutine-safe buffer for capturing subprocess output while polling.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func findFreeLocalPort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "localhost:0")
+	if err != nil {
+		t.Fatalf("failed to allocate free loopback port: %v", err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	_ = l.Close()
+	return port
+}
+
+func waitForTCPReady(t *testing.T, addr string, timeout time.Duration, stdout, stderr *syncBuffer) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s to listen\nstdout:\n%s\nstderr:\n%s", addr, stdout.String(), stderr.String())
+}
+
+// TestBinaryE2E compiles the real gemtop binary and exercises CLI flags,
+// loopback proxy forwarding, security headers, port collision / auto-port,
+// plain-mode stdout logging, and graceful SIGINT state persistence.
+func TestBinaryE2E(t *testing.T) {
+	tmpDir := t.TempDir()
+	binPath := filepath.Join(tmpDir, "gemtop-test-bin")
+
+	buildCmd := exec.Command("go", "build", "-o", binPath, "../cmd/gemtop")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("failed to compile gemtop binary: %v\n%s", err, string(out))
+	}
+
+	isolatedEnv := append(os.Environ(), "HOME="+tmpDir)
+
+	t.Run("version_flag", func(t *testing.T) {
+		cmd := exec.Command(binPath, "-v")
+		cmd.Env = isolatedEnv
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("gemtop -v failed: %v\n%s", err, string(out))
+		}
+		want := fmt.Sprintf("gemtop v%s\n", config.AppVersion)
+		if string(out) != want {
+			t.Errorf("gemtop -v = %q; want %q", string(out), want)
+		}
+	})
+
+	t.Run("proxy_security_plain_and_shutdown", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{
+				"candidates": [{"content": {"parts": [{"text": "hello from mock"}]}}],
+				"usageMetadata": {
+					"promptTokenCount": 12,
+					"candidatesTokenCount": 8,
+					"totalTokenCount": 20
+				}
+			}`))
+		}))
+		defer upstream.Close()
+
+		port := findFreeLocalPort(t)
+		addr := fmt.Sprintf("localhost:%d", port)
+		cfgPath := filepath.Join(tmpDir, "config.json")
+		profilesPath := filepath.Join(tmpDir, "profiles.json")
+		statePath := filepath.Join(tmpDir, "state.json")
+
+		var stdout, stderr syncBuffer
+		cmd := exec.Command(
+			binPath,
+			"-plain",
+			"-no-color",
+			"-port", strconv.Itoa(port),
+			"-target", upstream.URL,
+			"-config", cfgPath,
+			"-profiles-file", profilesPath,
+			"-state-file", statePath,
+		)
+		cmd.Env = isolatedEnv
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("failed to start gemtop binary: %v", err)
+		}
+		t.Cleanup(func() {
+			if cmd.Process != nil && cmd.ProcessState == nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			}
+		})
+
+		waitForTCPReady(t, addr, 3*time.Second, &stdout, &stderr)
+
+		client := &http.Client{Timeout: 3 * time.Second}
+		proxyURL := fmt.Sprintf("http://%s/v1beta/models/gemini-3.8-flash:generateContent", addr)
+
+		// 1. Valid proxied request succeeds and passes through upstream body.
+		req, err := http.NewRequest(http.MethodPost, proxyURL, strings.NewReader(`{"contents":[]}`))
+		if err != nil {
+			t.Fatalf("failed to build request: %v", err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("proxied request failed: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("proxied status = %d; want 200 (body: %s)", resp.StatusCode, string(body))
+		}
+		if !strings.Contains(string(body), "hello from mock") {
+			t.Errorf("unexpected response body: %s", string(body))
+		}
+
+		// 2. Real main.go security middleware blocks cross-site Fetch Metadata, bad Origin, and spoofed Host.
+		blockedCases := []struct {
+			name   string
+			mutate func(*http.Request)
+		}{
+			{
+				name: "cross-site fetch metadata",
+				mutate: func(r *http.Request) {
+					r.Header.Set("Sec-Fetch-Site", "cross-site")
+				},
+			},
+			{
+				name: "disallowed origin",
+				mutate: func(r *http.Request) {
+					r.Header.Set("Origin", "https://evil.example")
+				},
+			},
+			{
+				name: "spoofed host header",
+				mutate: func(r *http.Request) {
+					r.Host = "evil.example:8080"
+				},
+			},
+		}
+
+		for _, tc := range blockedCases {
+			bReq, err := http.NewRequest(http.MethodPost, proxyURL, nil)
+			if err != nil {
+				t.Fatalf("failed to build blocked request (%s): %v", tc.name, err)
+			}
+			tc.mutate(bReq)
+			bResp, err := client.Do(bReq)
+			if err != nil {
+				t.Fatalf("blocked request (%s) failed: %v", tc.name, err)
+			}
+			_ = bResp.Body.Close()
+			if bResp.StatusCode != http.StatusForbidden {
+				t.Errorf("%s: status = %d; want 403 Forbidden", tc.name, bResp.StatusCode)
+			}
+		}
+
+		// 3. Graceful SIGINT shutdown flushes state to disk and exits cleanly.
+		if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+			t.Fatalf("failed to send SIGINT: %v", err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("gemtop did not exit cleanly on SIGINT: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		}
+
+		outStr := stdout.String()
+		if !strings.Contains(outStr, "gemini-3.8-flash") {
+			t.Errorf("expected plain mode stdout to log gemini-3.8-flash completion, got:\n%s", outStr)
+		}
+		if !strings.Contains(outStr, "Clean shutdown completed.") {
+			t.Errorf("expected clean shutdown message in stdout, got:\n%s", outStr)
+		}
+
+		rawState, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatalf("expected state file %s to be flushed on shutdown: %v", statePath, err)
+		}
+		var persisted stats.DiskState
+		if err := json.Unmarshal(rawState, &persisted); err != nil {
+			t.Fatalf("failed to unmarshal persisted state: %v", err)
+		}
+		if gotReq := persisted.TotalReqs["gemini-3.8-flash"]; gotReq != 1 {
+			t.Errorf("persisted TotalReqs[gemini-3.8-flash] = %d; want 1", gotReq)
+		}
+		if gotTok := persisted.Tokens["gemini-3.8-flash"]; gotTok != 20 {
+			t.Errorf("persisted Tokens[gemini-3.8-flash] = %d; want 20", gotTok)
+		}
+		if persisted.Total2xx != 1 {
+			t.Errorf("persisted Total2xx = %d; want 1", persisted.Total2xx)
+		}
+	})
+
+	t.Run("port_collision_and_auto_port", func(t *testing.T) {
+		blocker, err := net.Listen("tcp", "localhost:0")
+		if err != nil {
+			t.Fatalf("failed to bind blocker listener: %v", err)
+		}
+		defer func() { _ = blocker.Close() }()
+		busyPort := blocker.Addr().(*net.TCPAddr).Port
+
+		cfgPath := filepath.Join(tmpDir, "autoport-config.json")
+		profilesPath := filepath.Join(tmpDir, "autoport-profiles.json")
+		statePath := filepath.Join(tmpDir, "autoport-state.json")
+
+		// Without -auto-port: should exit non-zero with helpful port-in-use error.
+		failCmd := exec.Command(
+			binPath,
+			"-plain",
+			"-port", strconv.Itoa(busyPort),
+			"-config", cfgPath,
+			"-profiles-file", profilesPath,
+			"-state-file", statePath,
+		)
+		failCmd.Env = isolatedEnv
+		failOut, failErr := failCmd.CombinedOutput()
+		if failErr == nil {
+			t.Fatalf("expected non-zero exit when port %d is already in use", busyPort)
+		}
+		wantErrMsg := fmt.Sprintf("Port %d is in use", busyPort)
+		if !strings.Contains(string(failOut), wantErrMsg) {
+			t.Errorf("expected stderr to contain %q, got: %s", wantErrMsg, string(failOut))
+		}
+
+		// With -auto-port: should automatically fall back to the next available loopback port.
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer upstream.Close()
+
+		var stdout, stderr syncBuffer
+		autoCmd := exec.Command(
+			binPath,
+			"-plain",
+			"-no-color",
+			"-port", strconv.Itoa(busyPort),
+			"-auto-port",
+			"-target", upstream.URL,
+			"-config", cfgPath,
+			"-profiles-file", profilesPath,
+			"-state-file", statePath,
+		)
+		autoCmd.Env = isolatedEnv
+		autoCmd.Stdout = &stdout
+		autoCmd.Stderr = &stderr
+
+		if err := autoCmd.Start(); err != nil {
+			t.Fatalf("failed to start gemtop with -auto-port: %v", err)
+		}
+		t.Cleanup(func() {
+			if autoCmd.Process != nil && autoCmd.ProcessState == nil {
+				_ = autoCmd.Process.Kill()
+				_ = autoCmd.Wait()
+			}
+		})
+
+		boundRe := regexp.MustCompile(`auto-port bound to (localhost:\d+)`)
+		var boundAddr string
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if m := boundRe.FindStringSubmatch(stdout.String()); len(m) == 2 {
+				boundAddr = m[1]
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		if boundAddr == "" {
+			t.Fatalf("expected auto-port fallback message in stdout, got:\nstdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
+		}
+
+		waitForTCPReady(t, boundAddr, 2*time.Second, &stdout, &stderr)
+
+		resp, err := http.Get(fmt.Sprintf("http://%s/v1beta/models/gemini-3.8-flash:generateContent", boundAddr))
+		if err != nil {
+			t.Fatalf("request to auto-port %s failed: %v", boundAddr, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("auto-port status = %d; want 200", resp.StatusCode)
+		}
+
+		if err := autoCmd.Process.Signal(syscall.SIGINT); err != nil {
+			t.Fatalf("failed to send SIGINT to auto-port process: %v", err)
+		}
+		if err := autoCmd.Wait(); err != nil {
+			t.Fatalf("auto-port process did not exit cleanly: %v", err)
+		}
+	})
+}

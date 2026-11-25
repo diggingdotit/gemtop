@@ -375,3 +375,91 @@ func TestTimeoutConfiguration(t *testing.T) {
 		t.Errorf("expected overridden timeout 120s, got %d", customCfg.TimeoutSeconds)
 	}
 }
+
+func TestResolveStateFilePath(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("failed to resolve home dir: %v", err)
+	}
+
+	tests := []struct {
+		name         string
+		cliStateFile string
+		port         int
+		expected     string
+	}{
+		{
+			name:         "explicit absolute path takes precedence",
+			cliStateFile: "/tmp/custom-gemtop-state.json",
+			port:         9090,
+			expected:     "/tmp/custom-gemtop-state.json",
+		},
+		{
+			name:         "explicit tilde path is expanded",
+			cliStateFile: "~/my-state.json",
+			port:         9090,
+			expected:     filepath.Join(home, "my-state.json"),
+		},
+		{
+			name:         "default port 8080 uses base state file",
+			cliStateFile: "",
+			port:         8080,
+			expected:     filepath.Join(home, ".gemtop-state.json"),
+		},
+		{
+			name:         "zero port uses base state file",
+			cliStateFile: "",
+			port:         0,
+			expected:     filepath.Join(home, ".gemtop-state.json"),
+		},
+		{
+			name:         "non-default port uses port-namespaced state file",
+			cliStateFile: "",
+			port:         8081,
+			expected:     filepath.Join(home, ".gemtop-state-8081.json"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ResolveStateFilePath(tt.cliStateFile, tt.port)
+			if got != tt.expected {
+				t.Errorf("ResolveStateFilePath(%q, %d) = %q; want %q", tt.cliStateFile, tt.port, got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestGetProfileAPIKey(t *testing.T) {
+	InitProfiles()
+	t.Cleanup(InitProfiles)
+
+	tmpDir := t.TempDir()
+	profilesPath := filepath.Join(tmpDir, "profiles.json")
+	profilesJSON := `{
+		"keyed": {
+			"description": "Profile with key",
+			"api_key": "AIza-profile-secret",
+			"models": {}
+		},
+		"keyless": {
+			"description": "Profile without key",
+			"models": {}
+		}
+	}`
+	if err := os.WriteFile(profilesPath, []byte(profilesJSON), 0600); err != nil {
+		t.Fatalf("failed to write profiles file: %v", err)
+	}
+
+	LoadCustomProfiles(profilesPath)
+
+	if got := GetProfileAPIKey("keyed"); got != "AIza-profile-secret" {
+		t.Errorf("GetProfileAPIKey(keyed) = %q; want %q", got, "AIza-profile-secret")
+	}
+	if got := GetProfileAPIKey("keyless"); got != "" {
+		t.Errorf("GetProfileAPIKey(keyless) = %q; want empty string", got)
+	}
+	if got := GetProfileAPIKey("does-not-exist"); got != "" {
+		t.Errorf("GetProfileAPIKey(does-not-exist) = %q; want empty string", got)
+	}
+}
