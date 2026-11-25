@@ -20,11 +20,21 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version: 'stable'
           cache: false
 
+      - name: Verify Formatting & Go Vet
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+          go vet ./...
+
       - name: Run Tests
-        run: go test -v ./...
+        run: go test -v -race -count=1 ./...
 
       - name: Cross-Compile Standalone Binaries (macOS & Linux)
         run: |
@@ -37,6 +47,15 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/gemtop-linux-amd64 ./cmd/gemtop
           # Linux ARM64 (Graviton, Ampere, Raspberry Pi)
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/gemtop-linux-arm64 ./cmd/gemtop
+
+      - name: Verify Tag Matches Binary Version
+        run: |
+          actual="$(./dist/gemtop-linux-amd64 -v)"
+          expected="gemtop ${GITHUB_REF_NAME}"
+          if [ "$actual" != "$expected" ]; then
+            echo "Version mismatch: binary reported '$actual' but git tag is '${GITHUB_REF_NAME}'"
+            exit 1
+          fi
 
       - name: Generate SHA256 Checksums
         working-directory: dist

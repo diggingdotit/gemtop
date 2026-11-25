@@ -2,9 +2,17 @@ name: CI (macOS & Linux)
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, development ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, development ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -22,16 +30,25 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version: 'stable'
           cache: false
+
+      - name: Verify Formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
 
       - name: Go Vet
         run: go vet ./...
 
-      - name: Run Unit Tests
-        run: go test -v -race ./...
+      - name: Run Tests
+        run: go test -v -race -count=1 ./...
 
       - name: Test Build Native Binary
         run: |
           CGO_ENABLED=0 go build -ldflags="-s -w" -o gemtop ./cmd/gemtop
-          ./gemtop -help || true
+          ./gemtop -v
