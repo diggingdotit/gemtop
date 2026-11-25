@@ -226,6 +226,7 @@ func SaveAppConfig(config AppConfig, targetPath ...string) error {
 		filePath = ExpandHome(targetPath[0])
 	}
 
+	// #nosec G117 -- SaveAppConfig intentionally persists local ~/.gemtop.json with strict 0600 owner-only permissions.
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to serialize app config: %w", err)
