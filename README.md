@@ -35,14 +35,9 @@ Standalone binaries (`darwin-arm64`, `darwin-amd64`, `linux-amd64`, `linux-arm64
 VERSION="v0.8.5"
 PLATFORM="darwin-arm64" # Options: darwin-arm64, darwin-amd64, linux-amd64, linux-arm64
 
-# 1. Download binary and checksum manifest (authenticated via GitHub CLI for private repo)
-gh release download "${VERSION}" -R diggingdotit/gemtop \
-  -p "gemtop-${PLATFORM}" \
-  -p "checksums.txt"
-
-# (If public, curl also works directly:)
-# curl -LO "https://github.com/diggingdotit/gemtop/releases/download/${VERSION}/gemtop-${PLATFORM}"
-# curl -LO "https://github.com/diggingdotit/gemtop/releases/download/${VERSION}/checksums.txt"
+# 1. Download binary and checksum manifest
+curl -fsSLO "https://github.com/diggingdotit/gemtop/releases/download/${VERSION}/gemtop-${PLATFORM}"
+curl -fsSLO "https://github.com/diggingdotit/gemtop/releases/download/${VERSION}/checksums.txt"
 
 # 2. Verify SHA256 integrity checksum
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -53,11 +48,13 @@ chmod +x "gemtop-${PLATFORM}"
 ./"gemtop-${PLATFORM}"
 ```
 
+> **Private repo note:** While the repository is private, download the files directly from the [GitHub Releases](https://github.com/diggingdotit/gemtop/releases) page in your browser (or via `gh release download "${VERSION}" -R diggingdotit/gemtop -p "gemtop-${PLATFORM}" -p "checksums.txt"`).
+
 ### Option B: Build from Source *(Go 1.22+, `CGO_ENABLED=0`)*
 
 ```bash
 # 1. Clone repository & enter directory
-git clone git@github.com:diggingdotit/gemtop.git
+git clone https://github.com/diggingdotit/gemtop.git
 cd gemtop
 
 # 2. Build natively using Go (zero external dependencies)
