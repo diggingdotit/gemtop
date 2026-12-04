@@ -1,4 +1,4 @@
-# gemtop — Specification v0.8.5 (POSIX Unix, Multi-Instance Isolation & Gemini 4 Defaults)
+# gemtop — Specification v0.8.6 (POSIX Unix, Multi-Instance Isolation & Gemini 4 Defaults)
 
 A zero-install, real-time terminal capacity monitor, local gateway, and quota governance proxy for the Google Gemini API.
 
@@ -304,12 +304,12 @@ type AppConfig struct {
 * Both endpoints return `Content-Type: application/json`, `Cache-Control: no-store`, and echoed `Access-Control-Allow-Origin` + `Vary: Origin` for verified loopback browser origins.
 * **`GET /__gemtop/health`** response schema:
   ```json
-  { "status": "ok", "version": "0.8.5", "port": 8080, "uptime_seconds": 142 }
+  { "status": "ok", "version": "0.8.6", "port": 8080, "uptime_seconds": 142 }
   ```
 * **`GET /__gemtop/status`** response schema (`stats.StatusSnapshot`):
   ```json
   {
-    "version": "0.8.5",
+    "version": "0.8.6",
     "port": 8080,
     "profile": "paid",
     "uptime_seconds": 142,
@@ -405,7 +405,7 @@ type AppConfig struct {
 * [x] **Go 1.22 Proxy Modernization:** Modern `ProxyRequest.Rewrite` reverse proxy architecture.
 * [x] **Modular Test Suite:** 1-to-1 domain unit test suites, multi-package integration suite (`tests/integration_test.go`), and compiled-binary E2E suite (`tests/e2e_test.go`).
 * [x] **Standard Go Project Layout:** Segregated into `cmd/`, `internal/`, and `tests/`.
-* [x] **Semantic Versioning:** Unified `v0.8.5` across binary, CLI flags (`-v`, `-version`), and documentation.
+* [x] **Semantic Versioning:** Unified `v0.8.6` across binary, CLI flags (`-v`, `-version`), and documentation.
 
 ---
 
@@ -529,3 +529,26 @@ type AppConfig struct {
 
 ### 17.3 Standardized Semantic Versioning (v0.8.5)
 * Unified SemVer `v0.8.5` across binary metadata (`AppVersion`), banners (`v0.8.5-local`), test assertions, `README.md`, and `SPECIFICATION.md`.
+
+---
+
+## Section 18: Version 0.8.6 Changelog — Loopback CORS, Local Telemetry Endpoints & TUI Viewport Scrolling
+
+### 18.1 Loopback CORS Preflight & Response Handling (Issue #6)
+* Intercepted `OPTIONS` preflight requests from verified loopback browser origins (`localhost`, `127.0.0.1`, `::1`) locally in `cmd/gemtop/main.go` (`newGatewayHandler`) returning `204 No Content` with echoed `Access-Control-Allow-Origin`, `Access-Control-Allow-Methods: GET, POST, OPTIONS`, `Access-Control-Allow-Headers`, and `Vary` headers without forwarding upstream or inflating metrics.
+* Normalized `Access-Control-Allow-Origin` and deduplicated `Vary: Origin` on proxied responses (`ModifyResponse`) and `502` responses (`ErrorHandler`) in `internal/proxy/proxy.go`.
+* Tightened `proxy.IsAllowedOrigin` to require `http`/`https` schemes without userinfo, path, query, or fragment.
+
+### 18.2 Internal Gateway Endpoints (Issue #7)
+* Added `GET`/`HEAD` `/__gemtop/health` (`status`, `version`, `port`, `uptime_seconds`) and `/__gemtop/status` (`stats.StatusSnapshot` via `GatewayState.Snapshot`) behind all loopback `Host`, `Origin`, and `Sec-Fetch-Site` guards without proxying upstream or mutating counters. Non-`GET`/`HEAD` requests return `405 Method Not Allowed`.
+
+### 18.3 TUI Viewport Scrolling & Keypress Hardening (Issue #8)
+* Added `ScrollOffset` to `stats.GatewayState` (reset on `Reset()` and sort toggle) with `tui.ActiveModelsPageSize` and `tui.ClampScrollOffset`, pre-clamping on resize before stepping.
+* Added `tui.HandleKeypressesFromReader` supporting `j`/`k`, ANSI CSI/SS3 `Up`/`Down` arrow sequences (`\x1b[A`, `\x1b[B`, `\x1bOA`, `\x1bOB`), and `Ctrl+L` screen redraw while consuming full CSI sequences cleanly (and satisfying `gosec` G602 statically).
+* Rendered a 76-column scroll indicator in `RenderTopModelsSection` while preserving the 24-line compact budget, updated `RenderQuotaOverlay` to Gemini 4 Hydrogen, and aligned fallback drift baseline to v4.
+
+### 18.4 Architecture SVG & Documentation Sync
+* Replaced ASCII diagram in `README.md` with a self-contained editable vector SVG (`docs/architecture.svg`), documented local telemetry endpoints, browser CORS integration, and `~/.gemtop.json` overlay examples, and added concurrent race stress tests across `cmd/gemtop`, `internal/tui`, `internal/stats`, `internal/proxy`, and `tests/e2e_test.go`.
+
+### 18.5 Standardized Semantic Versioning (v0.8.6)
+* Unified SemVer `v0.8.6` across binary metadata (`AppVersion`), banners (`v0.8.6-local`), test assertions, `README.md`, and `SPECIFICATION.md`.
