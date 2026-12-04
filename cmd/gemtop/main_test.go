@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -386,5 +387,131 @@ func TestGatewayInternalStatusEndpoint(t *testing.T) {
 		if recCross.Code != http.StatusForbidden {
 			t.Errorf("cross-origin status = %d; want 403 Forbidden", recCross.Code)
 		}
+
+		// Loopback CORS preflight targeting /__gemtop/status returns 204 locally.
+		reqPre := httptest.NewRequest(http.MethodOptions, "http://localhost:8082/__gemtop/status", nil)
+		reqPre.Host = "localhost:8082"
+		reqPre.Header.Set("Origin", "http://localhost:5173")
+		reqPre.Header.Set("Sec-Fetch-Site", "same-site")
+		recPre := httptest.NewRecorder()
+		handler.ServeHTTP(recPre, reqPre)
+		if recPre.Code != http.StatusNoContent {
+			t.Errorf("preflight /__gemtop/status = %d; want 204 No Content", recPre.Code)
+		}
+
+		// Non-CORS OPTIONS (no Origin) targeting /__gemtop/status returns 405 and never proxies upstream.
+		reqOptNoOrigin := httptest.NewRequest(http.MethodOptions, "http://localhost:8082/__gemtop/status", nil)
+		reqOptNoOrigin.Host = "localhost:8082"
+		recOptNoOrigin := httptest.NewRecorder()
+		handler.ServeHTTP(recOptNoOrigin, reqOptNoOrigin)
+		if recOptNoOrigin.Code != http.StatusMethodNotAllowed {
+			t.Errorf("non-CORS OPTIONS /__gemtop/status = %d; want 405 Method Not Allowed", recOptNoOrigin.Code)
+		}
 	})
+}
+
+func TestGatewayHandlerConcurrentStatusHealthAndTraffic(t *testing.T) {
+	state := stats.NewGatewayState("paid", "tokens", false, nil, 4)
+	downstream := http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		rw.WriteHeader(http.StatusOK)
+	})
+	handler := newGatewayHandler(downstream, nil, state, 8080)
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+
+	// Writer 1: record completions across multiple models.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		models := []string{"gemini-4-hydrogen", "gemini-4-neon", "gemini-4-argon", "gemini-4-carbon"}
+		i := 0
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				state.RecordCompletion(models[i%len(models)], 200, stats.UsageMetadata{
+					PromptTokenCount:     10,
+					CandidatesTokenCount: 5,
+					TotalTokenCount:      15,
+				}, true, 0, "")
+				i++
+			}
+		}
+	}()
+
+	// Writer 2: periodically reset state and recalculate windows.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticks := 0
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				state.RecalculateWindows(time.Now())
+				ticks++
+				if ticks%25 == 0 {
+					state.Reset()
+				}
+				time.Sleep(1 * time.Millisecond)
+			}
+		}
+	}()
+
+	// Readers: hammer /__gemtop/health, /__gemtop/status, and loopback OPTIONS preflights concurrently.
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					switch id % 3 {
+					case 0:
+						req := httptest.NewRequest(http.MethodGet, "http://localhost:8080/__gemtop/status", nil)
+						req.Host = "localhost:8080"
+						rec := httptest.NewRecorder()
+						handler.ServeHTTP(rec, req)
+						if rec.Code != http.StatusOK {
+							t.Errorf("concurrent /__gemtop/status code = %d; want 200", rec.Code)
+							return
+						}
+						var snap stats.StatusSnapshot
+						if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+							t.Errorf("concurrent /__gemtop/status invalid JSON: %v", err)
+							return
+						}
+					case 1:
+						req := httptest.NewRequest(http.MethodGet, "http://localhost:8080/__gemtop/health", nil)
+						req.Host = "localhost:8080"
+						rec := httptest.NewRecorder()
+						handler.ServeHTTP(rec, req)
+						if rec.Code != http.StatusOK {
+							t.Errorf("concurrent /__gemtop/health code = %d; want 200", rec.Code)
+							return
+						}
+					default:
+						req := httptest.NewRequest(http.MethodOptions, "http://localhost:8080/v1beta/models", nil)
+						req.Host = "localhost:8080"
+						req.Header.Set("Origin", "http://localhost:5173")
+						rec := httptest.NewRecorder()
+						handler.ServeHTTP(rec, req)
+						if rec.Code != http.StatusNoContent {
+							t.Errorf("concurrent OPTIONS preflight code = %d; want 204", rec.Code)
+							return
+						}
+					}
+				}
+			}
+		}(g)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	close(stop)
+	wg.Wait()
 }

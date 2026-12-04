@@ -855,41 +855,45 @@ func HandleKeypressesFromReader(r io.Reader, state *stats.GatewayState, cancel c
 	buf := make([]byte, 32)
 	for {
 		n, err := r.Read(buf)
+		if n > len(buf) {
+			n = len(buf)
+		}
 		if n > 0 {
-			for i := 0; i < n; {
-				b := buf[i]
+			data := buf[:n]
+			for len(data) > 0 {
+				b := data[0]
 				if b == 27 { // Escape or ANSI escape sequence.
-					if i+1 < n && buf[i+1] == '[' {
+					if len(data) >= 2 && data[1] == '[' {
 						// CSI sequence: scan until final byte (0x40..0x7E) so no trailing bytes leak as literal keys.
-						end := i + 2
-						for end < n && (buf[end] < 0x40 || buf[end] > 0x7E) {
+						end := 2
+						for end < len(data) && (data[end] < 0x40 || data[end] > 0x7E) {
 							end++
 						}
-						if end < n {
-							if end == i+2 {
-								switch buf[end] {
+						if end < len(data) {
+							if end == 2 {
+								switch data[2] {
 								case 'A': // Up arrow (\x1b[A).
 									scrollBy(-1)
 								case 'B': // Down arrow (\x1b[B).
 									scrollBy(1)
 								}
 							}
-							i = end + 1
+							data = data[end+1:]
 						} else {
-							i = n
+							data = nil
 						}
 						notifyRender()
 						continue
 					}
-					if i+2 < n && buf[i+1] == 'O' {
+					if len(data) >= 3 && data[1] == 'O' {
 						// SS3 application cursor mode (\x1bOA / \x1bOB).
-						switch buf[i+2] {
+						switch data[2] {
 						case 'A':
 							scrollBy(-1)
 						case 'B':
 							scrollBy(1)
 						}
-						i += 3
+						data = data[3:]
 						notifyRender()
 						continue
 					}
@@ -898,12 +902,12 @@ func HandleKeypressesFromReader(r io.Reader, state *stats.GatewayState, cancel c
 					state.ShowHelp = false
 					state.ShowQuotas = false
 					state.Unlock()
-					i++
+					data = data[1:]
 					notifyRender()
 					continue
 				}
 
-				i++
+				data = data[1:]
 				switch b {
 				case 'q', 'Q', 3: // Ctrl+C.
 					cancel()

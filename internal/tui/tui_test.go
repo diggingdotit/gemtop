@@ -443,10 +443,20 @@ func TestHandleKeypressesScrollingAndEscapeSequences(t *testing.T) {
 		t.Fatalf("after Up + k, ScrollOffset = %d; want 1", state.ScrollOffset)
 	}
 
-	// Right arrow (\x1b[C) must be consumed cleanly and NOT trigger 'c' Clear!
-	runKeys([]byte("\x1b[C"))
+	// Right arrow (\x1b[C), Ctrl+Right (\x1b[1;5C), and PageUp (\x1b[5~) must be consumed cleanly and NOT trigger 'c' Clear!
+	runKeys([]byte("\x1b[C\x1b[1;5C\x1b[5~"))
 	if len(state.Models) != 5 {
-		t.Fatalf("Right arrow escape sequence accidentally cleared models: len=%d", len(state.Models))
+		t.Fatalf("non-vertical CSI escape sequences accidentally cleared models: len=%d", len(state.Models))
+	}
+
+	// SS3 application cursor mode (\x1bOB Down, \x1bOA Up): 1 -> 2 -> 1
+	runKeys([]byte("\x1bOB"))
+	if state.ScrollOffset != 2 {
+		t.Fatalf("after SS3 Down (\\x1bOB), ScrollOffset = %d; want 2", state.ScrollOffset)
+	}
+	runKeys([]byte("\x1bOA"))
+	if state.ScrollOffset != 1 {
+		t.Fatalf("after SS3 Up (\\x1bOA), ScrollOffset = %d; want 1", state.ScrollOffset)
 	}
 
 	// Open help overlay ('h'), verify scroll keys do not move offset while overlay is open, then bare Esc closes it.
@@ -468,4 +478,76 @@ func TestHandleKeypressesScrollingAndEscapeSequences(t *testing.T) {
 	if state.SortBy != "requests" || state.ScrollOffset != 0 {
 		t.Fatalf("expected SortBy=requests and ScrollOffset=0 after 's', got sort=%q offset=%d", state.SortBy, state.ScrollOffset)
 	}
+}
+
+func TestDashboardConcurrentRenderAndScrollRace(t *testing.T) {
+	state := stats.NewGatewayState("paid", "tokens", false, nil, 4)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+
+	// Writer: continuously record completions across 6 models and occasionally reset.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+				name := "gemini-4-m" + strconv.Itoa(i%6)
+				state.RecordCompletion(name, 200, stats.UsageMetadata{
+					PromptTokenCount:     10,
+					CandidatesTokenCount: 15,
+					TotalTokenCount:      25,
+				}, true, 0, "")
+				if i%40 == 0 {
+					state.Reset()
+				}
+			}
+		}
+	}()
+
+	// Scroller: continuously send j/k/arrows/sort keys.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		keys := []byte("jj\x1b[B\x1b[Ak\x1b[Cs")
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				HandleKeypressesFromReader(bytes.NewReader(keys), state, cancel, nil, func() int { return 2 })
+				_ = ctx
+			}
+		}
+	}()
+
+	// Renderer: continuously render dashboard at both 24-line and 30-line heights.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+				h := 24
+				if i%2 == 1 {
+					h = 30
+				}
+				out := RenderActiveDashboard(state, 8080, h)
+				if h == 24 && len(strings.Split(out, "\n")) > 24 {
+					t.Errorf("concurrent h=24 render exceeded 24 lines")
+					return
+				}
+			}
+		}
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+	close(stop)
+	wg.Wait()
 }
