@@ -3,7 +3,6 @@
 package tui
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -363,6 +362,7 @@ func RenderHelpOverlay() string {
 	writeLine(&b, MakeBoxRow("[c]     Clear current session counters"))
 	writeLine(&b, MakeBoxRow("[p]     Cycle active quota profile (Paid ➔ Free ➔ Custom)"))
 	writeLine(&b, MakeBoxRow("[s]     Toggle sorting metric (Tokens vs Requests)"))
+	writeLine(&b, MakeBoxRow("[↑/↓]   Scroll active models (or [j]/[k])"))
 	writeLine(&b, MakeBoxRow("[l]     View Google Gemini Quota Portals & Limit discovery links"))
 	writeLine(&b, MakeBoxRow("[q]     Clean shutdown"))
 	writeLine(&b, MakeBoxRow(""))
@@ -448,22 +448,65 @@ func RenderAggregateTotalsSection(buf *strings.Builder, totRPM, totTPM, totToday
 	writeLine(buf, MakeBoxBottom())
 }
 
-// RenderTopModelsSection formats the top active models metrics ranking.
-func RenderTopModelsSection(buf *strings.Builder, ordered []modelOrder, pName string, topLimit, h int) {
-	buf.WriteString(fmt.Sprintf(" TOP %d ACTIVE MODELS (Last 15m)\n", topLimit))
-	buf.WriteString(" ────────────────────────────────────────────────────────────────────────────\n")
-
-	topCount := topLimit
-	if len(ordered) < topCount {
-		topCount = len(ordered)
+// ActiveModelsPageSize returns the number of active model blocks shown per viewport for terminal height h.
+func ActiveModelsPageSize(h int) int {
+	if h < 28 {
+		return 2
 	}
+	return 3
+}
+
+// ClampScrollOffset bounds a model viewport scroll offset to [0, max(0, totalItems-pageSize)].
+func ClampScrollOffset(offset, totalItems, pageSize int) int {
+	if pageSize < 1 {
+		pageSize = 1
+	}
+	maxOffset := totalItems - pageSize
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	if offset < 0 {
+		return 0
+	}
+	if offset > maxOffset {
+		return maxOffset
+	}
+	return offset
+}
+
+// RenderTopModelsSection formats the active models metrics ranking within the current scroll viewport.
+func RenderTopModelsSection(buf *strings.Builder, ordered []modelOrder, pName string, topLimit, h int, scrollOffset ...int) {
+	rawOffset := 0
+	if len(scrollOffset) > 0 {
+		rawOffset = scrollOffset[0]
+	}
+	offset := ClampScrollOffset(rawOffset, len(ordered), topLimit)
+	end := offset + topLimit
+	if end > len(ordered) {
+		end = len(ordered)
+	}
+
+	leftHeader := fmt.Sprintf(" TOP %d ACTIVE MODELS (Last 15m)", topLimit)
+	if len(ordered) > topLimit {
+		navHint := "↑/↓"
+		if offset == 0 {
+			navHint = "↓"
+		} else if end >= len(ordered) {
+			navHint = "↑"
+		}
+		rightIndicator := fmt.Sprintf("[%d-%d/%d %s j/k]", offset+1, end, len(ordered), navHint)
+		writeLine(buf, FormatRowSplit(leftHeader, rightIndicator, 76))
+	} else {
+		buf.WriteString(leftHeader + "\n")
+	}
+	buf.WriteString(" ────────────────────────────────────────────────────────────────────────────\n")
 
 	totalTrafficScore := 0
 	for _, o := range ordered {
 		totalTrafficScore += o.score
 	}
 
-	for i := 0; i < topCount; i++ {
+	for i := offset; i < end; i++ {
 		m := ordered[i].m
 		limits := config.GetLimitsForModel(pName, m.Name)
 
@@ -561,17 +604,24 @@ func RenderTopModelsSection(buf *strings.Builder, ordered []modelOrder, pName st
 		}
 	}
 
-	if len(ordered) > topCount {
-		remCount := len(ordered) - topCount
-		var remNames []string
-		for i := topCount; i < len(ordered); i++ {
-			remNames = append(remNames, ordered[i].m.Name)
+	if len(ordered) > topLimit {
+		var remLine string
+		if end < len(ordered) {
+			remCount := len(ordered) - end
+			var remNames []string
+			for i := end; i < len(ordered); i++ {
+				remNames = append(remNames, ordered[i].m.Name)
+			}
+			remLine = fmt.Sprintf("  + %d more below (%s) ➔ [j/↓ to scroll]", remCount, strings.Join(remNames, ", "))
+		} else if offset > 0 {
+			remLine = fmt.Sprintf("  ↑ %d higher-ranked model(s) above ➔ [k/↑ to scroll up]", offset)
 		}
-		remLine := fmt.Sprintf("  + %d other inactive/minor model (%s) ➔ [<1%% of traffic]", remCount, strings.Join(remNames, ", "))
-		if VisibleWidth(remLine) > 76 {
-			remLine = TruncateVisible(remLine, 76)
+		if remLine != "" {
+			if VisibleWidth(remLine) > 76 {
+				remLine = TruncateVisible(remLine, 76)
+			}
+			writeLine(buf, remLine)
 		}
-		writeLine(buf, remLine)
 	}
 }
 
@@ -678,7 +728,10 @@ func RenderActiveDashboard(state *stats.GatewayState, port int, termHeight ...in
 	}
 
 	sort.Slice(ordered, func(i, j int) bool {
-		return ordered[i].score > ordered[j].score
+		if ordered[i].score != ordered[j].score {
+			return ordered[i].score > ordered[j].score
+		}
+		return ordered[i].m.Name < ordered[j].m.Name
 	})
 
 	aggChurn := 0.0
@@ -699,12 +752,9 @@ func RenderActiveDashboard(state *stats.GatewayState, port int, termHeight ...in
 	spark := RenderSparkline(all5mSamples, 10)
 	RenderAggregateTotalsSection(&buf, totRPM, totTPM, totTodayReqs, totTodayTokens, totPromptTokens, totOutputTokens, totCachedTokens, churnStr, spark)
 
-	topLimit := 3
-	if h < 28 {
-		topLimit = 2
-	}
+	topLimit := ActiveModelsPageSize(h)
 
-	RenderTopModelsSection(&buf, ordered, pName, topLimit, h)
+	RenderTopModelsSection(&buf, ordered, pName, topLimit, h, state.ScrollOffset)
 	RenderGatewayHealthSection(&buf, state, h)
 
 	res := buf.String()
@@ -766,69 +816,147 @@ func FprintPlainLog(w io.Writer, state *stats.GatewayState, modelName string, st
 	)
 }
 
-// HandleKeypresses processes interactive user keypresses in cbreak mode.
+// HandleKeypresses processes interactive user keypresses from os.Stdin in cbreak mode.
 func HandleKeypresses(state *stats.GatewayState, cancel context.CancelFunc, triggerRender chan struct{}) {
+	HandleKeypressesFromReader(os.Stdin, state, cancel, triggerRender, func() int {
+		_, h := terminal.GetTerminalSize()
+		return ActiveModelsPageSize(h)
+	})
+}
+
+// HandleKeypressesFromReader processes interactive keypresses and ANSI arrow escape sequences from r.
+func HandleKeypressesFromReader(r io.Reader, state *stats.GatewayState, cancel context.CancelFunc, triggerRender chan struct{}, pageSizeFn func() int) {
 	defer terminal.RecoverWithTerminalRestore("keypress handler", func() {
 		cancel()
 	})
-	reader := bufio.NewReader(os.Stdin)
-	for {
-		b, err := reader.ReadByte()
-		if err != nil {
-			return
-		}
-		switch b {
-		case 'q', 'Q', 3: // Ctrl+C.
-			cancel()
-			return
-		case ' ':
-			state.Lock()
-			state.IsPaused = !state.IsPaused
-			state.Unlock()
-		case 'h', 'H', '?':
-			state.Lock()
-			state.ShowHelp = !state.ShowHelp
-			state.ShowQuotas = false
-			state.Unlock()
-		case 'l', 'L':
-			state.Lock()
-			state.ShowQuotas = !state.ShowQuotas
-			state.ShowHelp = false
-			state.Unlock()
-		case 27: // Escape.
-			state.Lock()
-			state.ShowHelp = false
-			state.ShowQuotas = false
-			state.Unlock()
-		case 'c', 'C':
-			state.Reset()
-		case 's', 'S':
-			state.Lock()
-			if state.SortBy == "tokens" {
-				state.SortBy = "requests"
-			} else {
-				state.SortBy = "tokens"
-			}
-			state.Unlock()
-		case 'p', 'P':
-			state.Lock()
-			pKeys := config.GetSortedProfileNames()
-			if len(pKeys) > 0 {
-				idx := 0
-				for i, k := range pKeys {
-					if k == state.CurrentProfile {
-						idx = (i + 1) % len(pKeys)
-						break
-					}
-				}
-				state.CurrentProfile = pKeys[idx]
-			}
-			state.Unlock()
-		}
+	if pageSizeFn == nil {
+		pageSizeFn = func() int { return 2 }
+	}
 
+	scrollBy := func(delta int) {
+		pageSize := pageSizeFn()
+		state.Lock()
+		if !state.ShowHelp && !state.ShowQuotas {
+			state.ScrollOffset = ClampScrollOffset(state.ScrollOffset+delta, len(state.Models), pageSize)
+		}
+		state.Unlock()
+	}
+
+	notifyRender := func() {
+		if triggerRender == nil {
+			return
+		}
 		select {
 		case triggerRender <- struct{}{}:
 		default:
+		}
+	}
+
+	buf := make([]byte, 32)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			for i := 0; i < n; {
+				b := buf[i]
+				if b == 27 { // Escape or ANSI escape sequence.
+					if i+1 < n && buf[i+1] == '[' {
+						// CSI sequence: scan until final byte (0x40..0x7E) so no trailing bytes leak as literal keys.
+						end := i + 2
+						for end < n && (buf[end] < 0x40 || buf[end] > 0x7E) {
+							end++
+						}
+						if end < n {
+							if end == i+2 {
+								switch buf[end] {
+								case 'A': // Up arrow (\x1b[A).
+									scrollBy(-1)
+								case 'B': // Down arrow (\x1b[B).
+									scrollBy(1)
+								}
+							}
+							i = end + 1
+						} else {
+							i = n
+						}
+						notifyRender()
+						continue
+					}
+					if i+2 < n && buf[i+1] == 'O' {
+						// SS3 application cursor mode (\x1bOA / \x1bOB).
+						switch buf[i+2] {
+						case 'A':
+							scrollBy(-1)
+						case 'B':
+							scrollBy(1)
+						}
+						i += 3
+						notifyRender()
+						continue
+					}
+					// Bare Escape closes open overlays.
+					state.Lock()
+					state.ShowHelp = false
+					state.ShowQuotas = false
+					state.Unlock()
+					i++
+					notifyRender()
+					continue
+				}
+
+				i++
+				switch b {
+				case 'q', 'Q', 3: // Ctrl+C.
+					cancel()
+					return
+				case ' ':
+					state.Lock()
+					state.IsPaused = !state.IsPaused
+					state.Unlock()
+				case 'j', 'J':
+					scrollBy(1)
+				case 'k', 'K':
+					scrollBy(-1)
+				case 'h', 'H', '?':
+					state.Lock()
+					state.ShowHelp = !state.ShowHelp
+					state.ShowQuotas = false
+					state.Unlock()
+				case 'l', 'L':
+					state.Lock()
+					state.ShowQuotas = !state.ShowQuotas
+					state.ShowHelp = false
+					state.Unlock()
+				case 'c', 'C':
+					state.Reset()
+				case 's', 'S':
+					state.Lock()
+					if state.SortBy == "tokens" {
+						state.SortBy = "requests"
+					} else {
+						state.SortBy = "tokens"
+					}
+					state.ScrollOffset = 0
+					state.Unlock()
+				case 'p', 'P':
+					state.Lock()
+					pKeys := config.GetSortedProfileNames()
+					if len(pKeys) > 0 {
+						idx := 0
+						for idxCur, k := range pKeys {
+							if k == state.CurrentProfile {
+								idx = (idxCur + 1) % len(pKeys)
+								break
+							}
+						}
+						state.CurrentProfile = pKeys[idx]
+					}
+					state.Unlock()
+				}
+				notifyRender()
+			}
+		}
+		if err != nil {
+			return
 		}
 	}
 }

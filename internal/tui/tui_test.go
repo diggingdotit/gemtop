@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"context"
 	"strconv"
 	"strings"
 	"sync"
@@ -292,4 +293,179 @@ func TestPrintPlainLogConcurrentRace(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	close(stop)
 	wg.Wait()
+}
+
+func TestClampScrollOffset(t *testing.T) {
+	tests := []struct {
+		name       string
+		offset     int
+		totalItems int
+		pageSize   int
+		want       int
+	}{
+		{name: "empty models", offset: 3, totalItems: 0, pageSize: 2, want: 0},
+		{name: "fewer than page", offset: 1, totalItems: 1, pageSize: 2, want: 0},
+		{name: "exact page fit", offset: 2, totalItems: 3, pageSize: 3, want: 0},
+		{name: "negative offset", offset: -4, totalItems: 5, pageSize: 2, want: 0},
+		{name: "in-range offset", offset: 2, totalItems: 5, pageSize: 2, want: 2},
+		{name: "at max offset", offset: 3, totalItems: 5, pageSize: 2, want: 3},
+		{name: "exceeds max offset", offset: 99, totalItems: 5, pageSize: 2, want: 3},
+		{name: "non-positive page size", offset: 10, totalItems: 4, pageSize: 0, want: 3},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ClampScrollOffset(tc.offset, tc.totalItems, tc.pageSize); got != tc.want {
+				t.Errorf("ClampScrollOffset(%d, %d, %d) = %d; want %d", tc.offset, tc.totalItems, tc.pageSize, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDashboardViewportScrolling(t *testing.T) {
+	makeState := func(numModels, offset int) *stats.GatewayState {
+		st := &stats.GatewayState{
+			Models:         make(map[string]*stats.ModelStats),
+			CurrentProfile: "paid",
+			StartTime:      time.Now().Add(-10 * time.Minute),
+			SortBy:         "tokens",
+			ScrollOffset:   offset,
+		}
+		for i := 1; i <= numModels; i++ {
+			name := "gemini-model-" + strconv.Itoa(i)
+			st.Models[name] = &stats.ModelStats{
+				Name:        name,
+				TotalTokens: (numModels - i + 1) * 10000, // model-1 highest, model-N lowest
+				RPM:         i,
+				TPM:         i * 1000,
+				RPD:         i * 10,
+				LastSeen:    time.Now(),
+			}
+		}
+		return st
+	}
+
+	// 1. Top of list (offset=0, h=24 -> 2 visible out of 5)
+	dashTop := RenderActiveDashboard(makeState(5, 0), 8080, 24)
+	if !strings.Contains(dashTop, "[1-2/5 ↓ j/k]") {
+		t.Errorf("expected top scroll indicator [1-2/5 ↓ j/k], got:\n%s", dashTop)
+	}
+	if !strings.Contains(dashTop, "#1 gemini-model-1") || !strings.Contains(dashTop, "#2 gemini-model-2") {
+		t.Errorf("expected models #1 and #2 at offset 0, got:\n%s", dashTop)
+	}
+	if len(strings.Split(dashTop, "\n")) > 24 {
+		t.Errorf("offset 0 at h=24 exceeded 24 lines")
+	}
+
+	// 2. Middle of list (offset=1, h=24 -> #2 and #3)
+	dashMid := RenderActiveDashboard(makeState(5, 1), 8080, 24)
+	if !strings.Contains(dashMid, "[2-3/5 ↑/↓ j/k]") {
+		t.Errorf("expected middle scroll indicator [2-3/5 ↑/↓ j/k], got:\n%s", dashMid)
+	}
+	if !strings.Contains(dashMid, "#2 gemini-model-2") || !strings.Contains(dashMid, "#3 gemini-model-3") {
+		t.Errorf("expected models #2 and #3 at offset 1, got:\n%s", dashMid)
+	}
+	if strings.Contains(dashMid, "#1 gemini-model-1") {
+		t.Errorf("did not expect #1 gemini-model-1 at offset 1")
+	}
+	if len(strings.Split(dashMid, "\n")) > 24 {
+		t.Errorf("offset 1 at h=24 exceeded 24 lines")
+	}
+
+	// 3. Out-of-bounds offset clamps cleanly to bottom (#4 and #5)
+	dashBottom := RenderActiveDashboard(makeState(5, 99), 8080, 24)
+	if !strings.Contains(dashBottom, "[4-5/5 ↑ j/k]") {
+		t.Errorf("expected bottom scroll indicator [4-5/5 ↑ j/k], got:\n%s", dashBottom)
+	}
+	if !strings.Contains(dashBottom, "#4 gemini-model-4") || !strings.Contains(dashBottom, "#5 gemini-model-5") {
+		t.Errorf("expected models #4 and #5 when clamped to bottom, got:\n%s", dashBottom)
+	}
+	if len(strings.Split(dashBottom, "\n")) > 24 {
+		t.Errorf("clamped bottom at h=24 exceeded 24 lines")
+	}
+
+	// 4. Negative offset clamps cleanly to top (#1 and #2)
+	dashNeg := RenderActiveDashboard(makeState(5, -3), 8080, 24)
+	if !strings.Contains(dashNeg, "#1 gemini-model-1") {
+		t.Errorf("expected negative offset to clamp to #1, got:\n%s", dashNeg)
+	}
+
+	// 5. Expanded height h=30 (page size 3) scrolled to bottom (#3, #4, #5)
+	dash30 := RenderActiveDashboard(makeState(5, 2), 8080, 30)
+	if !strings.Contains(dash30, "[3-5/5 ↑ j/k]") {
+		t.Errorf("expected [3-5/5 ↑ j/k] for h=30 at offset 2, got:\n%s", dash30)
+	}
+	if !strings.Contains(dash30, "#3 gemini-model-3") || !strings.Contains(dash30, "#5 gemini-model-5") {
+		t.Errorf("expected #3..#5 for h=30 at offset 2, got:\n%s", dash30)
+	}
+
+	// 6. When all models fit, no scroll indicator is shown
+	dashFit := RenderActiveDashboard(makeState(2, 0), 8080, 24)
+	if strings.Contains(dashFit, "j/k]") {
+		t.Errorf("did not expect scroll indicator when all models fit, got:\n%s", dashFit)
+	}
+}
+
+func TestHandleKeypressesScrollingAndEscapeSequences(t *testing.T) {
+	state := &stats.GatewayState{
+		Models:         make(map[string]*stats.ModelStats),
+		CurrentProfile: "paid",
+		SortBy:         "tokens",
+	}
+	for i := 1; i <= 5; i++ {
+		name := "model-" + strconv.Itoa(i)
+		state.Models[name] = &stats.ModelStats{Name: name}
+	}
+
+	runKeys := func(input []byte) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		trigger := make(chan struct{}, 16)
+		HandleKeypressesFromReader(bytes.NewReader(input), state, cancel, trigger, func() int { return 2 })
+		_ = ctx
+	}
+
+	// Scroll down twice via j and Down arrow (\x1b[B): 0 -> 1 -> 2
+	runKeys([]byte("j\x1b[B"))
+	if state.ScrollOffset != 2 {
+		t.Fatalf("after j + Down, ScrollOffset = %d; want 2", state.ScrollOffset)
+	}
+
+	// Scroll down past max (5 models, pageSize 2 => max offset 3)
+	runKeys([]byte("jjj"))
+	if state.ScrollOffset != 3 {
+		t.Fatalf("after clamping at max, ScrollOffset = %d; want 3", state.ScrollOffset)
+	}
+
+	// Scroll up via Up arrow (\x1b[A) and k: 3 -> 2 -> 1
+	runKeys([]byte("\x1b[Ak"))
+	if state.ScrollOffset != 1 {
+		t.Fatalf("after Up + k, ScrollOffset = %d; want 1", state.ScrollOffset)
+	}
+
+	// Right arrow (\x1b[C) must be consumed cleanly and NOT trigger 'c' Clear!
+	runKeys([]byte("\x1b[C"))
+	if len(state.Models) != 5 {
+		t.Fatalf("Right arrow escape sequence accidentally cleared models: len=%d", len(state.Models))
+	}
+
+	// Open help overlay ('h'), verify scroll keys do not move offset while overlay is open, then bare Esc closes it.
+	runKeys([]byte("h"))
+	if !state.ShowHelp {
+		t.Fatalf("expected ShowHelp=true after pressing 'h'")
+	}
+	runKeys([]byte("j"))
+	if state.ScrollOffset != 1 {
+		t.Fatalf("expected ScrollOffset unchanged while Help overlay is open, got %d", state.ScrollOffset)
+	}
+	runKeys([]byte{27}) // Bare Esc
+	if state.ShowHelp {
+		t.Fatalf("expected bare Esc to close Help overlay")
+	}
+
+	// Toggle sort ('s') resets scroll offset to 0.
+	runKeys([]byte("s"))
+	if state.SortBy != "requests" || state.ScrollOffset != 0 {
+		t.Fatalf("expected SortBy=requests and ScrollOffset=0 after 's', got sort=%q offset=%d", state.SortBy, state.ScrollOffset)
+	}
 }

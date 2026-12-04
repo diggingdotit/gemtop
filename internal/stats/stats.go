@@ -64,6 +64,7 @@ type GatewayState struct {
 	SortBy               string // "tokens" or "requests"
 	ShowHelp             bool
 	ShowQuotas           bool
+	ScrollOffset         int
 	CurrentProfile       string
 	HasDeprecatedModels  bool
 	DeprecatedModels     []string
@@ -276,6 +277,7 @@ func (s *GatewayState) Reset() {
 	s.Last429RetryIn = 0
 	s.LastClientError = ""
 	s.LastClientTime = time.Time{}
+	s.ScrollOffset = 0
 	onClear := s.OnClear
 	s.Unlock()
 
