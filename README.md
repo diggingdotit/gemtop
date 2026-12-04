@@ -59,6 +59,8 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o gemtop ./cmd/gemtop
 
 ## 🔑 Environment Configuration & Quick Verification
 
+> **Need a Gemini API key?** Create or copy your key in [Google AI Studio](https://aistudio.google.com/app/apikey), or see Google's official [Gemini API Keys guide](https://ai.google.dev/gemini-api/docs/api-key) for setup and billing details.
+
 ### 1. Set Environment Variables
 
 Configure your API key and point client tools to `localhost:8080`:
