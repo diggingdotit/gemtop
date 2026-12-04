@@ -47,6 +47,39 @@ var (
 	flagV            = flag.Bool("v", false, "Print gemtop version and exit (shorthand)")
 )
 
+// newGatewayHandler wraps proxyHandler with gemtop's loopback security guards
+// and local CORS preflight handling for verified loopback browser origins.
+func newGatewayHandler(proxyHandler http.Handler, allowedHosts []string) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		// Section 5.2: Host header validation (DNS rebinding guard).
+		if !proxy.IsAllowedHost(req.Host, allowedHosts) {
+			http.Error(rw, "Forbidden: Invalid Host Header (gemtop loopback guard)", http.StatusForbidden)
+			return
+		}
+		// Section 5.3: Origin validation (Anti-CSRF / Drive-by cross-site attack guard).
+		origin := req.Header.Get("Origin")
+		if origin != "" && !proxy.IsAllowedOrigin(origin) {
+			http.Error(rw, "Forbidden: Cross-origin request blocked by gemtop security policy", http.StatusForbidden)
+			return
+		}
+		// Section 5.3: Fetch metadata cross-site guard.
+		if fetchSite := req.Header.Get("Sec-Fetch-Site"); fetchSite == "cross-site" {
+			http.Error(rw, "Forbidden: Cross-site request blocked by gemtop security policy", http.StatusForbidden)
+			return
+		}
+		// Loopback CORS preflight handling: reply locally without forwarding upstream.
+		if req.Method == http.MethodOptions && origin != "" {
+			rw.Header().Set("Access-Control-Allow-Origin", origin)
+			rw.Header().Set("Access-Control-Allow-Methods", proxy.CORSAllowMethods)
+			rw.Header().Set("Access-Control-Allow-Headers", proxy.CORSAllowHeaders)
+			rw.Header().Set("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+			rw.WriteHeader(http.StatusNoContent)
+			return
+		}
+		proxyHandler.ServeHTTP(rw, req)
+	})
+}
+
 // main initializes the gateway, starts the HTTP reverse proxy, and runs the TUI loop.
 func main() {
 	flag.Parse()
@@ -187,24 +220,7 @@ func main() {
 
 	proxyHandler := proxy.NewGatewayReverseProxy(targetURL, time.Duration(timeoutSec)*time.Second, gatewayState, config.GetProfileAPIKey)
 
-	handler := http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-		// Section 5.2: Host header validation (DNS rebinding guard).
-		if !proxy.IsAllowedHost(req.Host, cfg.AllowedHosts) {
-			http.Error(rw, "Forbidden: Invalid Host Header (gemtop loopback guard)", http.StatusForbidden)
-			return
-		}
-		// Section 5.3: Origin validation (Anti-CSRF / Drive-by cross-site attack guard).
-		if origin := req.Header.Get("Origin"); origin != "" && !proxy.IsAllowedOrigin(origin) {
-			http.Error(rw, "Forbidden: Cross-origin request blocked by gemtop security policy", http.StatusForbidden)
-			return
-		}
-		// Section 5.3: Fetch metadata cross-site guard.
-		if fetchSite := req.Header.Get("Sec-Fetch-Site"); fetchSite == "cross-site" {
-			http.Error(rw, "Forbidden: Cross-site request blocked by gemtop security policy", http.StatusForbidden)
-			return
-		}
-		proxyHandler.ServeHTTP(rw, req)
-	})
+	handler := newGatewayHandler(proxyHandler, cfg.AllowedHosts)
 
 	// Section 5.7: HTTP server timeout hardening against slow connection starvation.
 	server := &http.Server{

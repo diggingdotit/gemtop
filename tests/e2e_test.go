@@ -15,11 +15,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"gemtop/internal/config"
+	"gemtop/internal/proxy"
 	"gemtop/internal/stats"
 )
 
@@ -406,6 +408,170 @@ func TestBinaryE2E(t *testing.T) {
 		}
 		if len(cleared.RPDCounts) != 0 || cleared.Total2xx != 0 {
 			t.Errorf("expected empty state after -reset-state, got %+v", cleared)
+		}
+	})
+
+	t.Run("loopback_cors_preflight_and_responses", func(t *testing.T) {
+		var upstreamHits atomic.Int32
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			upstreamHits.Add(1)
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"candidates": [], "usageMetadata": {"promptTokenCount": 4, "candidatesTokenCount": 6, "totalTokenCount": 10}}`))
+		}))
+		defer upstream.Close()
+
+		port := findFreeLocalPort(t)
+		addr := fmt.Sprintf("localhost:%d", port)
+		cfgPath := filepath.Join(tmpDir, "cors-config.json")
+		profilesPath := filepath.Join(tmpDir, "cors-profiles.json")
+		statePath := filepath.Join(tmpDir, "cors-state.json")
+
+		var stdout, stderr syncBuffer
+		cmd := exec.Command(
+			binPath,
+			"-plain",
+			"-no-color",
+			"-port", strconv.Itoa(port),
+			"-target", upstream.URL,
+			"-config", cfgPath,
+			"-profiles-file", profilesPath,
+			"-state-file", statePath,
+		)
+		cmd.Env = isolatedEnv
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("failed to start gemtop binary for CORS test: %v", err)
+		}
+		t.Cleanup(func() {
+			if cmd.Process != nil && cmd.ProcessState == nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			}
+		})
+
+		waitForTCPReady(t, addr, 3*time.Second, &stdout, &stderr)
+
+		client := &http.Client{Timeout: 3 * time.Second}
+		proxyURL := fmt.Sprintf("http://%s/v1beta/models/gemini-4-neon:generateContent", addr)
+
+		// 1. Verified loopback OPTIONS preflights return 204 locally without hitting upstream.
+		for _, origin := range []string{"http://localhost:3000", "http://localhost:5173", "http://127.0.0.1:5173"} {
+			preReq, err := http.NewRequest(http.MethodOptions, proxyURL, nil)
+			if err != nil {
+				t.Fatalf("failed to build preflight request: %v", err)
+			}
+			preReq.Header.Set("Origin", origin)
+			preReq.Header.Set("Access-Control-Request-Method", http.MethodPost)
+			preReq.Header.Set("Access-Control-Request-Headers", "content-type, x-goog-api-key")
+			preReq.Header.Set("Sec-Fetch-Site", "same-site")
+
+			preResp, err := client.Do(preReq)
+			if err != nil {
+				t.Fatalf("preflight request (%s) failed: %v", origin, err)
+			}
+			_ = preResp.Body.Close()
+
+			if preResp.StatusCode != http.StatusNoContent {
+				t.Errorf("preflight (%s) status = %d; want 204 No Content", origin, preResp.StatusCode)
+			}
+			if got := preResp.Header.Get("Access-Control-Allow-Origin"); got != origin {
+				t.Errorf("preflight (%s) Access-Control-Allow-Origin = %q; want %q", origin, got, origin)
+			}
+			if got := preResp.Header.Get("Access-Control-Allow-Methods"); got != proxy.CORSAllowMethods {
+				t.Errorf("preflight (%s) Access-Control-Allow-Methods = %q; want %q", origin, got, proxy.CORSAllowMethods)
+			}
+			if got := preResp.Header.Get("Access-Control-Allow-Headers"); got != proxy.CORSAllowHeaders {
+				t.Errorf("preflight (%s) Access-Control-Allow-Headers = %q; want %q", origin, got, proxy.CORSAllowHeaders)
+			}
+		}
+
+		// 2. Cross-site / untrusted preflights are strictly rejected with 403 and no CORS headers.
+		rejectedPreflights := []struct {
+			name      string
+			origin    string
+			fetchSite string
+		}{
+			{name: "external origin", origin: "https://evil.example"},
+			{name: "cross-site fetch metadata", origin: "http://localhost:5173", fetchSite: "cross-site"},
+		}
+		for _, tc := range rejectedPreflights {
+			badReq, err := http.NewRequest(http.MethodOptions, proxyURL, nil)
+			if err != nil {
+				t.Fatalf("failed to build rejected preflight (%s): %v", tc.name, err)
+			}
+			badReq.Header.Set("Origin", tc.origin)
+			if tc.fetchSite != "" {
+				badReq.Header.Set("Sec-Fetch-Site", tc.fetchSite)
+			}
+			badResp, err := client.Do(badReq)
+			if err != nil {
+				t.Fatalf("rejected preflight (%s) failed: %v", tc.name, err)
+			}
+			_ = badResp.Body.Close()
+
+			if badResp.StatusCode != http.StatusForbidden {
+				t.Errorf("rejected preflight (%s) status = %d; want 403 Forbidden", tc.name, badResp.StatusCode)
+			}
+			if got := badResp.Header.Get("Access-Control-Allow-Origin"); got != "" {
+				t.Errorf("rejected preflight (%s) leaked Access-Control-Allow-Origin = %q", tc.name, got)
+			}
+		}
+
+		if hits := upstreamHits.Load(); hits != 0 {
+			t.Errorf("expected 0 upstream hits during preflight tests, got %d", hits)
+		}
+
+		// 3. Actual proxied POST from a verified loopback origin includes normalized Access-Control-Allow-Origin.
+		postReq, err := http.NewRequest(http.MethodPost, proxyURL, strings.NewReader(`{"contents":[]}`))
+		if err != nil {
+			t.Fatalf("failed to build POST request: %v", err)
+		}
+		postReq.Header.Set("Origin", "http://localhost:5173")
+		postReq.Header.Set("Sec-Fetch-Site", "same-site")
+
+		postResp, err := client.Do(postReq)
+		if err != nil {
+			t.Fatalf("proxied POST request failed: %v", err)
+		}
+		_, _ = io.ReadAll(postResp.Body)
+		_ = postResp.Body.Close()
+
+		if postResp.StatusCode != http.StatusOK {
+			t.Fatalf("proxied POST status = %d; want 200 OK", postResp.StatusCode)
+		}
+		acaoValues := postResp.Header.Values("Access-Control-Allow-Origin")
+		if len(acaoValues) != 1 || acaoValues[0] != "http://localhost:5173" {
+			t.Errorf("proxied POST Access-Control-Allow-Origin = %v; want [http://localhost:5173]", acaoValues)
+		}
+		if vary := strings.Join(postResp.Header.Values("Vary"), ", "); !strings.Contains(vary, "Origin") {
+			t.Errorf("proxied POST Vary = %q; want to contain Origin", vary)
+		}
+		if hits := upstreamHits.Load(); hits != 1 {
+			t.Errorf("expected exactly 1 upstream hit after POST, got %d", hits)
+		}
+
+		// Shut down cleanly and verify only the actual POST was counted in persisted state.
+		if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+			t.Fatalf("failed to send SIGINT: %v", err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("gemtop did not exit cleanly: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		}
+
+		rawState, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatalf("failed to read persisted state: %v", err)
+		}
+		var persisted stats.DiskState
+		if err := json.Unmarshal(rawState, &persisted); err != nil {
+			t.Fatalf("failed to unmarshal persisted state: %v", err)
+		}
+		if got := persisted.TotalReqs["gemini-4-neon"]; got != 1 {
+			t.Errorf("persisted TotalReqs[gemini-4-neon] = %d; want 1 (preflights must not increment counters)", got)
 		}
 	})
 }

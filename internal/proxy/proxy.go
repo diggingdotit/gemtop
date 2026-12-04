@@ -30,6 +30,13 @@ type GeminiResponse struct {
 const MaxTailBuf = 64 * 1024
 const maxTailBuf = MaxTailBuf
 
+const (
+	// CORSAllowMethods lists HTTP methods allowed for verified loopback CORS preflights.
+	CORSAllowMethods = "GET, POST, OPTIONS"
+	// CORSAllowHeaders lists request headers allowed for verified loopback CORS preflights.
+	CORSAllowHeaders = "Content-Type, Authorization, x-goog-api-key, x-goog-api-client, x-goog-user-project"
+)
+
 var keySanitizer = regexp.MustCompile(`([?&]key=)[^&]+`)
 
 // NewGatewayReverseProxy constructs a configured httputil.ReverseProxy using the Go 1.22+ Rewrite hook.
@@ -91,9 +98,19 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *st
 			state.LastClientTime = time.Now()
 			state.Unlock()
 
+			if origin := req.Header.Get("Origin"); origin != "" && IsAllowedOrigin(origin) && req.Header.Get("Sec-Fetch-Site") != "cross-site" {
+				rw.Header().Set("Access-Control-Allow-Origin", origin)
+				addVaryHeader(rw.Header(), "Origin")
+			}
 			http.Error(rw, "Bad Gateway: Upstream connection error", http.StatusBadGateway)
 		},
 		ModifyResponse: func(res *http.Response) error {
+			if res.Request != nil {
+				if origin := res.Request.Header.Get("Origin"); origin != "" && IsAllowedOrigin(origin) && res.Request.Header.Get("Sec-Fetch-Site") != "cross-site" {
+					res.Header.Set("Access-Control-Allow-Origin", origin)
+					addVaryHeader(res.Header, "Origin")
+				}
+			}
 			modelName := ResolveModelName(res.Request.URL.Path)
 			res.Body = NewInspectingReadCloser(res.Body, res.StatusCode, modelName, res.Header, state)
 			return nil
@@ -308,7 +325,36 @@ func IsAllowedOrigin(originHeader string, customAllowed ...[]string) bool {
 	if err != nil {
 		return false
 	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	if u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
 	return IsAllowedHost(u.Host, customAllowed...)
+}
+
+// addVaryHeader appends each token to the Vary response header if not already present.
+func addVaryHeader(h http.Header, tokens ...string) {
+	existing := make(map[string]struct{})
+	for _, v := range h.Values("Vary") {
+		for _, part := range strings.Split(v, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed != "" {
+				existing[strings.ToLower(trimmed)] = struct{}{}
+			}
+		}
+	}
+	for _, tok := range tokens {
+		key := strings.ToLower(strings.TrimSpace(tok))
+		if key == "" {
+			continue
+		}
+		if _, ok := existing[key]; !ok {
+			h.Add("Vary", tok)
+			existing[key] = struct{}{}
+		}
+	}
 }
 
 // SanitizeURL removes sensitive API keys from logged URL query parameters.

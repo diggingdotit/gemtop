@@ -142,7 +142,7 @@ func TestIsAllowedOrigin(t *testing.T) {
 		"", // CLI clients without Origin
 		"http://localhost",
 		"http://localhost:3000",
-		"http://127.0.0.1:8080",
+		"https://localhost:5173",
 		"http://127.0.0.1:8080",
 		"http://[::1]:5173",
 	}
@@ -153,6 +153,10 @@ func TestIsAllowedOrigin(t *testing.T) {
 	}
 
 	forbidden := []string{
+		"null",
+		"file://localhost",
+		"http://localhost:3000/path",
+		"http://user@localhost:3000",
 		"https://evil.com",
 		"http://malicious.org:8080",
 		"http://attacker.localhost:8080",
@@ -328,5 +332,83 @@ func TestNewGatewayReverseProxyRewrite(t *testing.T) {
 
 	if !exists || totalTokens != 15 || total2xx != 1 {
 		t.Errorf("expected stats to be recorded by ModifyResponse through newGatewayReverseProxy; got exists=%v, tokens=%d, total2xx=%d", exists, totalTokens, total2xx)
+	}
+}
+
+func TestNewGatewayReverseProxyCORSHeaders(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		// Upstream returns a wildcard header to ensure gemtop overwrites it without duplication.
+		rw.Header().Set("Access-Control-Allow-Origin", "*")
+		rw.Header().Set("Vary", "Accept-Encoding")
+		rw.Header().Set("Content-Type", "application/json")
+		rw.WriteHeader(http.StatusOK)
+		_, _ = rw.Write([]byte(`{"candidates": []}`))
+	}))
+	defer backend.Close()
+
+	u, _ := url.Parse(backend.URL)
+	state := stats.NewGatewayState("paid", "tokens", false, nil, 4)
+
+	p := NewGatewayReverseProxy(u, 10*time.Second, state)
+	frontend := httptest.NewServer(p)
+	defer frontend.Close()
+
+	// 1. Verified loopback Origin echoes exact origin and normalizes upstream wildcard.
+	req, _ := http.NewRequest(http.MethodPost, frontend.URL+"/v1beta/models/gemini-4-neon:generateContent", strings.NewReader("{}"))
+	req.Header.Set("Origin", "http://localhost:5173")
+	req.Header.Set("Sec-Fetch-Site", "same-site")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	acaoValues := resp.Header.Values("Access-Control-Allow-Origin")
+	if len(acaoValues) != 1 || acaoValues[0] != "http://localhost:5173" {
+		t.Errorf("Access-Control-Allow-Origin values = %v; want [http://localhost:5173]", acaoValues)
+	}
+	varyHeader := strings.Join(resp.Header.Values("Vary"), ", ")
+	if !strings.Contains(varyHeader, "Origin") {
+		t.Errorf("Vary = %q; want to contain Origin", varyHeader)
+	}
+
+	// 2. Request without Origin leaves upstream response untouched (no loopback origin echoed).
+	reqNoOrigin, _ := http.NewRequest(http.MethodPost, frontend.URL+"/v1beta/models/gemini-4-neon:generateContent", strings.NewReader("{}"))
+	resp2, err := http.DefaultClient.Do(reqNoOrigin)
+	if err != nil {
+		t.Fatalf("request without origin failed: %v", err)
+	}
+	_, _ = io.ReadAll(resp2.Body)
+	_ = resp2.Body.Close()
+
+	if got := resp2.Header.Get("Access-Control-Allow-Origin"); got == "http://localhost:5173" {
+		t.Errorf("did not expect loopback origin on request without Origin header, got %q", got)
+	}
+
+	// 3. Upstream failure (502 Bad Gateway) still includes loopback Access-Control-Allow-Origin.
+	closedBackend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closedURL, _ := url.Parse(closedBackend.URL)
+	closedBackend.Close()
+
+	errProxy := NewGatewayReverseProxy(closedURL, 2*time.Second, state)
+	errFrontend := httptest.NewServer(errProxy)
+	defer errFrontend.Close()
+
+	reqErr, _ := http.NewRequest(http.MethodPost, errFrontend.URL+"/v1beta/models/gemini-4-neon:generateContent", strings.NewReader("{}"))
+	reqErr.Header.Set("Origin", "http://localhost:3000")
+	respErr, err := http.DefaultClient.Do(reqErr)
+	if err != nil {
+		t.Fatalf("502 test request failed: %v", err)
+	}
+	_, _ = io.ReadAll(respErr.Body)
+	_ = respErr.Body.Close()
+
+	if respErr.StatusCode != http.StatusBadGateway {
+		t.Errorf("status = %d; want 502 Bad Gateway", respErr.StatusCode)
+	}
+	if got := respErr.Header.Get("Access-Control-Allow-Origin"); got != "http://localhost:3000" {
+		t.Errorf("502 Access-Control-Allow-Origin = %q; want http://localhost:3000", got)
 	}
 }
