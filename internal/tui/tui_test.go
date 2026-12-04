@@ -78,6 +78,7 @@ func TestBoxAlignmentAndWidths(t *testing.T) {
 	}{
 		{"EmptyState", RenderEmptyState(state, 8080)},
 		{"HelpOverlay", RenderHelpOverlay()},
+		{"QuotaOverlay", RenderQuotaOverlay()},
 		{"ActiveDashboard", RenderActiveDashboard(state, 8080)},
 	}
 
@@ -477,6 +478,18 @@ func TestHandleKeypressesScrollingAndEscapeSequences(t *testing.T) {
 	runKeys([]byte("s"))
 	if state.SortBy != "requests" || state.ScrollOffset != 0 {
 		t.Fatalf("expected SortBy=requests and ScrollOffset=0 after 's', got sort=%q offset=%d", state.SortBy, state.ScrollOffset)
+	}
+
+	// Resizing larger (pageSize 2 -> 3) when scrolled to max offset (3) must move to 1 on the very first Up keypress.
+	state.ScrollOffset = 3
+	{
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		HandleKeypressesFromReader(bytes.NewReader([]byte("k")), state, cancel, nil, func() int { return 3 })
+		_ = ctx
+	}
+	if state.ScrollOffset != 1 {
+		t.Fatalf("after resizing pageSize 2->3 and pressing k once from offset 3, ScrollOffset = %d; want 1", state.ScrollOffset)
 	}
 }
 

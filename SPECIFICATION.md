@@ -250,10 +250,15 @@ type AppConfig struct {
 ### 5.1 Host Header Validation (DNS Rebinding Guard)
 * Verifies `Host` header against normalized loopback destinations (`localhost`, `localhost.`, `127.0.0.1`, `::1`) or custom configured `allowed_hosts`.
 
-### 5.2 Origin & CSRF Isolation
-* Blocks cross-origin requests with unauthorized `Origin` headers or `Sec-Fetch-Site: cross-site`.
+### 5.2 Origin, Loopback CORS & CSRF Isolation
+* Blocks cross-origin requests with unauthorized `Origin` headers (requiring `http`/`https` loopback hosts without userinfo/path/query/fragment) or `Sec-Fetch-Site: cross-site`.
+* Intercepts `OPTIONS` preflight requests from verified loopback origins (`localhost`, `127.0.0.1`, `::1`) locally with `204 No Content`, echoing `Access-Control-Allow-Origin` along with `Access-Control-Allow-Methods: GET, POST, OPTIONS`, `Access-Control-Allow-Headers`, and `Vary`.
+* Normalizes `Access-Control-Allow-Origin` and `Vary: Origin` on proxied and `502` responses for verified loopback origins without header duplication.
 
-### 5.3 Terminal Injection Shield
+### 5.3 Internal Gateway Endpoints
+* Intercepts `GET`/`HEAD` requests to `/__gemtop/health` (version, bound port, uptime) and `/__gemtop/status` (live JSON `stats.StatusSnapshot` of models, RPM/TPM/RPD, token totals, and HTTP status counts) behind all loopback security guards without proxying upstream or mutating telemetry counters. Non-`GET`/`HEAD` requests return `405 Method Not Allowed`.
+
+### 5.4 Terminal Injection Shield
 * Rejects C0 controls, 8-bit C1 controls (`0x80`–`0x9F`), and Unicode Bidi overrides (`\u202A`–`\u202E`).
 
 ---
@@ -271,7 +276,8 @@ type AppConfig struct {
 ### 7.1 Interactive Terminal Keybindings
 * `[Space]`: Pause / Resume screen rendering (counters continue in background).
 * `[p]`: Cycle active quota profile (`paid` ➔ `free` ➔ `custom`).
-* `[s]`: Toggle model ranking metric (Tokens vs Requests).
+* `[s]`: Toggle model ranking metric (Tokens vs Requests) and reset viewport scroll offset.
+* `[↑/↓]` / `[j/k]`: Scroll active model viewport when more active models exist than fit on screen (clamped safely on resize and model count changes).
 * `[c]`: Clear active models, rolling counters, and status totals, flushing the clean state to disk immediately.
 * `[h]` / `[?]`: Open Help & Metric Definitions overlay.
 * `[l]`: Open Google Gemini Quota Portals & Limits navigation overlay.

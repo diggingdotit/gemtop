@@ -837,7 +837,8 @@ func HandleKeypressesFromReader(r io.Reader, state *stats.GatewayState, cancel c
 		pageSize := pageSizeFn()
 		state.Lock()
 		if !state.ShowHelp && !state.ShowQuotas {
-			state.ScrollOffset = ClampScrollOffset(state.ScrollOffset+delta, len(state.Models), pageSize)
+			cur := ClampScrollOffset(state.ScrollOffset, len(state.Models), pageSize)
+			state.ScrollOffset = ClampScrollOffset(cur+delta, len(state.Models), pageSize)
 		}
 		state.Unlock()
 	}

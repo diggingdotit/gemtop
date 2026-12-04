@@ -88,6 +88,10 @@ In another terminal window, verify live traffic streaming through `gemtop`:
 # Connectivity & Model Listing
 curl "http://localhost:8080/v1beta/models?key=$GEMINI_API_KEY"
 
+# Local Health & Live JSON Telemetry (served locally, never proxied upstream)
+curl -s http://localhost:8080/__gemtop/health
+curl -s http://localhost:8080/__gemtop/status
+
 # Generative Inference Test (gemini-4-neon)
 curl -X POST "http://localhost:8080/v1beta/models/gemini-4-neon:generateContent?key=$GEMINI_API_KEY" \
   -H "Content-Type: application/json" \
@@ -177,6 +181,7 @@ While `gemtop` is running in your terminal, press any of these keys:
 | `[Space]` | **Pause / Resume** | Pauses visual rendering while metric accumulation continues in background. |
 | `[p]` | **Cycle Quota Profile** | Toggles between `paid`, `free`, and `custom` profile settings. |
 | `[s]` | **Toggle Metric Sorting** | Toggles model ranking by **Token Volume** vs **Request Count**. |
+| `[↑/↓]` / `[j/k]` | **Scroll Active Models** | Scrolls through tracked models when more models are active than fit on screen. |
 | `[l]` | **Quota Discovery Overlay** | Displays direct links to Google AI Studio and Google Cloud Quota portals. |
 | `[c]` | **Clear Session Data** | Resets active models, counters, and sliding windows, and flushes cleared state to disk. |
 | `[h]` / `[?]` | **Toggle Help Overlay** | Displays keybinding summary and metric definitions in terminal. |
@@ -204,7 +209,8 @@ Inside `gemtop`, simply press `[l]` at any time to view these URLs directly in y
 ## 🛡️ Security, Privacy & Zero-Trust Guarantees
 
 * **Loopback Binding Only:** Binds strictly to `localhost:<port>` (`127.0.0.1` / `::1`). Never opens external listening sockets (`0.0.0.0`).
-* **Anti-CSRF Protection:** Rejects unauthorized cross-origin requests bearing non-loopback `Origin` or `Sec-Fetch-Site: cross-site` headers.
+* **Anti-CSRF & Loopback CORS:** Rejects unauthorized cross-origin requests bearing non-loopback `Origin` or `Sec-Fetch-Site: cross-site` headers, while handling `OPTIONS` preflights (`204 No Content`) and echoing `Access-Control-Allow-Origin` for verified local loopback dev servers (`localhost`, `127.0.0.1`, `::1`).
+* **Local Telemetry Endpoints:** Exposes `/__gemtop/health` and `/__gemtop/status` behind the same loopback security guards for scripts, `tmux`, SketchyBar, and editor status bars without proxying upstream or mutating usage counters.
 * **Credential Masking:** Query string API keys (`?key=...`) are sanitized in logs, error outputs, and TUI metrics (`key=[REDACTED]`).
 * **Terminal Injection Shield:** Strips control characters (C0/C1), Unicode Bidi Overrides, and unsafe line breaks from model output streams.
 * **Atomic State Flushing:** Atomic POSIX `0600` owner-only file writes for `~/.gemtop-state.json` and `~/.gemtop.json`.
