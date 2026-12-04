@@ -41,35 +41,41 @@ The codebase must pass `go vet ./...`, `staticcheck ./...`, and `gopls` with **z
 Local reverse proxies binding to loopback addresses (`localhost`) face distinct attack surfaces from browser sandboxes, local scripts, and terminal emulators:
 1. **Drive-By CSRF & Origin Isolation:** Untrusted web applications loaded in a user's browser can issue cross-origin requests to `http://localhost:<port>`. Enforces origin validation and blocks any request with an external `Origin` or `Sec-Fetch-Site: cross-site`.
 2. **Safe Ambient Credential Guard:** Ambient environment keys (`GEMINI_API_KEY`, `GOOGLE_API_KEY`) must **never** be injected on behalf of external browser origins. Injection is strictly restricted to verified loopback consumers.
-3. **Zero-Leak Error Handling:** `httputil.ReverseProxy` must install a dedicated `ErrorHandler` that uses regex credential redaction (`sanitizeURL`) to prevent API keys in request paths from leaking to logs, error output, or terminal screens.
+3. **Zero-Leak Error Handling:** `httputil.ReverseProxy` must install a dedicated `ErrorHandler` that uses regex credential redaction (`proxy.SanitizeURL`) to prevent API keys in request paths from leaking to logs, error output, or terminal screens.
 4. **ANSI/C1 & Unicode Terminal Injection Shield:** Upstream error messages or dynamic model identifiers could deliver malicious escape sequences. Sanitizes all terminal strings against C0 controls, 8-bit C1 controls (`0x80`–`0x9F`), Unicode Bidirectional Overrides (`\u202A`–`\u202E`), and line delimiters.
 5. **Hybrid Configuration System:** Combines an embedded default JSON configuration string via `//go:embed` / raw string literal with an optional user settings overlay (`~/.gemtop.json`), while persisting daily session statistics separately in `~/.gemtop-state.json`.
 6. **Active Models Only:** Defaults to current active Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`), omitting deprecated Gemini 1.x–3.x models from embedded defaults.
 
 ```text
-[Local App / IDE / Python / Swift] ──(HTTP)──> [localhost:8080 (Dual-Stack IPv4 + IPv6)]
-                                                       │
-                                                       ▼
-                                            [Origin / CSRF Guard] (Sec-Fetch-Site, Host, Origin checks)
-                                                       │
-                                                       ▼
-                                        [Ambient Key Auto-Injector] (GEMINI_API_KEY / GOOGLE_API_KEY)
-                                                       │
-                                                       ▼
-                                     [httputil.ReverseProxy Engine] (Streaming FlushInterval = -1)
-                                                       │
-                                                       ▼
-                                  [generativelanguage.googleapis.com] (Upstream Google Infrastructure)
-                                                       │
-                                                       ▼
-                                          [Streaming SSE Chunk Tap] (Bounded 64 KB Circular Tail Buffer)
-                                                       │
-                                                       ▼
-                                         [In-Memory Metric Engine] (sync.RWMutex, Bounded Cardinality)
-                                                       │
-                                                       ▼
-                                        [Precision TUI / Plaintext Engine]
-                                        (Visible Width Invariant & C0/C1/Bidi Injection Shield)
+[Local App / Browser Dev Server / IDE / CLI] ──(HTTP)──> [localhost:8080 (Dual-Stack IPv4 + IPv6)]
+                                                                 │
+                                                                 ▼
+                                                      [Origin / Host / CSRF Guard]
+                                                      (Host, Origin, Sec-Fetch-Site)
+                                                                 │
+                                        ┌────────────────────────┼────────────────────────┐
+                                        ▼ (OPTIONS + loopback)   ▼ (/__gemtop/*)          ▼ (Proxied API Traffic)
+                           [Loopback CORS Preflight]   [Local Gateway Endpoints]  [Ambient Key Auto-Injector]
+                           (204 No Content + ACAO)     (/health & /status JSON)   (GEMINI_API_KEY / GOOGLE_API_KEY)
+                                                                                          │
+                                                                                          ▼
+                                                                               [httputil.ReverseProxy Engine]
+                                                                               (FlushInterval = -1, ACAO normalize)
+                                                                                          │
+                                                                                          ▼
+                                                                               [generativelanguage.googleapis.com]
+                                                                                          │
+                                                                                          ▼
+                                                                               [Streaming SSE Chunk Tap]
+                                                                               (Bounded 64 KB Circular Tail Buffer)
+                                                                                          │
+                                                                                          ▼
+                                                                               [In-Memory Metric Engine]
+                                                                               (sync.RWMutex, Bounded Cardinality)
+                                                                                          │
+                                                                                          ▼
+                                                                               [Precision TUI / Plaintext Engine]
+                                                                               (Viewport Scroll & Injection Shield)
 ```
 
 ---
@@ -92,11 +98,6 @@ type UsageMetadata struct {
 	CandidatesTokenCount    int `json:"candidatesTokenCount"`
 	TotalTokenCount         int `json:"totalTokenCount"`
 	CachedContentTokenCount int `json:"cachedContentTokenCount"`
-}
-
-// GeminiResponse represents a minimal Gemini API response containing usage metadata.
-type GeminiResponse struct {
-	UsageMetadata UsageMetadata `json:"usageMetadata"`
 }
 
 // RequestSample records a discrete timestamped request sample used for rolling window metrics.
@@ -145,6 +146,7 @@ type GatewayState struct {
 	SortBy               string // "tokens" or "requests"
 	ShowHelp             bool
 	ShowQuotas           bool   // [l] Quota Discovery overlay
+	ScrollOffset         int    // Active models viewport scroll offset ([↑/↓], [j/k])
 	CurrentProfile       string
 	HasDeprecatedModels  bool
 	DeprecatedModels     []string
@@ -164,7 +166,49 @@ type DiskState struct {
 	Total429  int            `json:"total429"`
 	Total5xx  int            `json:"total5xx"`
 }
+
+// ModelSnapshot represents a JSON-serializable telemetry snapshot for a single model.
+type ModelSnapshot struct {
+	Name         string    `json:"name"`
+	LastSeen     time.Time `json:"last_seen,omitempty"`
+	TotalReqs    int       `json:"total_reqs"`
+	TotalTokens  int       `json:"total_tokens"`
+	PromptTokens int       `json:"prompt_tokens"`
+	OutputTokens int       `json:"output_tokens"`
+	CachedTokens int       `json:"cached_tokens"`
+	RPM          int       `json:"rpm"`
+	TPM          int       `json:"tpm"`
+	RPD          int       `json:"rpd"`
+	ChurnPercent float64   `json:"churn_percent"`
+}
+
+// StatusCounters groups aggregate HTTP status counts across all proxied traffic.
+type StatusCounters struct {
+	Total2xx int `json:"total_2xx"`
+	Total4xx int `json:"total_4xx"`
+	Total429 int `json:"total_429"`
+	Total5xx int `json:"total_5xx"`
+}
+
+// StatusSnapshot represents a live JSON-serializable telemetry snapshot of GatewayState.
+type StatusSnapshot struct {
+	Version        string                   `json:"version"`
+	Port           int                      `json:"port"`
+	Profile        string                   `json:"profile"`
+	UptimeSeconds  int64                    `json:"uptime_seconds"`
+	TotalRequests  int                      `json:"total_requests"`
+	TotalTokens    int                      `json:"total_tokens"`
+	PromptTokens   int                      `json:"prompt_tokens"`
+	OutputTokens   int                      `json:"output_tokens"`
+	CachedTokens   int                      `json:"cached_tokens"`
+	StatusCounts   StatusCounters           `json:"status_counts"`
+	Models         map[string]ModelSnapshot `json:"models"`
+	LastClientErr  string                   `json:"last_client_error,omitempty"`
+	Last429RetryIn int64                    `json:"last_429_retry_seconds,omitempty"`
+}
 ```
+
+*(Note: `GeminiResponse` lives in `internal/proxy` alongside response stream inspection.)*
 
 ### 2.2 Configuration Models (`internal/config`)
 
@@ -256,7 +300,42 @@ type AppConfig struct {
 * Normalizes `Access-Control-Allow-Origin` and `Vary: Origin` on proxied and `502` responses for verified loopback origins without header duplication.
 
 ### 5.3 Internal Gateway Endpoints
-* Intercepts `GET`/`HEAD` requests to `/__gemtop/health` (version, bound port, uptime) and `/__gemtop/status` (live JSON `stats.StatusSnapshot` of models, RPM/TPM/RPD, token totals, and HTTP status counts) behind all loopback security guards without proxying upstream or mutating telemetry counters. Non-`GET`/`HEAD` requests return `405 Method Not Allowed`.
+* Intercepts `GET`/`HEAD` requests to `/__gemtop/health` and `/__gemtop/status` behind all loopback security guards (`Host`, `Origin`, `Sec-Fetch-Site`) without proxying upstream or mutating telemetry counters. Non-`GET`/`HEAD` requests return `405 Method Not Allowed` with `Allow: GET, HEAD, OPTIONS`.
+* Both endpoints return `Content-Type: application/json`, `Cache-Control: no-store`, and echoed `Access-Control-Allow-Origin` + `Vary: Origin` for verified loopback browser origins.
+* **`GET /__gemtop/health`** response schema:
+  ```json
+  { "status": "ok", "version": "0.8.5", "port": 8080, "uptime_seconds": 142 }
+  ```
+* **`GET /__gemtop/status`** response schema (`stats.StatusSnapshot`):
+  ```json
+  {
+    "version": "0.8.5",
+    "port": 8080,
+    "profile": "paid",
+    "uptime_seconds": 142,
+    "total_requests": 1,
+    "total_tokens": 60,
+    "prompt_tokens": 42,
+    "output_tokens": 18,
+    "cached_tokens": 10,
+    "status_counts": { "total_2xx": 1, "total_4xx": 0, "total_429": 0, "total_5xx": 0 },
+    "models": {
+      "gemini-4-neon": {
+        "name": "gemini-4-neon",
+        "last_seen": "2026-12-04T21:54:48Z",
+        "total_reqs": 1,
+        "total_tokens": 60,
+        "prompt_tokens": 42,
+        "output_tokens": 18,
+        "cached_tokens": 10,
+        "rpm": 1,
+        "tpm": 60,
+        "rpd": 1,
+        "churn_percent": 100
+      }
+    }
+  }
+  ```
 
 ### 5.4 Terminal Injection Shield
 * Rejects C0 controls, 8-bit C1 controls (`0x80`–`0x9F`), and Unicode Bidi overrides (`\u202A`–`\u202E`).
@@ -297,14 +376,14 @@ type AppConfig struct {
 ## Section 9: Verification & E2E Testing
 
 * **Domain Unit Tests:** Decomposed 1-to-1 into focused domain test suites:
-  * `config_test.go`: Hybrid defaults, user overlay, profile overrides, model drift detection, secure file permissions (`0600`), timeout configuration.
-  * `proxy_test.go`: Model route extraction, usage metadata streaming parser, error message extraction, loopback/origin security, URL redaction, Go 1.22 `Rewrite` pipeline.
-  * `stats_test.go`: 60s sliding window rates, 5m churn tracking, atomic disk persistence with `fsync`, port-based state file namespacing.
+  * `config_test.go`: Hybrid defaults, user overlay, profile overrides, model drift detection, secure file permissions (`0600`), timeout configuration, port-namespaced state paths, and profile API keys.
+  * `proxy_test.go`: Model route extraction, usage metadata streaming parser, error message extraction, loopback/origin security, URL redaction, Go 1.22 `Rewrite` pipeline, and normalized loopback CORS headers (including `502` error responses).
+  * `stats_test.go`: 60s sliding window rates, 5m churn tracking, atomic disk persistence with `fsync`, previous-day slate pruning, `Reset()`, and live `Snapshot()` generation.
   * `terminal_test.go`: C0/C1/Bidi injection shielding, `TIOCGWINSZ` terminal sizing, alternate screen restoration, panic hooks, `SIGWINCH` delivery.
-  * `tui_test.go`: WCAG 2.1 status badge formatting, Unicode sparklines, box visual geometry (76 columns), responsive 24/30-line layouts, plain log concurrency race safety.
-  * `main_test.go`: Server error context cancellation, CLI flag defaults, and composition root lifecycle.
+  * `tui_test.go`: WCAG 2.1 status badge formatting, Unicode sparklines, box visual geometry (76 columns across empty/help/quota/active views), responsive 24/30-line layouts, viewport scroll clamping & rendering, ANSI CSI/SS3 keypress & `Ctrl+L` decoding, and concurrent render/scroll/plain-log race safety.
+  * `main_test.go`: Server error context cancellation, CLI flag defaults, loopback CORS `OPTIONS` preflights, `/__gemtop/health` & `/__gemtop/status` endpoints, and concurrent endpoint/traffic race stress.
 * **Integration Tests (`tests/integration_test.go`):** Executes full in-process proxy pipelines against live loopback HTTP/SSE mock servers using `proxy.NewGatewayReverseProxy` with complete host/origin guards matching `main.go`.
-* **End-to-End Binary Tests (`tests/e2e_test.go`):** Compiles `./cmd/gemtop` and executes the real binary as an isolated subprocess to verify `-v`, loopback proxying, real `main.go` Host/Origin/Fetch-Metadata security guards, `-port` collision / `-auto-port` fallback, `-plain` stdout logging, and graceful `SIGINT` state persistence.
+* **End-to-End Binary Tests (`tests/e2e_test.go`):** Compiles `./cmd/gemtop` and executes the real binary as an isolated subprocess to verify `-v`, loopback proxying, real `main.go` Host/Origin/Fetch-Metadata security guards, loopback CORS preflights & proxied response headers, `/__gemtop/health` & `/__gemtop/status` endpoints, `-port` collision / `-auto-port` fallback, `-reset-state`, `-plain` stdout logging, and graceful `SIGINT` state persistence.
 
 ---
 

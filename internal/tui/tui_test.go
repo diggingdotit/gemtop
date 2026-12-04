@@ -491,6 +491,21 @@ func TestHandleKeypressesScrollingAndEscapeSequences(t *testing.T) {
 	if state.ScrollOffset != 1 {
 		t.Fatalf("after resizing pageSize 2->3 and pressing k once from offset 3, ScrollOffset = %d; want 1", state.ScrollOffset)
 	}
+
+	// Ctrl+L (0x0c) triggers an immediate render without mutating state.
+	trigger := make(chan struct{}, 1)
+	{
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		HandleKeypressesFromReader(bytes.NewReader([]byte{12}), state, cancel, trigger, func() int { return 3 })
+		_ = ctx
+	}
+	select {
+	case <-trigger:
+		// Success: Ctrl+L signaled immediate redraw.
+	default:
+		t.Fatalf("expected Ctrl+L to trigger screen redraw")
+	}
 }
 
 func TestDashboardConcurrentRenderAndScrollRace(t *testing.T) {

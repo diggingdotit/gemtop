@@ -388,7 +388,7 @@ func RenderQuotaOverlay() string {
 	writeLine(&b, MakeBoxRow("   https://ai.google.dev/pricing"))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("TIER SUMMARY:"))
-	writeLine(&b, MakeBoxRow("• Free: 15 RPM / 1M TPM / 1500 RPD (Gemini 3.8/3.5 Flash), Prompts may train models"))
+	writeLine(&b, MakeBoxRow("• Free: 15 RPM / 1M TPM / 1500 RPD (Gemini 4 Hydrogen), May train"))
 	writeLine(&b, MakeBoxRow("• Paid: 1000 RPM / 4M TPM / Inf RPD (Pay-as-you-go), Data is private"))
 	writeLine(&b, MakeBoxRow("• Custom: Configurable via ~/.gemtop.json or GCP Quota Increase requests"))
 	writeLine(&b, MakeBoxRow(""))
@@ -668,7 +668,7 @@ func RenderGatewayHealthSection(buf *strings.Builder, state *stats.GatewayState,
 		if state.HasDeprecatedModels {
 			baseline := state.BaselineMajorVersion
 			if baseline == 0 {
-				baseline = 3
+				baseline = 4
 			}
 			offending := ""
 			if len(state.DeprecatedModels) > 0 {
@@ -913,6 +913,8 @@ func HandleKeypressesFromReader(r io.Reader, state *stats.GatewayState, cancel c
 				case 'q', 'Q', 3: // Ctrl+C.
 					cancel()
 					return
+				case 12: // Ctrl+L: force immediate screen redraw.
+					// Handled by notifyRender() below.
 				case ' ':
 					state.Lock()
 					state.IsPaused = !state.IsPaused

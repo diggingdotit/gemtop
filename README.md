@@ -125,6 +125,7 @@ Direct client traffic from your favorite AI coding extensions and SDKs through `
 | **Aider CLI** | Shell Environment | `export GEMINI_API_ENDPOINT="http://localhost:8080"` |
 | **Python SDK (`google-genai`)** | Shell Environment | `export GEMINI_API_ENDPOINT="http://localhost:8080"` |
 | **Node.js (`@google/genai`)** | Client Constructor | `new GoogleGenAI({ baseUrl: "http://localhost:8080" })` |
+| **Local Web Dev Servers** *(Vite, Next.js, React)* | Browser `fetch()` | Point to `http://localhost:8080` — loopback `OPTIONS` CORS preflights handled locally (`localhost`, `127.0.0.1`, `::1`) |
 
 ### Snippet Examples:
 
@@ -172,6 +173,44 @@ const ai = new GoogleGenAI({
 
 ---
 
+## 📊 Local Telemetry Endpoints & Custom Config (`~/.gemtop.json`)
+
+### Local Health & JSON Telemetry (`/__gemtop/health` & `/__gemtop/status`)
+
+Query live gateway state directly from shell scripts, `tmux`, SketchyBar, or local dashboards without proxying upstream or inflating RPD counters:
+
+```bash
+# Lightweight readiness probe
+curl -s http://localhost:8080/__gemtop/health
+# {"status":"ok","version":"0.8.5","port":8080,"uptime_seconds":142}
+
+# Live JSON snapshot (per-model RPM/TPM/RPD, token totals, HTTP status counts)
+curl -s http://localhost:8080/__gemtop/status | jq '{reqs: .total_requests, tokens: .total_tokens, neon_rpm: .models["gemini-4-neon"].rpm}'
+```
+
+### Optional `~/.gemtop.json` Overlay
+
+`gemtop` ships with embedded Gemini 4 defaults and needs no config file. To customize project-specific limits, default port, or extra allowed hosts, create `~/.gemtop.json` (`0600` enforced automatically):
+
+```json
+{
+  "port": 8080,
+  "default_profile": "custom",
+  "timeout_seconds": 60,
+  "allowed_hosts": ["localhost", "127.0.0.1", "::1"],
+  "profiles": {
+    "custom": {
+      "description": "My Google AI Studio Tier",
+      "models": {
+        "gemini-4-neon": { "rpm": 1000, "tpm": 4000000, "rpd": 0 }
+      }
+    }
+  }
+}
+```
+
+---
+
 ## ⌨️ Interactive Terminal Keybindings
 
 While `gemtop` is running in your terminal, press any of these keys:
@@ -185,6 +224,7 @@ While `gemtop` is running in your terminal, press any of these keys:
 | `[l]` | **Quota Discovery Overlay** | Displays direct links to Google AI Studio and Google Cloud Quota portals. |
 | `[c]` | **Clear Session Data** | Resets active models, counters, and sliding windows, and flushes cleared state to disk. |
 | `[h]` / `[?]` | **Toggle Help Overlay** | Displays keybinding summary and metric definitions in terminal. |
+| `[Ctrl+L]` | **Force Screen Redraw** | Immediately redraws the dashboard without altering counters. |
 | `[q]` / `Ctrl+C` | **Clean Exit** | Flushes state to `~/.gemtop-state.json`, restores cursor and TTY attributes. |
 
 ---
