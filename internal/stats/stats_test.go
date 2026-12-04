@@ -269,3 +269,51 @@ func TestGatewayStateReset(t *testing.T) {
 		t.Errorf("expected empty persisted DiskState after Reset, got %+v", disk)
 	}
 }
+
+func TestGatewayStateSnapshot(t *testing.T) {
+	now := time.Now()
+	state := &GatewayState{
+		Models:         make(map[string]*ModelStats),
+		StartTime:      now.Add(-42 * time.Second),
+		CurrentProfile: "paid",
+	}
+
+	// Empty snapshot should encode models as empty non-nil map.
+	emptySnap := state.Snapshot(now, "0.8.5", 8080)
+	if emptySnap.Models == nil || len(emptySnap.Models) != 0 {
+		t.Fatalf("expected non-nil empty Models map, got %#v", emptySnap.Models)
+	}
+	if emptySnap.UptimeSeconds != 42 {
+		t.Errorf("UptimeSeconds = %d; want 42", emptySnap.UptimeSeconds)
+	}
+
+	// Record completions and take live snapshot without calling RecalculateWindows separately.
+	state.RecordCompletion("gemini-4-neon", 200, UsageMetadata{
+		PromptTokenCount:        100,
+		CandidatesTokenCount:    50,
+		TotalTokenCount:         150,
+		CachedContentTokenCount: 20,
+	}, true, 0, "")
+	state.RecordCompletion("gemini-4-argon", 429, UsageMetadata{}, false, 15*time.Second, "429 Too Many Requests")
+
+	snap := state.Snapshot(time.Now(), "0.8.5", 8081)
+	if snap.Version != "0.8.5" || snap.Port != 8081 || snap.Profile != "paid" {
+		t.Errorf("unexpected snapshot metadata: %+v", snap)
+	}
+	if snap.TotalRequests != 2 || snap.TotalTokens != 150 || snap.PromptTokens != 100 || snap.OutputTokens != 50 || snap.CachedTokens != 20 {
+		t.Errorf("unexpected aggregate totals: %+v", snap)
+	}
+	if snap.StatusCounts.Total2xx != 1 || snap.StatusCounts.Total4xx != 1 || snap.StatusCounts.Total429 != 1 || snap.StatusCounts.Total5xx != 0 {
+		t.Errorf("unexpected status counts: %+v", snap.StatusCounts)
+	}
+	if snap.Last429RetryIn != 15 || snap.LastClientErr != "429 Too Many Requests" {
+		t.Errorf("unexpected error metadata: retry=%d err=%q", snap.Last429RetryIn, snap.LastClientErr)
+	}
+	neon, ok := snap.Models["gemini-4-neon"]
+	if !ok {
+		t.Fatalf("expected gemini-4-neon in snapshot models")
+	}
+	if neon.RPM != 1 || neon.TPM != 150 || neon.RPD != 1 || neon.TotalReqs != 1 || neon.TotalTokens != 150 {
+		t.Errorf("unexpected neon snapshot: %+v", neon)
+	}
+}

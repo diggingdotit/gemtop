@@ -47,9 +47,38 @@ var (
 	flagV            = flag.Bool("v", false, "Print gemtop version and exit (shorthand)")
 )
 
-// newGatewayHandler wraps proxyHandler with gemtop's loopback security guards
-// and local CORS preflight handling for verified loopback browser origins.
-func newGatewayHandler(proxyHandler http.Handler, allowedHosts []string) http.Handler {
+// healthResponse defines the JSON payload returned by GET /__gemtop/health.
+type healthResponse struct {
+	Status        string `json:"status"`
+	Version       string `json:"version"`
+	Port          int    `json:"port"`
+	UptimeSeconds int64  `json:"uptime_seconds"`
+}
+
+func writeLocalJSON(rw http.ResponseWriter, req *http.Request, origin string, payload any) {
+	if origin != "" {
+		rw.Header().Set("Access-Control-Allow-Origin", origin)
+		rw.Header().Add("Vary", "Origin")
+	}
+	rw.Header().Set("Content-Type", "application/json")
+	rw.Header().Set("Cache-Control", "no-store")
+
+	data, err := json.Marshal(payload)
+	if err != nil {
+		http.Error(rw, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+	rw.WriteHeader(http.StatusOK)
+	if req.Method == http.MethodHead {
+		return
+	}
+	_, _ = rw.Write(append(data, '\n'))
+}
+
+// newGatewayHandler wraps proxyHandler with gemtop's loopback security guards,
+// local CORS preflight handling for verified loopback browser origins, and
+// internal gateway health/status endpoints.
+func newGatewayHandler(proxyHandler http.Handler, allowedHosts []string, state *stats.GatewayState, port int) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		// Section 5.2: Host header validation (DNS rebinding guard).
 		if !proxy.IsAllowedHost(req.Host, allowedHosts) {
@@ -74,6 +103,60 @@ func newGatewayHandler(proxyHandler http.Handler, allowedHosts []string) http.Ha
 			rw.Header().Set("Access-Control-Allow-Headers", proxy.CORSAllowHeaders)
 			rw.Header().Set("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
 			rw.WriteHeader(http.StatusNoContent)
+			return
+		}
+		// Internal gateway endpoints: serve locally without proxying upstream or mutating metrics.
+		switch req.URL.Path {
+		case "/__gemtop/health":
+			if req.Method != http.MethodGet && req.Method != http.MethodHead {
+				if origin != "" {
+					rw.Header().Set("Access-Control-Allow-Origin", origin)
+					rw.Header().Add("Vary", "Origin")
+				}
+				rw.Header().Set("Allow", "GET, HEAD, OPTIONS")
+				http.Error(rw, "Method Not Allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			var uptimeSec int64
+			if state != nil {
+				state.RLock()
+				startTime := state.StartTime
+				state.RUnlock()
+				if !startTime.IsZero() {
+					if elapsed := time.Since(startTime); elapsed > 0 {
+						uptimeSec = int64(elapsed.Seconds())
+					}
+				}
+			}
+			writeLocalJSON(rw, req, origin, healthResponse{
+				Status:        "ok",
+				Version:       config.AppVersion,
+				Port:          port,
+				UptimeSeconds: uptimeSec,
+			})
+			return
+
+		case "/__gemtop/status":
+			if req.Method != http.MethodGet && req.Method != http.MethodHead {
+				if origin != "" {
+					rw.Header().Set("Access-Control-Allow-Origin", origin)
+					rw.Header().Add("Vary", "Origin")
+				}
+				rw.Header().Set("Allow", "GET, HEAD, OPTIONS")
+				http.Error(rw, "Method Not Allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			var snap stats.StatusSnapshot
+			if state != nil {
+				snap = state.Snapshot(time.Now(), config.AppVersion, port)
+			} else {
+				snap = stats.StatusSnapshot{
+					Version: config.AppVersion,
+					Port:    port,
+					Models:  make(map[string]stats.ModelSnapshot),
+				}
+			}
+			writeLocalJSON(rw, req, origin, snap)
 			return
 		}
 		proxyHandler.ServeHTTP(rw, req)
@@ -220,7 +303,7 @@ func main() {
 
 	proxyHandler := proxy.NewGatewayReverseProxy(targetURL, time.Duration(timeoutSec)*time.Second, gatewayState, config.GetProfileAPIKey)
 
-	handler := newGatewayHandler(proxyHandler, cfg.AllowedHosts)
+	handler := newGatewayHandler(proxyHandler, cfg.AllowedHosts, gatewayState, port)
 
 	// Section 5.7: HTTP server timeout hardening against slow connection starvation.
 	server := &http.Server{

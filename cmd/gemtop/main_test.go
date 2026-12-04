@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"gemtop/internal/config"
 	"gemtop/internal/proxy"
+	"gemtop/internal/stats"
 )
 
 func TestProxyServerServeErrorCancelsContext(t *testing.T) {
@@ -76,7 +79,7 @@ func TestGatewayHandlerCORSPreflight(t *testing.T) {
 				upstreamCalled = true
 				rw.WriteHeader(http.StatusOK)
 			})
-			handler := newGatewayHandler(downstream, nil)
+			handler := newGatewayHandler(downstream, nil, nil, 8080)
 
 			req := httptest.NewRequest(http.MethodOptions, "http://localhost:8080/v1beta/models/gemini-4-neon:generateContent", nil)
 			req.Host = "localhost:8080"
@@ -145,7 +148,7 @@ func TestGatewayHandlerCORSPreflight(t *testing.T) {
 				upstreamCalled = true
 				rw.WriteHeader(http.StatusOK)
 			})
-			handler := newGatewayHandler(downstream, nil)
+			handler := newGatewayHandler(downstream, nil, nil, 8080)
 
 			req := httptest.NewRequest(http.MethodOptions, "http://localhost:8080/v1beta/models/gemini-4-neon:generateContent", nil)
 			req.Host = tc.host
@@ -175,7 +178,7 @@ func TestGatewayHandlerCORSPreflight(t *testing.T) {
 			upstreamCalled = true
 			rw.WriteHeader(http.StatusOK)
 		})
-		handler := newGatewayHandler(downstream, nil)
+		handler := newGatewayHandler(downstream, nil, nil, 8080)
 
 		req := httptest.NewRequest(http.MethodOptions, "http://localhost:8080/v1beta/models", nil)
 		req.Host = "localhost:8080"
@@ -188,6 +191,200 @@ func TestGatewayHandlerCORSPreflight(t *testing.T) {
 		}
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d; want 200 OK", rec.Code)
+		}
+	})
+}
+
+func TestGatewayInternalHealthEndpoint(t *testing.T) {
+	state := &stats.GatewayState{
+		Models:         make(map[string]*stats.ModelStats),
+		StartTime:      time.Now().Add(-10 * time.Second),
+		CurrentProfile: "paid",
+	}
+
+	t.Run("get_health_returns_json_without_proxying", func(t *testing.T) {
+		upstreamCalled := false
+		downstream := http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+			upstreamCalled = true
+			rw.WriteHeader(http.StatusOK)
+		})
+		handler := newGatewayHandler(downstream, nil, state, 8081)
+
+		req := httptest.NewRequest(http.MethodGet, "http://localhost:8081/__gemtop/health", nil)
+		req.Host = "localhost:8081"
+		req.Header.Set("Origin", "http://localhost:5173")
+		req.Header.Set("Sec-Fetch-Site", "same-site")
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if upstreamCalled {
+			t.Fatalf("expected /__gemtop/health to be served locally without invoking proxy")
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d; want 200 OK", rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+			t.Errorf("Content-Type = %q; want application/json", ct)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("Cache-Control = %q; want no-store", cc)
+		}
+		if acao := rec.Header().Get("Access-Control-Allow-Origin"); acao != "http://localhost:5173" {
+			t.Errorf("Access-Control-Allow-Origin = %q; want http://localhost:5173", acao)
+		}
+
+		var got healthResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("failed to unmarshal health JSON: %v (body=%s)", err, rec.Body.String())
+		}
+		if got.Status != "ok" || got.Version != config.AppVersion || got.Port != 8081 || got.UptimeSeconds < 9 {
+			t.Errorf("unexpected health response: %+v", got)
+		}
+	})
+
+	t.Run("head_health_returns_200_empty_body", func(t *testing.T) {
+		handler := newGatewayHandler(http.NotFoundHandler(), nil, state, 8081)
+		req := httptest.NewRequest(http.MethodHead, "http://localhost:8081/__gemtop/health", nil)
+		req.Host = "localhost:8081"
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d; want 200 OK", rec.Code)
+		}
+		if rec.Body.Len() != 0 {
+			t.Errorf("expected empty body for HEAD, got %q", rec.Body.String())
+		}
+	})
+
+	t.Run("post_health_returns_405_without_proxying", func(t *testing.T) {
+		upstreamCalled := false
+		downstream := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			upstreamCalled = true
+		})
+		handler := newGatewayHandler(downstream, nil, state, 8081)
+		req := httptest.NewRequest(http.MethodPost, "http://localhost:8081/__gemtop/health", nil)
+		req.Host = "localhost:8081"
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if upstreamCalled {
+			t.Fatalf("expected POST /__gemtop/health to not invoke proxy")
+		}
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("status = %d; want 405 Method Not Allowed", rec.Code)
+		}
+		if allow := rec.Header().Get("Allow"); allow != "GET, HEAD, OPTIONS" {
+			t.Errorf("Allow = %q; want GET, HEAD, OPTIONS", allow)
+		}
+	})
+
+	t.Run("security_guards_block_unauthorized_health_requests", func(t *testing.T) {
+		handler := newGatewayHandler(http.NotFoundHandler(), nil, state, 8081)
+		cases := []struct {
+			name      string
+			host      string
+			origin    string
+			fetchSite string
+		}{
+			{name: "bad host", host: "evil.example:8081"},
+			{name: "bad origin", host: "localhost:8081", origin: "https://evil.example"},
+			{name: "cross-site fetch", host: "localhost:8081", fetchSite: "cross-site"},
+		}
+		for _, tc := range cases {
+			req := httptest.NewRequest(http.MethodGet, "http://localhost:8081/__gemtop/health", nil)
+			req.Host = tc.host
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.fetchSite != "" {
+				req.Header.Set("Sec-Fetch-Site", tc.fetchSite)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("%s: status = %d; want 403 Forbidden", tc.name, rec.Code)
+			}
+		}
+	})
+}
+
+func TestGatewayInternalStatusEndpoint(t *testing.T) {
+	state := &stats.GatewayState{
+		Models:         make(map[string]*stats.ModelStats),
+		StartTime:      time.Now().Add(-30 * time.Second),
+		CurrentProfile: "free",
+	}
+	state.RecordCompletion("gemini-4-neon", 200, stats.UsageMetadata{
+		PromptTokenCount:        25,
+		CandidatesTokenCount:    15,
+		TotalTokenCount:         40,
+		CachedContentTokenCount: 5,
+	}, true, 0, "")
+
+	t.Run("get_status_returns_live_snapshot", func(t *testing.T) {
+		upstreamCalled := false
+		downstream := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			upstreamCalled = true
+		})
+		handler := newGatewayHandler(downstream, nil, state, 8082)
+
+		req := httptest.NewRequest(http.MethodGet, "http://localhost:8082/__gemtop/status", nil)
+		req.Host = "localhost:8082"
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if upstreamCalled {
+			t.Fatalf("expected /__gemtop/status to be served locally without invoking proxy")
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d; want 200 OK", rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+			t.Errorf("Content-Type = %q; want application/json", ct)
+		}
+
+		var snap stats.StatusSnapshot
+		if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+			t.Fatalf("failed to unmarshal status JSON: %v (body=%s)", err, rec.Body.String())
+		}
+		if snap.Version != config.AppVersion || snap.Port != 8082 || snap.Profile != "free" {
+			t.Errorf("unexpected status metadata: %+v", snap)
+		}
+		if snap.TotalRequests != 1 || snap.TotalTokens != 40 || snap.StatusCounts.Total2xx != 1 {
+			t.Errorf("unexpected aggregate metrics: %+v", snap)
+		}
+		neon, ok := snap.Models["gemini-4-neon"]
+		if !ok {
+			t.Fatalf("expected gemini-4-neon in status snapshot")
+		}
+		if neon.RPM != 1 || neon.TPM != 40 || neon.RPD != 1 || neon.PromptTokens != 25 || neon.OutputTokens != 15 || neon.CachedTokens != 5 {
+			t.Errorf("unexpected model metrics: %+v", neon)
+		}
+	})
+
+	t.Run("security_guards_and_method_check_on_status", func(t *testing.T) {
+		handler := newGatewayHandler(http.NotFoundHandler(), nil, state, 8082)
+
+		reqPost := httptest.NewRequest(http.MethodPost, "http://localhost:8082/__gemtop/status", nil)
+		reqPost.Host = "localhost:8082"
+		recPost := httptest.NewRecorder()
+		handler.ServeHTTP(recPost, reqPost)
+		if recPost.Code != http.StatusMethodNotAllowed {
+			t.Errorf("POST status = %d; want 405 Method Not Allowed", recPost.Code)
+		}
+
+		reqCross := httptest.NewRequest(http.MethodGet, "http://localhost:8082/__gemtop/status", nil)
+		reqCross.Host = "localhost:8082"
+		reqCross.Header.Set("Origin", "https://evil.example")
+		recCross := httptest.NewRecorder()
+		handler.ServeHTTP(recCross, reqCross)
+		if recCross.Code != http.StatusForbidden {
+			t.Errorf("cross-origin status = %d; want 403 Forbidden", recCross.Code)
 		}
 	})
 }

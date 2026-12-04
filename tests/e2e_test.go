@@ -574,4 +574,182 @@ func TestBinaryE2E(t *testing.T) {
 			t.Errorf("persisted TotalReqs[gemini-4-neon] = %d; want 1 (preflights must not increment counters)", got)
 		}
 	})
+
+	t.Run("internal_health_and_status_endpoints", func(t *testing.T) {
+		var upstreamHits atomic.Int32
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			upstreamHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{
+				"candidates": [],
+				"usageMetadata": {
+					"promptTokenCount": 20,
+					"candidatesTokenCount": 15,
+					"totalTokenCount": 35,
+					"cachedContentTokenCount": 5
+				}
+			}`))
+		}))
+		defer upstream.Close()
+
+		port := findFreeLocalPort(t)
+		addr := fmt.Sprintf("localhost:%d", port)
+		cfgPath := filepath.Join(tmpDir, "internal-ep-config.json")
+		profilesPath := filepath.Join(tmpDir, "internal-ep-profiles.json")
+		statePath := filepath.Join(tmpDir, "internal-ep-state.json")
+
+		var stdout, stderr syncBuffer
+		cmd := exec.Command(
+			binPath,
+			"-plain",
+			"-no-color",
+			"-port", strconv.Itoa(port),
+			"-profile", "free",
+			"-target", upstream.URL,
+			"-config", cfgPath,
+			"-profiles-file", profilesPath,
+			"-state-file", statePath,
+		)
+		cmd.Env = isolatedEnv
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("failed to start gemtop binary for internal endpoints test: %v", err)
+		}
+		t.Cleanup(func() {
+			if cmd.Process != nil && cmd.ProcessState == nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			}
+		})
+
+		waitForTCPReady(t, addr, 3*time.Second, &stdout, &stderr)
+
+		client := &http.Client{Timeout: 3 * time.Second}
+		healthURL := fmt.Sprintf("http://%s/__gemtop/health", addr)
+		statusURL := fmt.Sprintf("http://%s/__gemtop/status", addr)
+		proxyURL := fmt.Sprintf("http://%s/v1beta/models/gemini-4-neon:generateContent", addr)
+
+		// 1. GET /__gemtop/health returns 200 OK JSON locally without hitting upstream.
+		hResp, err := client.Get(healthURL)
+		if err != nil {
+			t.Fatalf("GET /__gemtop/health failed: %v", err)
+		}
+		hBody, _ := io.ReadAll(hResp.Body)
+		_ = hResp.Body.Close()
+		if hResp.StatusCode != http.StatusOK {
+			t.Fatalf("health status = %d; want 200 OK (body=%s)", hResp.StatusCode, string(hBody))
+		}
+		var healthPayload struct {
+			Status        string `json:"status"`
+			Version       string `json:"version"`
+			Port          int    `json:"port"`
+			UptimeSeconds int64  `json:"uptime_seconds"`
+		}
+		if err := json.Unmarshal(hBody, &healthPayload); err != nil {
+			t.Fatalf("failed to unmarshal health JSON: %v (body=%s)", err, string(hBody))
+		}
+		if healthPayload.Status != "ok" || healthPayload.Version != config.AppVersion || healthPayload.Port != port {
+			t.Errorf("unexpected health payload: %+v (want port=%d, version=%s)", healthPayload, port, config.AppVersion)
+		}
+
+		// 2. GET /__gemtop/status before traffic returns empty models without hitting upstream.
+		sResp0, err := client.Get(statusURL)
+		if err != nil {
+			t.Fatalf("initial GET /__gemtop/status failed: %v", err)
+		}
+		sBody0, _ := io.ReadAll(sResp0.Body)
+		_ = sResp0.Body.Close()
+		if sResp0.StatusCode != http.StatusOK {
+			t.Fatalf("initial status code = %d; want 200 OK", sResp0.StatusCode)
+		}
+		var snap0 stats.StatusSnapshot
+		if err := json.Unmarshal(sBody0, &snap0); err != nil {
+			t.Fatalf("failed to unmarshal initial status JSON: %v", err)
+		}
+		if snap0.TotalRequests != 0 || len(snap0.Models) != 0 || snap0.Profile != "free" {
+			t.Errorf("unexpected initial status snapshot: %+v", snap0)
+		}
+		if hits := upstreamHits.Load(); hits != 0 {
+			t.Errorf("expected 0 upstream hits from internal endpoints, got %d", hits)
+		}
+
+		// 3. Security guards reject cross-site, bad Origin, and spoofed Host on both internal endpoints.
+		for _, epURL := range []string{healthURL, statusURL} {
+			for _, tc := range []struct {
+				name   string
+				mutate func(*http.Request)
+			}{
+				{name: "bad origin", mutate: func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }},
+				{name: "cross-site", mutate: func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "cross-site") }},
+				{name: "bad host", mutate: func(r *http.Request) { r.Host = "evil.example:8080" }},
+			} {
+				bReq, _ := http.NewRequest(http.MethodGet, epURL, nil)
+				tc.mutate(bReq)
+				bResp, err := client.Do(bReq)
+				if err != nil {
+					t.Fatalf("%s (%s) failed: %v", epURL, tc.name, err)
+				}
+				_ = bResp.Body.Close()
+				if bResp.StatusCode != http.StatusForbidden {
+					t.Errorf("%s (%s): status = %d; want 403 Forbidden", epURL, tc.name, bResp.StatusCode)
+				}
+			}
+		}
+
+		// 4. Send one real proxied request, then verify /__gemtop/status reflects live metrics and loopback CORS.
+		pReq, _ := http.NewRequest(http.MethodPost, proxyURL, strings.NewReader(`{"contents":[]}`))
+		pResp, err := client.Do(pReq)
+		if err != nil {
+			t.Fatalf("proxied POST failed: %v", err)
+		}
+		_, _ = io.ReadAll(pResp.Body)
+		_ = pResp.Body.Close()
+		if pResp.StatusCode != http.StatusOK {
+			t.Fatalf("proxied POST status = %d; want 200 OK", pResp.StatusCode)
+		}
+
+		sReq1, _ := http.NewRequest(http.MethodGet, statusURL, nil)
+		sReq1.Header.Set("Origin", "http://localhost:5173")
+		sReq1.Header.Set("Sec-Fetch-Site", "same-site")
+		sResp1, err := client.Do(sReq1)
+		if err != nil {
+			t.Fatalf("post-traffic GET /__gemtop/status failed: %v", err)
+		}
+		sBody1, _ := io.ReadAll(sResp1.Body)
+		_ = sResp1.Body.Close()
+		if sResp1.StatusCode != http.StatusOK {
+			t.Fatalf("post-traffic status code = %d; want 200 OK", sResp1.StatusCode)
+		}
+		if acao := sResp1.Header.Get("Access-Control-Allow-Origin"); acao != "http://localhost:5173" {
+			t.Errorf("status Access-Control-Allow-Origin = %q; want http://localhost:5173", acao)
+		}
+
+		var snap1 stats.StatusSnapshot
+		if err := json.Unmarshal(sBody1, &snap1); err != nil {
+			t.Fatalf("failed to unmarshal post-traffic status JSON: %v", err)
+		}
+		if snap1.TotalRequests != 1 || snap1.TotalTokens != 35 || snap1.StatusCounts.Total2xx != 1 {
+			t.Errorf("unexpected post-traffic aggregates: %+v", snap1)
+		}
+		neon, ok := snap1.Models["gemini-4-neon"]
+		if !ok {
+			t.Fatalf("expected gemini-4-neon in post-traffic status snapshot: %+v", snap1.Models)
+		}
+		if neon.RPM != 1 || neon.TPM != 35 || neon.RPD != 1 || neon.PromptTokens != 20 || neon.OutputTokens != 15 || neon.CachedTokens != 5 {
+			t.Errorf("unexpected gemini-4-neon snapshot: %+v", neon)
+		}
+		if hits := upstreamHits.Load(); hits != 1 {
+			t.Errorf("expected exactly 1 upstream hit total, got %d", hits)
+		}
+
+		if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+			t.Fatalf("failed to send SIGINT: %v", err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("gemtop did not exit cleanly: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		}
+	})
 }

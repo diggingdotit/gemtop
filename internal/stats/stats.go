@@ -84,6 +84,46 @@ type DiskState struct {
 	Total5xx  int            `json:"total5xx"`
 }
 
+// ModelSnapshot represents a JSON-serializable telemetry snapshot for a single model.
+type ModelSnapshot struct {
+	Name         string    `json:"name"`
+	LastSeen     time.Time `json:"last_seen,omitempty"`
+	TotalReqs    int       `json:"total_reqs"`
+	TotalTokens  int       `json:"total_tokens"`
+	PromptTokens int       `json:"prompt_tokens"`
+	OutputTokens int       `json:"output_tokens"`
+	CachedTokens int       `json:"cached_tokens"`
+	RPM          int       `json:"rpm"`
+	TPM          int       `json:"tpm"`
+	RPD          int       `json:"rpd"`
+	ChurnPercent float64   `json:"churn_percent"`
+}
+
+// StatusCounters groups aggregate HTTP status counts across all proxied traffic.
+type StatusCounters struct {
+	Total2xx int `json:"total_2xx"`
+	Total4xx int `json:"total_4xx"`
+	Total429 int `json:"total_429"`
+	Total5xx int `json:"total_5xx"`
+}
+
+// StatusSnapshot represents a live JSON-serializable telemetry snapshot of GatewayState.
+type StatusSnapshot struct {
+	Version        string                   `json:"version"`
+	Port           int                      `json:"port"`
+	Profile        string                   `json:"profile"`
+	UptimeSeconds  int64                    `json:"uptime_seconds"`
+	TotalRequests  int                      `json:"total_requests"`
+	TotalTokens    int                      `json:"total_tokens"`
+	PromptTokens   int                      `json:"prompt_tokens"`
+	OutputTokens   int                      `json:"output_tokens"`
+	CachedTokens   int                      `json:"cached_tokens"`
+	StatusCounts   StatusCounters           `json:"status_counts"`
+	Models         map[string]ModelSnapshot `json:"models"`
+	LastClientErr  string                   `json:"last_client_error,omitempty"`
+	Last429RetryIn int64                    `json:"last_429_retry_seconds,omitempty"`
+}
+
 // NewGatewayState instantiates a fresh GatewayState instance.
 func NewGatewayState(profile, sortBy string, driftDetected bool, driftLegacyModels []string, driftBaselineMajor int) *GatewayState {
 	return &GatewayState{
@@ -344,7 +384,10 @@ func (s *GatewayState) RecordCompletion(modelName string, statusCode int, usage 
 func (s *GatewayState) RecalculateWindows(now time.Time) {
 	s.Lock()
 	defer s.Unlock()
+	s.recalculateWindowsLocked(now)
+}
 
+func (s *GatewayState) recalculateWindowsLocked(now time.Time) {
 	cutoff60s := now.Add(-60 * time.Second)
 	cutoff5m := now.Add(-5 * time.Minute)
 	cutoffPrior4m := now.Add(-4 * time.Minute)
@@ -388,4 +431,58 @@ func (s *GatewayState) RecalculateWindows(now time.Time) {
 			m.ChurnPercent = 0.0
 		}
 	}
+}
+
+// Snapshot recalculates rolling windows as of now and returns a thread-safe deep copy
+// of live gateway metrics suitable for JSON serialization.
+func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusSnapshot {
+	s.Lock()
+	defer s.Unlock()
+
+	s.recalculateWindowsLocked(now)
+
+	var uptimeSec int64
+	if !s.StartTime.IsZero() && now.After(s.StartTime) {
+		uptimeSec = int64(now.Sub(s.StartTime).Seconds())
+	}
+
+	snap := StatusSnapshot{
+		Version:       version,
+		Port:          port,
+		Profile:       s.CurrentProfile,
+		UptimeSeconds: uptimeSec,
+		StatusCounts: StatusCounters{
+			Total2xx: s.Total2xx,
+			Total4xx: s.Total4xx,
+			Total429: s.Total429,
+			Total5xx: s.Total5xx,
+		},
+		Models:         make(map[string]ModelSnapshot, len(s.Models)),
+		LastClientErr:  s.LastClientError,
+		Last429RetryIn: int64(s.Last429RetryIn.Seconds()),
+	}
+
+	for name, m := range s.Models {
+		snap.TotalRequests += m.TotalReqs
+		snap.TotalTokens += m.TotalTokens
+		snap.PromptTokens += m.PromptTokens
+		snap.OutputTokens += m.OutputTokens
+		snap.CachedTokens += m.CachedTokens
+
+		snap.Models[name] = ModelSnapshot{
+			Name:         m.Name,
+			LastSeen:     m.LastSeen,
+			TotalReqs:    m.TotalReqs,
+			TotalTokens:  m.TotalTokens,
+			PromptTokens: m.PromptTokens,
+			OutputTokens: m.OutputTokens,
+			CachedTokens: m.CachedTokens,
+			RPM:          m.RPM,
+			TPM:          m.TPM,
+			RPD:          m.RPD,
+			ChurnPercent: m.ChurnPercent,
+		}
+	}
+
+	return snap
 }
