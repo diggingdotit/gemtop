@@ -8,20 +8,9 @@
 > Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v0.8.5 specification.  
 > **Repository:** [https://github.com/diggingdotit/gemtop](https://github.com/diggingdotit/gemtop)
 
-```text
-[Local App / IDE / SDK] ──(HTTP)──> [localhost:8080 (Dual-Stack)] ──(TLS)──> [generativelanguage.googleapis.com]
-                                           │
-                            Rewrite: Strip Accept-Encoding & Ambient Key Guard
-                            Transport: DisableCompression = true & Timeout Hardening
-                            ReverseProxy: FlushInterval = -1 (Unbuffered SSE)
-                            Stream Tap: 64 KB Bounded Tail Inspection (Zero-Alloc)
-                                           │
-                                           ▼
-                            [In-Memory Metric Engine] (sync.RWMutex)
-                                           │
-                                           ▼
-                            [Live ANSI Dashboard / TUI]
-```
+<p align="center">
+  <img src="docs/architecture.svg" alt="gemtop Architecture — Local Gateway & Capacity Monitor" width="720">
+</p>
 
 ---
 
