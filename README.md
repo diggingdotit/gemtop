@@ -8,11 +8,25 @@
 > Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v0.8.6 specification.  
 > **Repository:** [https://github.com/diggingdotit/gemtop](https://github.com/diggingdotit/gemtop)
 
+## Contents
+
+1. [Architecture](#architecture)
+2. [30-Second Quickstart & Pre-Compiled Releases](#quickstart)
+3. [Environment Configuration & Quick Verification](#configuration)
+4. [Options & CLI Flags](#cli-flags)
+5. [Diagnostic & Troubleshooting Matrix](#troubleshooting)
+6. [IDE & Coding Assistant Integrations](#integrations)
+7. [Local Telemetry Endpoints & `~/.gemtop.json`](#telemetry-and-config)
+8. [Interactive Terminal Keybindings](#keybindings)
+9. [Where to Find Your Exact Google Gemini Quotas & Limits](#quotas)
+10. [Security, Privacy & Zero-Trust Guarantees](#security)
+
+---
+
+<a id="architecture"></a>
 <p align="center">
   <img src="docs/architecture.svg" alt="gemtop Architecture — Local Gateway & Capacity Monitor" width="720">
 </p>
-
-**Contents:** [Quickstart](#quickstart) · [Environment Setup](#configuration) · [Options & CLI Flags](#cli-flags) · [Troubleshooting](#troubleshooting) · [Integrations](#integrations) · [Telemetry & Config](#telemetry-and-config) · [Keybindings](#keybindings) · [Quotas](#quotas) · [Security](#security)
 
 ---
 
