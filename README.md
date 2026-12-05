@@ -12,8 +12,11 @@
   <img src="docs/architecture.svg" alt="gemtop Architecture — Local Gateway & Capacity Monitor" width="720">
 </p>
 
+**Contents:** [Quickstart](#quickstart) · [Environment Setup](#configuration) · [Options & CLI Flags](#cli-flags) · [Troubleshooting](#troubleshooting) · [Integrations](#integrations) · [Telemetry & Config](#telemetry-and-config) · [Keybindings](#keybindings) · [Quotas](#quotas) · [Security](#security)
+
 ---
 
+<a id="quickstart"></a>
 ## 🚀 30-Second Quickstart & Pre-Compiled Releases
 
 ### Option A: Download Pre-Compiled Binary & Verify SHA256 *(No Go Required)*
@@ -28,7 +31,7 @@ PLATFORM="darwin-arm64" # Options: darwin-arm64, darwin-amd64, linux-amd64, linu
 curl -fsSLO "https://github.com/diggingdotit/gemtop/releases/download/${VERSION}/gemtop-${PLATFORM}"
 curl -fsSLO "https://github.com/diggingdotit/gemtop/releases/download/${VERSION}/checksums.txt"
 
-# 2. Verify SHA256 integrity checksum
+# 2. Verify SHA256 integrity checksum (Linux: sha256sum -c checksums.txt --ignore-missing)
 shasum -a 256 -c checksums.txt --ignore-missing
 # Output: gemtop-darwin-arm64: OK
 
@@ -53,17 +56,31 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o gemtop ./cmd/gemtop
 ./gemtop
 ```
 
-*(Optional global installation: `sudo cp gemtop /usr/local/bin/`)*
+### Optional: Put `gemtop` on Your `PATH` *(No `sudo` Required)*
+
+To run `gemtop` from any directory, move the binary into a user-owned folder such as `~/bin` (or `~/.local/bin`):
+
+```bash
+mkdir -p ~/bin
+mv "gemtop-${PLATFORM}" ~/bin/gemtop   # or: cp gemtop ~/bin/gemtop (if built from source)
+```
+
+If `~/bin` is not already in your `PATH`, add this line to your `~/.zshrc` (macOS) or `~/.bashrc` (Linux), then open a new terminal:
+
+```bash
+export PATH="$HOME/bin:$PATH"
+```
 
 ---
 
+<a id="configuration"></a>
 ## 🔑 Environment Configuration & Quick Verification
 
 > **Need a Gemini API key?** Create or copy your key in [Google AI Studio](https://aistudio.google.com/app/apikey), or see Google's official [Gemini API Keys guide](https://ai.google.dev/gemini-api/docs/api-key) for setup and billing details.
 
 ### 1. Set Environment Variables
 
-Configure your API key and point client tools to `localhost:8080`:
+Configure your API key and point client tools to `localhost:8080` (run in your current shell, or add to `~/.zshrc` / `~/.bashrc` and open a new terminal):
 
 ```bash
 # Add to your ~/.zshrc or ~/.bashrc:
@@ -91,6 +108,42 @@ curl -X POST "http://localhost:8080/v1beta/models/gemini-4-neon:generateContent?
 
 ---
 
+<a id="cli-flags"></a>
+## ⚙️ Options & CLI Flags
+
+```text
+Usage of gemtop:
+  -auto-port
+        Automatically bind to the next available loopback port if target port is already in use
+  -config string
+        Path to unified configuration JSON (default "~/.gemtop.json")
+  -no-color
+        Strips all ANSI colors; activates monochrome layout
+  -override string
+        Ad-hoc limit override (e.g. -override="gemini-4-neon:rpm=30")
+  -plain
+        Non-interactive accessible stream log mode (ideal for CI/CD & screen readers)
+  -port int
+        Local loopback port (localhost:<port>) (default 8080)
+  -profile string
+        Active quota profile: paid, free, or custom (default "paid")
+  -profiles-file string
+        Path to legacy custom profiles JSON (optional) (default "~/.gemtop-profiles.json")
+  -reset-state
+        Start with a clean session state and clear any persisted state file
+  -state-file string
+        Custom path to session state JSON file (default ~/.gemtop-state.json or ~/.gemtop-state-<port>.json)
+  -target string
+        Target upstream URL (default "https://generativelanguage.googleapis.com")
+  -timeout int
+        Upstream response header timeout in seconds (default 60)
+  -v, -version
+        Print gemtop version and exit
+```
+
+---
+
+<a id="troubleshooting"></a>
 ## 🛠️ Diagnostic & Troubleshooting Matrix
 
 Common HTTP issues and 1-line self-service resolutions:
@@ -104,6 +157,7 @@ Common HTTP issues and 1-line self-service resolutions:
 
 ---
 
+<a id="integrations"></a>
 ## 💻 IDE & Coding Assistant Integration Cards
 
 Direct client traffic from your favorite AI coding extensions and SDKs through `gemtop` to track real-time token spend:
@@ -164,6 +218,7 @@ const ai = new GoogleGenAI({
 
 ---
 
+<a id="telemetry-and-config"></a>
 ## 📊 Local Telemetry Endpoints & Custom Config (`~/.gemtop.json`)
 
 ### Local Health & JSON Telemetry (`/__gemtop/health` & `/__gemtop/status`)
@@ -202,6 +257,7 @@ curl -s http://localhost:8080/__gemtop/status | jq '{reqs: .total_requests, toke
 
 ---
 
+<a id="keybindings"></a>
 ## ⌨️ Interactive Terminal Keybindings
 
 While `gemtop` is running in your terminal, press any of these keys:
@@ -220,6 +276,7 @@ While `gemtop` is running in your terminal, press any of these keys:
 
 ---
 
+<a id="quotas"></a>
 ## 🔍 Where to Find Your Exact Google Gemini Quotas & Limits
 
 Because the Google Gemini Developer API does not expose a quota query endpoint for developer API keys, use these direct official Google portals:
@@ -237,6 +294,7 @@ Inside `gemtop`, simply press `[l]` at any time to view these URLs directly in y
 
 ---
 
+<a id="security"></a>
 ## 🛡️ Security, Privacy & Zero-Trust Guarantees
 
 * **Loopback Binding Only:** Binds strictly to `localhost:<port>` (`127.0.0.1` / `::1`). Never opens external listening sockets (`0.0.0.0`).
@@ -246,37 +304,3 @@ Inside `gemtop`, simply press `[l]` at any time to view these URLs directly in y
 * **Terminal Injection Shield:** Strips control characters (C0/C1), Unicode Bidi Overrides, and unsafe line breaks from model output streams.
 * **Atomic State Flushing:** Atomic POSIX `0600` owner-only file writes for `~/.gemtop-state.json` and `~/.gemtop.json`.
 * **Automated CI Security Gates:** Every push/PR and weekly schedule runs `govulncheck` (Go stdlib CVE reachability), `gosec` (Go SAST), and `gitleaks` (full-history secret scanning) with 40-char SHA-pinned GitHub Actions.
-
----
-
-## ⚙️ Options & CLI Flags
-
-```text
-Usage of gemtop:
-  -auto-port
-        Automatically bind to the next available loopback port if target port is already in use
-  -config string
-        Path to unified configuration JSON (default "~/.gemtop.json")
-  -no-color
-        Strips all ANSI colors; activates monochrome layout
-  -override string
-        Ad-hoc limit override (e.g. -override="gemini-4-neon:rpm=30")
-  -plain
-        Non-interactive accessible stream log mode (ideal for CI/CD & screen readers)
-  -port int
-        Local loopback port (localhost:<port>) (default 8080)
-  -profile string
-        Active quota profile: paid, free, or custom (default "paid")
-  -profiles-file string
-        Path to legacy custom profiles JSON (optional) (default "~/.gemtop-profiles.json")
-  -reset-state
-        Start with a clean session state and clear any persisted state file
-  -state-file string
-        Custom path to session state JSON file (default ~/.gemtop-state.json or ~/.gemtop-state-<port>.json)
-  -target string
-        Target upstream URL (default "https://generativelanguage.googleapis.com")
-  -timeout int
-        Upstream response header timeout in seconds (default 60)
-  -v, -version
-        Print gemtop version and exit
-```
