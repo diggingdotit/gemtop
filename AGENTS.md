@@ -8,12 +8,16 @@ Zero-dependency Go terminal capacity monitor and local loopback gateway for the 
 - **Tests (race required):** `go test -v -race -count=1 ./...` (cover CLI/gateway changes in compiled-binary `tests/e2e_test.go`)
 - **Release build:** `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o gemtop ./cmd/gemtop && ./gemtop -v`
 - **Security CI (`govulncheck`, `gosec`, `gitleaks`):** Write `gosec`-provable bounds checks (clamp `n` to `len(buf)` and slice `data := buf[:n]` with `len(data)` guards for `G602`). Never add `#nosec` annotations or `.gitleaksignore` entries without explicit user approval.
+- **Secret hygiene in tests:** Never use realistic API key prefixes (`AIza...`) in test fixtures or mocks; use synthetic placeholders (e.g. `dummy-api-key`, `test-gemini-key`).
 
-## Invariants
+## Structure & Invariants
 
+- **GitHub as source of truth:** GitHub is the sole repository source of truth. Never import, sync, or push back from stale AI Studio Build snapshots or web preview templates.
+- **Layout boundaries:** Standard Go layout only (`cmd/gemtop/` for entrypoint, `internal/*` for private packages, `tests/` for black-box/e2e integration). Reject any root-level web scaffolding (`src/`, `public/`, `package.json`, Vite/React configs).
 - **100% Go stdlib:** `go.mod` must keep zero external dependencies (`CGO_ENABLED=0`, POSIX macOS/Linux).
 - **Go style:** Follow the Google Go Style Guide (exported doc comments, standard initialisms `URL`/`HTTP`/`RPM`/`ANSI`, zero-alloc `strings.Builder` assembly).
 - **TUI & input:** Preserve 76-col boxes, strict `<=24`-line compact budget (`h < 28`), WCAG text+colour badges, and full ANSI CSI/SS3 escape consumption in raw-mode key loops.
+- **External URLs:** Centralize external service and documentation URLs (AI Studio, Cloud Console, dev docs) rather than scattering string literals; keep URLs verified and live.
 
 ## Security Boundaries
 
