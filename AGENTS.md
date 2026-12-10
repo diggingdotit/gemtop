@@ -6,7 +6,7 @@ Zero-dependency Go terminal capacity monitor and local loopback gateway for the 
 
 - **Format & vet:** `gofmt -l . && go vet ./...` (keep zero `staticcheck` / `gopls` hints)
 - **Tests (race required):** `go test -v -race -count=1 ./...` (cover CLI/gateway changes in compiled-binary `tests/e2e_test.go`)
-- **Release build:** `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o gemtop ./cmd/gemtop && ./gemtop -v`
+- **Release build (post-CI on `development`):** After GitHub Actions pass on `development`, rebuild the local macOS binary: `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o gemtop ./cmd/gemtop && ./gemtop -v`
 - **Security CI (`govulncheck`, `gosec`, `gitleaks`):** Write `gosec`-provable bounds checks (clamp `n` to `len(buf)` and slice `data := buf[:n]` with `len(data)` guards for `G602`). Never add `#nosec` annotations or `.gitleaksignore` entries without explicit user approval.
 - **Secret hygiene in tests:** Never use realistic API key prefixes (`AIza...`) in test fixtures or mocks; use synthetic placeholders (e.g. `dummy-api-key`, `test-gemini-key`).
 
