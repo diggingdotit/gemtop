@@ -1,0 +1,29 @@
+# AGENTS.md — gemtop
+
+Zero-dependency Go terminal capacity monitor and local loopback gateway for the Google Gemini API. Read `SPECIFICATION.md` on demand when touching data schemas, Pacific midnight rollover, or the 64 KB stream tap.
+
+## Commands & Gates
+
+- **Format & vet:** `gofmt -l . && go vet ./...` (keep zero `staticcheck` / `gopls` hints)
+- **Tests (race required):** `go test -v -race -count=1 ./...` (cover CLI/gateway changes in compiled-binary `tests/e2e_test.go`)
+- **Release build:** `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o gemtop ./cmd/gemtop && ./gemtop -v`
+- **Security CI (`govulncheck`, `gosec`, `gitleaks`):** Write `gosec`-provable bounds checks (clamp `n` to `len(buf)` and slice `data := buf[:n]` with `len(data)` guards for `G602`). Never add `#nosec` annotations or `.gitleaksignore` entries without explicit user approval.
+
+## Invariants
+
+- **100% Go stdlib:** `go.mod` must keep zero external dependencies (`CGO_ENABLED=0`, POSIX macOS/Linux).
+- **Go style:** Follow the Google Go Style Guide (exported doc comments, standard initialisms `URL`/`HTTP`/`RPM`/`ANSI`, zero-alloc `strings.Builder` assembly).
+- **TUI & input:** Preserve 76-col boxes, strict `<=24`-line compact budget (`h < 28`), WCAG text+colour badges, and full ANSI CSI/SS3 escape consumption in raw-mode key loops.
+
+## Security Boundaries
+
+- **Loopback & CORS:** Bind strictly to `localhost:<port>` (never `0.0.0.0`). Enforce loopback `Host`, `Origin` (`http`/`https` only, no path/userinfo), and `Sec-Fetch-Site != "cross-site"` across all proxied routes, `OPTIONS` preflights, and `/__gemtop/*`; echo only verified loopback origins (normalize upstream `*` in `ModifyResponse`) and never inject ambient API keys cross-origin.
+- **Bounded memory & I/O:** Enforce `http.Server` header/idle timeouts, bounded stream/line readers (such as the 64 KB stream tap — never unbounded `io.ReadAll` on streams or watched logs), and bounded model-map cardinality.
+- **Data minimisation & file safety:** Redact keys in URLs/errors (`proxy.SanitizeURL`), strip `C0`/`C1`/Bidi controls (`terminal.SanitizeTerminalString`) on all external/log strings, open watched files read-only, and persist config/state atomically (`0600` + `fsync`). Never expose API keys, local filesystem paths, or prompt/transcript contents in `/__gemtop/*` JSON or `~/.gemtop-state*.json` (numeric metrics and sanitized model IDs only).
+- **CI supply chain:** Pin all GitHub Actions in `.github/workflows/*.yml` to full 40-char commit SHAs with least-privilege `permissions:` (`contents: read` outside `release.yml`).
+
+## Docs, SVG & Workflow
+
+- **Docs & SVG sync:** On proxy, security, endpoint, watcher, CLI flag, or TUI changes — and before releases — sync `docs/architecture.svg` (self-contained XML `<g id="...">` nodes, zero external assets), `README.md` (top `Contents` index + flags), and `SPECIFICATION.md`.
+- **Release SemVer:** Keep SemVer unified across `internal/config/config.go` (`AppVersion`, `AppVersionBanner`), tests, `README.md`, and `SPECIFICATION.md` (`release.yml` enforces `gemtop -v` == signed `v*` tag).
+- **Branches & hygiene:** Do all work on `development` with linear history (`--ff-only` into `main`) and signed Conventional Commits. Never stage or commit local `CHECKPOINT.md`.
