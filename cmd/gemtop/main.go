@@ -22,6 +22,7 @@ import (
 	// Embed IANA timezone database to support Pacific midnight rollover evaluations.
 	_ "time/tzdata"
 
+	"gemtop/internal/antigravity"
 	"gemtop/internal/config"
 	"gemtop/internal/proxy"
 	"gemtop/internal/stats"
@@ -31,20 +32,21 @@ import (
 
 // Global configuration flags.
 var (
-	flagPort         = flag.Int("port", 0, "Local loopback port (localhost:<port>)")
-	flagProfile      = flag.String("profile", "", "Active quota profile (paid, free, or custom profile name)")
-	flagConfigFile   = flag.String("config", "~/.gemtop.json", "Path to unified configuration JSON")
-	flagProfilesFile = flag.String("profiles-file", "~/.gemtop-profiles.json", "Path to legacy custom profiles JSON (optional)")
-	flagOverride     = flag.String("override", "", "Ad-hoc limit override (e.g. model:rpm=30,rpd=3000)")
-	flagTarget       = flag.String("target", "", "Target upstream URL (e.g. https://generativelanguage.googleapis.com)")
-	flagTimeout      = flag.Int("timeout", 0, "Upstream response header timeout in seconds (default 60)")
-	flagPlain        = flag.Bool("plain", false, "Non-interactive accessible stream mode")
-	flagNoColor      = flag.Bool("no-color", false, "Strips all ANSI colors; activates monochrome layout")
-	flagStateFile    = flag.String("state-file", "", "Custom path to session state JSON file (default ~/.gemtop-state.json or ~/.gemtop-state-<port>.json)")
-	flagResetState   = flag.Bool("reset-state", false, "Start with a clean session state and clear any persisted state file")
-	flagAutoPort     = flag.Bool("auto-port", false, "Automatically bind to the next available loopback port if target port is already in use")
-	flagVersion      = flag.Bool("version", false, "Print gemtop version and exit")
-	flagV            = flag.Bool("v", false, "Print gemtop version and exit (shorthand)")
+	flagPort             = flag.Int("port", 0, "Local loopback port (localhost:<port>)")
+	flagProfile          = flag.String("profile", "", "Active quota profile (paid, free, or custom profile name)")
+	flagConfigFile       = flag.String("config", "~/.gemtop.json", "Path to unified configuration JSON")
+	flagProfilesFile     = flag.String("profiles-file", "~/.gemtop-profiles.json", "Path to legacy custom profiles JSON (optional)")
+	flagOverride         = flag.String("override", "", "Ad-hoc limit override (e.g. model:rpm=30,rpd=3000)")
+	flagTarget           = flag.String("target", "", "Target upstream URL (e.g. https://generativelanguage.googleapis.com)")
+	flagTimeout          = flag.Int("timeout", 0, "Upstream response header timeout in seconds (default 60)")
+	flagPlain            = flag.Bool("plain", false, "Non-interactive accessible stream mode")
+	flagNoColor          = flag.Bool("no-color", false, "Strips all ANSI colors; activates monochrome layout")
+	flagStateFile        = flag.String("state-file", "", "Custom path to session state JSON file (default ~/.gemtop-state.json or ~/.gemtop-state-<port>.json)")
+	flagResetState       = flag.Bool("reset-state", false, "Start with a clean session state and clear any persisted state file")
+	flagAutoPort         = flag.Bool("auto-port", false, "Automatically bind to the next available loopback port if target port is already in use")
+	flagWatchAntigravity = flag.Bool("watch-antigravity", false, "Passively tail local Antigravity transcript.jsonl files for live token usage")
+	flagVersion          = flag.Bool("version", false, "Print gemtop version and exit")
+	flagV                = flag.Bool("v", false, "Print gemtop version and exit (shorthand)")
 )
 
 // healthResponse defines the JSON payload returned by GET /__gemtop/health.
@@ -260,6 +262,11 @@ func main() {
 
 	gatewayState := stats.NewGatewayState(activeProfile, sortByMetric, driftDetected, driftLegacyModels, driftBaselineMajor)
 
+	watchAntigravity := cfg.WatchAntigravity || *flagWatchAntigravity
+	if watchAntigravity {
+		gatewayState.Sources = []string{"Proxy", "Antigravity"}
+	}
+
 	gatewayState.OnClear = func() {
 		_ = stats.SaveDiskState(gatewayState, stateFilePath, pacificLoc)
 	}
@@ -305,6 +312,13 @@ func main() {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+
+	if watchAntigravity {
+		watcher := antigravity.NewWatcher(func(model string, usage stats.UsageMetadata) {
+			gatewayState.RecordCompletion(model, http.StatusOK, usage, true, 0, "")
+		})
+		go watcher.Run(ctx)
+	}
 
 	go func() {
 		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {

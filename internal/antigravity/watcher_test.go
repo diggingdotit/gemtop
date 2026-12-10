@@ -1,0 +1,241 @@
+package antigravity
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"gemtop/internal/stats"
+)
+
+type recordedEvent struct {
+	model string
+	usage stats.UsageMetadata
+}
+
+func TestParseTranscriptLineAndAdditiveTokens(t *testing.T) {
+	// 1. PLANNER_RESPONSE with additive input_tokens + cache_read_tokens + output_tokens.
+	line := []byte(`{"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-hydrogen-medium","input_tokens":2455,"cache_read_tokens":11417,"output_tokens":518,"content":"ignored prompt text"}`)
+	model, usage, emit, updated := parseTranscriptLine(line, "")
+	if !emit {
+		t.Fatalf("expected PLANNER_RESPONSE to emit")
+	}
+	if model != "gemini-4-hydrogen-medium" || updated != "gemini-4-hydrogen-medium" {
+		t.Errorf("got model=%q updated=%q; want gemini-4-hydrogen-medium", model, updated)
+	}
+	if usage.PromptTokenCount != 13872 || usage.CachedContentTokenCount != 11417 || usage.CandidatesTokenCount != 518 || usage.TotalTokenCount != 14390 {
+		t.Errorf("unexpected additive usage: %+v", usage)
+	}
+
+	// 2. PLANNER_RESPONSE with non-DONE status should be skipped.
+	inProgress := []byte(`{"type":"PLANNER_RESPONSE","status":"RUNNING","model":"gemini-4-neon-medium","input_tokens":100,"output_tokens":10}`)
+	if _, _, emit, _ := parseTranscriptLine(inProgress, ""); emit {
+		t.Errorf("expected RUNNING PLANNER_RESPONSE not to emit")
+	}
+
+	// 3. CHECKPOINT attributes tokens to lastModel; skips if lastModel is empty.
+	cp := []byte(`{"type":"CHECKPOINT","status":"DONE","input_tokens":500,"cache_read_tokens":1000,"output_tokens":200}`)
+	if _, _, emit, _ := parseTranscriptLine(cp, ""); emit {
+		t.Errorf("expected CHECKPOINT without lastModel not to emit")
+	}
+	cpModel, cpUsage, cpEmit, _ := parseTranscriptLine(cp, "gemini-4-carbon-medium")
+	if !cpEmit || cpModel != "gemini-4-carbon-medium" {
+		t.Fatalf("expected CHECKPOINT to emit for gemini-4-carbon-medium, got emit=%v model=%q", cpEmit, cpModel)
+	}
+	if cpUsage.PromptTokenCount != 1500 || cpUsage.CachedContentTokenCount != 1000 || cpUsage.CandidatesTokenCount != 200 || cpUsage.TotalTokenCount != 1700 {
+		t.Errorf("unexpected CHECKPOINT usage: %+v", cpUsage)
+	}
+
+	// 4. USER_SETTINGS_CHANGE updates active model (including Claude and human-readable labels).
+	sc := []byte(`{"type":"USER_SETTINGS_CHANGE","content":"The user changed setting Model Selection from Gemini 4 Hydrogen (Medium) to Gemini 4 Carbon (Medium)."}`)
+	_, _, scEmit, scModel := parseTranscriptLine(sc, "")
+	if scEmit {
+		t.Errorf("expected USER_SETTINGS_CHANGE not to emit completion")
+	}
+	if scModel != "gemini-4-carbon-medium" {
+		t.Errorf("USER_SETTINGS_CHANGE model = %q; want gemini-4-carbon-medium", scModel)
+	}
+
+	// 5. Claude model ID normalization.
+	claudeLine := []byte(`{"type":"PLANNER_RESPONSE","status":"DONE","model":"Claude 4.5 Sonnet","input_tokens":100,"cache_read_tokens":50,"output_tokens":25}`)
+	cModel, cUsage, cEmit, _ := parseTranscriptLine(claudeLine, "")
+	if !cEmit || cModel != "claude-4.5-sonnet" || cUsage.TotalTokenCount != 175 {
+		t.Errorf("unexpected Claude parse: emit=%v model=%q usage=%+v", cEmit, cModel, cUsage)
+	}
+}
+
+func TestWatcherStartupSeekToEndAndIncrementalTail(t *testing.T) {
+	tmpDir := t.TempDir()
+	logDir := filepath.Join(tmpDir, ".gemini", "antigravity-cli", "brain", "conv-1", ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0700); err != nil {
+		t.Fatalf("mkdir failed: %v", err)
+	}
+	transcriptPath := filepath.Join(logDir, "transcript.jsonl")
+
+	// Pre-existing historical line written before watcher starts.
+	historical := `{"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-hydrogen-medium","input_tokens":999,"cache_read_tokens":0,"output_tokens":111}` + "\n"
+	if err := os.WriteFile(transcriptPath, []byte(historical), 0600); err != nil {
+		t.Fatalf("write historical failed: %v", err)
+	}
+
+	var mu sync.Mutex
+	var events []recordedEvent
+	pattern := filepath.Join(tmpDir, ".gemini", "antigravity*", "brain", "*", ".system_generated", "logs", "transcript.jsonl")
+
+	w := NewWatcher(func(model string, usage stats.UsageMetadata) {
+		mu.Lock()
+		events = append(events, recordedEvent{model: model, usage: usage})
+		mu.Unlock()
+	}, WithPatterns(pattern))
+
+	// First poll seeks to EOF on pre-existing files without emitting historical turns.
+	if n := w.PollOnce(); n != 0 {
+		t.Fatalf("expected 0 events on initial seek-to-end poll, got %d", n)
+	}
+
+	// Append a partial line (no trailing newline) -> must not emit yet.
+	f, err := os.OpenFile(transcriptPath, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatalf("open append failed: %v", err)
+	}
+	part1 := `{"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon-medium","input_tokens":200,`
+	if _, err := f.WriteString(part1); err != nil {
+		t.Fatalf("write part1 failed: %v", err)
+	}
+	if n := w.PollOnce(); n != 0 {
+		t.Fatalf("expected 0 events for partial line, got %d", n)
+	}
+
+	// Complete the line + append a CHECKPOINT event.
+	part2 := `"cache_read_tokens":300,"output_tokens":50}` + "\n" +
+		`{"type":"CHECKPOINT","status":"DONE","input_tokens":100,"cache_read_tokens":400,"output_tokens":80}` + "\n"
+	if _, err := f.WriteString(part2); err != nil {
+		t.Fatalf("write part2 failed: %v", err)
+	}
+	_ = f.Close()
+
+	if n := w.PollOnce(); n != 2 {
+		t.Fatalf("expected 2 events (PLANNER_RESPONSE + CHECKPOINT), got %d", n)
+	}
+
+	// Newly created conversation discovered after startup must be read from offset 0.
+	conv2Dir := filepath.Join(tmpDir, ".gemini", "antigravity", "brain", "conv-2", ".system_generated", "logs")
+	if err := os.MkdirAll(conv2Dir, 0700); err != nil {
+		t.Fatalf("mkdir conv2 failed: %v", err)
+	}
+	conv2Path := filepath.Join(conv2Dir, "transcript.jsonl")
+	conv2Line := `{"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-carbon-medium","input_tokens":400,"cache_read_tokens":0,"output_tokens":100}` + "\n"
+	if err := os.WriteFile(conv2Path, []byte(conv2Line), 0600); err != nil {
+		t.Fatalf("write conv2 failed: %v", err)
+	}
+
+	if n := w.PollOnce(); n != 1 {
+		t.Fatalf("expected 1 event from newly created conversation, got %d", n)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 3 {
+		t.Fatalf("expected 3 total events, got %d: %+v", len(events), events)
+	}
+	if events[0].model != "gemini-4-neon-medium" || events[0].usage.PromptTokenCount != 500 || events[0].usage.TotalTokenCount != 550 {
+		t.Errorf("unexpected event[0]: %+v", events[0])
+	}
+	if events[1].model != "gemini-4-neon-medium" || events[1].usage.PromptTokenCount != 500 || events[1].usage.TotalTokenCount != 580 {
+		t.Errorf("unexpected event[1] (CHECKPOINT): %+v", events[1])
+	}
+	if events[2].model != "gemini-4-carbon-medium" || events[2].usage.TotalTokenCount != 500 {
+		t.Errorf("unexpected event[2] (new conv): %+v", events[2])
+	}
+}
+
+func TestWatcherOversizedLineAndTruncation(t *testing.T) {
+	tmpDir := t.TempDir()
+	transcriptPath := filepath.Join(tmpDir, "transcript.jsonl")
+	if err := os.WriteFile(transcriptPath, nil, 0600); err != nil {
+		t.Fatalf("create empty file failed: %v", err)
+	}
+
+	var count int
+	w := NewWatcher(func(_ string, _ stats.UsageMetadata) {
+		count++
+	}, WithPatterns(transcriptPath))
+
+	w.PollOnce() // initialize
+
+	// Write an oversized > 256 KB line followed by a valid normal line.
+	huge := `{"type":"GENERIC","content":"` + strings.Repeat("a", maxLineBytes+4096) + `"}` + "\n"
+	valid := `{"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon-medium","input_tokens":50,"cache_read_tokens":0,"output_tokens":10}` + "\n"
+	if err := os.WriteFile(transcriptPath, []byte(huge+valid), 0600); err != nil {
+		t.Fatalf("write huge+valid failed: %v", err)
+	}
+
+	if n := w.PollOnce(); n != 1 || count != 1 {
+		t.Fatalf("expected oversized line skipped and valid line emitted (n=%d count=%d)", n, count)
+	}
+
+	// Truncate file to a smaller valid line and verify offset rewinds cleanly.
+	if err := os.WriteFile(transcriptPath, []byte(valid), 0600); err != nil {
+		t.Fatalf("truncate rewrite failed: %v", err)
+	}
+	if n := w.PollOnce(); n != 1 || count != 2 {
+		t.Fatalf("expected truncated file to rewind and emit 1 event (n=%d count=%d)", n, count)
+	}
+}
+
+func TestWatcherRunContextCancellationRace(t *testing.T) {
+	tmpDir := t.TempDir()
+	transcriptPath := filepath.Join(tmpDir, "transcript.jsonl")
+	if err := os.WriteFile(transcriptPath, nil, 0600); err != nil {
+		t.Fatalf("create file failed: %v", err)
+	}
+
+	var mu sync.Mutex
+	var got int
+	w := NewWatcher(func(_ string, _ stats.UsageMetadata) {
+		mu.Lock()
+		got++
+		mu.Unlock()
+	}, WithPatterns(transcriptPath), WithPollInterval(15*time.Millisecond))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.Run(ctx)
+	}()
+
+	time.Sleep(35 * time.Millisecond)
+	line := `{"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-5-alpha","input_tokens":10,"cache_read_tokens":20,"output_tokens":5}` + "\n"
+	if err := os.WriteFile(transcriptPath, []byte(line), 0600); err != nil {
+		t.Fatalf("write line failed: %v", err)
+	}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		c := got
+		mu.Unlock()
+		if c >= 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatalf("Watcher.Run did not exit after context cancellation")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got < 1 {
+		t.Errorf("expected at least 1 emitted event, got %d", got)
+	}
+}

@@ -84,6 +84,7 @@ type GatewayState struct {
 	ShowQuotas           bool
 	ScrollOffset         int
 	CurrentProfile       string
+	Sources              []string
 	HasDeprecatedModels  bool
 	DeprecatedModels     []string
 	BaselineMajorVersion int
@@ -136,6 +137,7 @@ type StatusSnapshot struct {
 	Version             string                   `json:"version"`
 	Port                int                      `json:"port"`
 	Profile             string                   `json:"profile"`
+	Sources             []string                 `json:"sources,omitempty"`
 	UptimeSeconds       int64                    `json:"uptime_seconds"`
 	TotalRequests       int                      `json:"total_requests"`
 	TotalTokens         int                      `json:"total_tokens"`
@@ -201,6 +203,7 @@ func NewGatewayState(profile, sortBy string, driftDetected bool, driftLegacyMode
 		StartTime:            time.Now(),
 		SortBy:               sortBy,
 		CurrentProfile:       profile,
+		Sources:              []string{"Proxy"},
 		HasDeprecatedModels:  hasDep,
 		DeprecatedModels:     cleanDep,
 		BaselineMajorVersion: driftBaselineMajor,
@@ -653,11 +656,16 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 	if len(s.DeprecatedModels) > 0 {
 		depCopy = append([]string(nil), s.DeprecatedModels...)
 	}
+	var sourcesCopy []string
+	if len(s.Sources) > 0 {
+		sourcesCopy = append([]string(nil), s.Sources...)
+	}
 
 	snap := StatusSnapshot{
 		Version:       version,
 		Port:          port,
 		Profile:       s.CurrentProfile,
+		Sources:       sourcesCopy,
 		UptimeSeconds: uptimeSec,
 		StatusCounts: StatusCounters{
 			Total2xx: s.Total2xx,

@@ -296,6 +296,31 @@ func TestPrintPlainLogConcurrentRace(t *testing.T) {
 	wg.Wait()
 }
 
+func TestDashboardHeaderTelemetrySources(t *testing.T) {
+	state := stats.NewGatewayState("paid", "tokens", false, nil, 4)
+	state.Sources = []string{"Proxy", "Antigravity"}
+
+	empty := RenderEmptyState(state, 8080)
+	if !strings.Contains(empty, "Sources: Proxy + Antigravity") {
+		t.Errorf("expected Sources: Proxy + Antigravity in empty state:\n%s", empty)
+	}
+	if lines := strings.Split(empty, "\n"); len(lines) > 24 {
+		t.Errorf("empty state with sources exceeded 24 lines: %d", len(lines))
+	}
+
+	state.RecordCompletion("gemini-4-carbon-medium", 200, stats.UsageMetadata{
+		PromptTokenCount: 500, CachedContentTokenCount: 250, CandidatesTokenCount: 100, TotalTokenCount: 600,
+	}, true, 0, "")
+
+	dash := RenderActiveDashboard(state, 8080, 24)
+	if !strings.Contains(dash, "Sources: Proxy + Antigravity") {
+		t.Errorf("expected Sources: Proxy + Antigravity in active dashboard:\n%s", dash)
+	}
+	if lines := strings.Split(dash, "\n"); len(lines) > 24 {
+		t.Errorf("active dashboard with sources exceeded 24 lines: %d", len(lines))
+	}
+}
+
 func Test80x24GeometryAndDeprecationWarnings(t *testing.T) {
 	assertMaxGeometry := func(t *testing.T, label, screen string, maxLines, maxCols int) {
 		t.Helper()

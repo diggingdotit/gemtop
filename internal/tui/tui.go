@@ -402,12 +402,17 @@ func RenderEmptyState(state *stats.GatewayState, port int) string {
 	if len(state.DeprecatedModels) > 0 {
 		depModels = append([]string(nil), state.DeprecatedModels...)
 	}
+	sourcesLabel := formatSourcesLabel(state.Sources)
 	state.RUnlock()
 
 	var buf strings.Builder
 
 	writeLine(&buf, MakeBoxTop("gemtop ────────────────────────────────── [ "+config.AppVersionBanner+" ]"))
-	writeLine(&buf, MakeBoxRow(fmt.Sprintf("Proxy:   http://localhost:%d ➔ generativelanguage.googleapis.com", port)))
+	if sourcesLabel != "" {
+		writeLine(&buf, MakeBoxRowSplit(fmt.Sprintf("Proxy:   http://localhost:%d", port), "Sources: "+sourcesLabel))
+	} else {
+		writeLine(&buf, MakeBoxRow(fmt.Sprintf("Proxy:   http://localhost:%d ➔ generativelanguage.googleapis.com", port)))
+	}
 	writeLine(&buf, MakeBoxRowSplit(fmt.Sprintf("Profile: [ %s ]", pName), "Status: ● READY & LISTENING"))
 	writeLine(&buf, MakeBoxBottom())
 	writeLine(&buf, " 👋 Ready for traffic! No requests received yet.")
@@ -499,12 +504,34 @@ type modelOrder struct {
 	score int
 }
 
+// formatSourcesLabel returns a sanitized, human-readable source list (e.g. "Proxy + Antigravity")
+// when multiple telemetry sources are active, or "" when only the default Proxy source is active.
+func formatSourcesLabel(sources []string) string {
+	if len(sources) <= 1 {
+		return ""
+	}
+	clean := make([]string, 0, len(sources))
+	for _, s := range sources {
+		if trimmed := strings.TrimSpace(terminal.SanitizeTerminalString(s)); trimmed != "" {
+			clean = append(clean, trimmed)
+		}
+	}
+	if len(clean) <= 1 {
+		return ""
+	}
+	return strings.Join(clean, " + ")
+}
+
 // RenderDashboardHeader formats the top proxy status header box.
-func RenderDashboardHeader(buf *strings.Builder, pName string, activeModelsCount int, uptimeStr string, statusLabel string, port int) {
+func RenderDashboardHeader(buf *strings.Builder, pName string, activeModelsCount int, uptimeStr string, statusLabel string, port int, sources ...string) {
 	writeLine(buf, MakeBoxTop("gemtop ────────────────────────────────── [ "+config.AppVersionBanner+" ]"))
 	writeLine(buf, MakeBoxRow(fmt.Sprintf("Proxy:   http://localhost:%d ➔ generativelanguage.googleapis.com", port)))
 	writeLine(buf, MakeBoxRowSplit(fmt.Sprintf("Profile: [ %s ]", pName), fmt.Sprintf("Active Models: %-2d   Uptime: %s", activeModelsCount, uptimeStr)))
-	writeLine(buf, MakeBoxRowSplit("Status:  "+statusLabel, "Host Filter: ACTIVE (Dual-Stack)"))
+	rightMeta := "Host Filter: ACTIVE (Dual-Stack)"
+	if srcLabel := formatSourcesLabel(sources); srcLabel != "" {
+		rightMeta = "Sources: " + srcLabel
+	}
+	writeLine(buf, MakeBoxRowSplit("Status:  "+statusLabel, rightMeta))
 	writeLine(buf, MakeBoxBottom())
 }
 
@@ -806,7 +833,7 @@ func RenderActiveDashboard(state *stats.GatewayState, port int, termHeight ...in
 		statusLabel = ansi("\033[1;31m") + "🛑 THROTTLED" + ansi("\033[0m")
 	}
 
-	RenderDashboardHeader(&buf, pName, activeModelsCount, uptimeStr, statusLabel, port)
+	RenderDashboardHeader(&buf, pName, activeModelsCount, uptimeStr, statusLabel, port, state.Sources...)
 
 	totRPM, totTPM, totTodayReqs, totTodayTokens := 0, 0, 0, 0
 	totPromptTokens, totOutputTokens, totCachedTokens := 0, 0, 0

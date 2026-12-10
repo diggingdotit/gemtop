@@ -153,6 +153,8 @@ Usage of gemtop:
         Upstream response header timeout in seconds (default 60)
   -v, -version
         Print gemtop version and exit
+  -watch-antigravity
+        Passively tail local Antigravity transcript.jsonl files for live token usage
 ```
 
 ---

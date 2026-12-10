@@ -55,6 +55,7 @@ type AppConfig struct {
 	DefaultProfile    string             `json:"default_profile,omitempty"`
 	DefaultSortBy     string             `json:"default_sort_by,omitempty"`
 	TimeoutSeconds    int                `json:"timeout_seconds,omitempty"`
+	WatchAntigravity  bool               `json:"watch_antigravity,omitempty"`
 	AllowedHosts      []string           `json:"allowed_hosts,omitempty"`
 	Profiles          map[string]Profile `json:"profiles,omitempty"`
 }
@@ -435,6 +436,9 @@ func LoadAppConfig(configPath string) (*AppConfig, error) {
 			}
 			if userCfg.TimeoutSeconds > 0 {
 				cfg.TimeoutSeconds = userCfg.TimeoutSeconds
+			}
+			if userCfg.WatchAntigravity {
+				cfg.WatchAntigravity = true
 			}
 			if len(userCfg.AllowedHosts) > 0 {
 				seenHosts := make(map[string]bool, len(cfg.AllowedHosts))

@@ -281,13 +281,18 @@ type AppConfig struct {
 ### 4.1 Hybrid Configuration System (`config.LoadAppConfig`)
 * **Embedded Defaults:** `const DefaultConfigJSON` embedded in the binary containing active Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`) and default settings (`port: 8080`, `refresh_interval_ms: 1000`, etc.). Exact per-project quotas from Google AI Studio can be overlaid via `~/.gemtop.json` or `-override`.
 * **User Settings Overlay:** On startup, `config.LoadAppConfig` checks for an optional `~/.gemtop.json` settings file. If present, it unmarshals user settings over the defaults.
-* **CLI Precedence:** Explicit CLI flags (`-port`, `-profile`, `-config`, `-state-file`, `-reset-state`, `-auto-port`, `-target`) take precedence over both file settings and embedded defaults.
+* **CLI Precedence:** Explicit CLI flags (`-port`, `-profile`, `-config`, `-state-file`, `-reset-state`, `-auto-port`, `-target`, `-watch-antigravity`) take precedence over both file settings (`~/.gemtop.json`, including `watch_antigravity`) and embedded defaults.
 
 ### 4.2 Telemetry Persistence (`config.ResolveStateFilePath`)
 * Daily session statistics (RPD counts, token totals, HTTP status breakdowns) are persisted atomically to `~/.gemtop-state.json`.
 * **Multi-Instance State Isolation:** Non-default ports (e.g. `8081`) automatically namespace their disk state to `~/.gemtop-state-<port>.json` (e.g. `~/.gemtop-state-8081.json`), unless an explicit path is specified via `-state-file`.
 * **Periodic 30-Second Auto-Flush & Graceful Signals:** A background timer periodically flushes disk state (`0600` + `fsync`), and `SIGINT`/`SIGTERM` handlers flush telemetry and restore terminal state on exit. Disk loads enforce bounded reads (`io.LimitReader`) and model-map cardinality caps.
 * **Daily Slate Pruning & Manual Reset:** Resets automatically at 00:00 Pacific Time (`PacificLoc`). On startup, `stats.LoadDiskState` starts clean when the persisted state file is from a previous Pacific date and skips zero-RPD ghost models, preventing stale historical models from reappearing with zero traffic. Operators can also start fresh via `-reset-state` or clear and flush immediately via `[c]` (`GatewayState.Reset()` + `OnClear`).
+
+### 4.3 Passive Antigravity Transcript Watcher (`internal/antigravity`)
+* Enabled via `-watch-antigravity` or `"watch_antigravity": true` in `~/.gemtop.json`.
+* Passively polls `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` read-only via `os.DirFS` byte-offset cursors (1.5s cadence, bounded `256 KB` line reader, max 64 active files, seeking to EOF on pre-existing transcripts at startup and reading newly created conversations from offset `0`).
+* Ingests `PLANNER_RESPONSE` (`status == "DONE"`) and `CHECKPOINT` (`/compact`, attributed to the conversation's last seen model) using additive token accounting (`PromptTokenCount = input_tokens + cache_read_tokens`), emitting sanitized model IDs and numeric `stats.UsageMetadata` into `GatewayState.RecordCompletion` without retaining or exposing prompt text or filesystem paths.
 
 ---
 
@@ -314,6 +319,7 @@ type AppConfig struct {
     "version": "0.8.7",
     "port": 8080,
     "profile": "paid",
+    "sources": ["Proxy", "Antigravity"],
     "uptime_seconds": 142,
     "total_requests": 1,
     "total_tokens": 60,

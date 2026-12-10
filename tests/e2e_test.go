@@ -752,4 +752,117 @@ func TestBinaryE2E(t *testing.T) {
 			t.Fatalf("gemtop did not exit cleanly: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
 		}
 	})
+
+	t.Run("watch_antigravity_transcripts_and_gemini_5_proxy", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":25,"totalTokenCount":75}}`))
+		}))
+		defer upstream.Close()
+
+		port := findFreeLocalPort(t)
+		fakeHome := t.TempDir()
+		stateFile := filepath.Join(fakeHome, "state-ag.json")
+		missingConfig := filepath.Join(fakeHome, "missing.json")
+
+		logDir := filepath.Join(fakeHome, ".gemini", "antigravity-cli", "brain", "conv-e2e", ".system_generated", "logs")
+		if err := os.MkdirAll(logDir, 0700); err != nil {
+			t.Fatalf("mkdir logDir failed: %v", err)
+		}
+		transcriptPath := filepath.Join(logDir, "transcript.jsonl")
+		// Historical line written prior to launch (must be skipped by seek-to-end).
+		if err := os.WriteFile(transcriptPath, []byte(`{"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-hydrogen-medium","input_tokens":999,"output_tokens":1}`+"\n"), 0600); err != nil {
+			t.Fatalf("write historical transcript failed: %v", err)
+		}
+
+		cmd := exec.Command(binPath,
+			"-plain",
+			"-no-color",
+			"-watch-antigravity",
+			"-port", strconv.Itoa(port),
+			"-target", upstream.URL,
+			"-config", missingConfig,
+			"-state-file", stateFile,
+		)
+		cmd.Env = append(os.Environ(), "HOME="+fakeHome, "GEMINI_API_KEY=dummy-e2e-key")
+		var stdout, stderr syncBuffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("failed to start gemtop -watch-antigravity: %v", err)
+		}
+		defer func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+		}()
+
+		waitForTCPReady(t, fmt.Sprintf("localhost:%d", port), 5*time.Second, &stdout, &stderr)
+		// Allow initial seek-to-end PollOnce to complete before appending live turns.
+		time.Sleep(300 * time.Millisecond)
+
+		f, err := os.OpenFile(transcriptPath, os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatalf("open transcript append failed: %v", err)
+		}
+		_, _ = f.WriteString(`{"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-carbon-medium","input_tokens":120,"cache_read_tokens":280,"output_tokens":60}` + "\n")
+		_, _ = f.WriteString(`{"type":"CHECKPOINT","status":"DONE","input_tokens":40,"cache_read_tokens":60,"output_tokens":20}` + "\n")
+		_ = f.Close()
+
+		// Also proxy a future Gemini 5 model through the HTTP gateway.
+		client := &http.Client{Timeout: 5 * time.Second}
+		pReq, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("http://localhost:%d/v1beta/models/gemini-5-neon:generateContent", port), strings.NewReader(`{}`))
+		pResp, err := client.Do(pReq)
+		if err != nil {
+			t.Fatalf("gemini-5 proxy request failed: %v", err)
+		}
+		_ = pResp.Body.Close()
+		if pResp.StatusCode != http.StatusOK {
+			t.Fatalf("gemini-5 proxy status = %d; want 200", pResp.StatusCode)
+		}
+
+		// Poll /__gemtop/status until the watcher ingests both appended transcript events (poll interval 1.5s).
+		statusURL := fmt.Sprintf("http://localhost:%d/__gemtop/status", port)
+		var snap stats.StatusSnapshot
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			resp, err := client.Get(statusURL)
+			if err == nil {
+				body, _ := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				_ = json.Unmarshal(body, &snap)
+				if _, ok := snap.Models["gemini-4-carbon-medium"]; ok {
+					break
+				}
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+
+		if len(snap.Sources) != 2 || snap.Sources[0] != "Proxy" || snap.Sources[1] != "Antigravity" {
+			t.Errorf("expected Sources [Proxy Antigravity], got %v", snap.Sources)
+		}
+		if _, hadHistorical := snap.Models["gemini-4-hydrogen-medium"]; hadHistorical {
+			t.Errorf("expected pre-existing historical transcript turn to be skipped, got %+v", snap.Models["gemini-4-hydrogen-medium"])
+		}
+		carbon, ok := snap.Models["gemini-4-carbon-medium"]
+		if !ok {
+			t.Fatalf("expected gemini-4-carbon-medium from Antigravity transcript, got models: %+v", snap.Models)
+		}
+		// PLANNER_RESPONSE (in=120, cache=280, out=60 -> prompt=400, total=460) + CHECKPOINT (in=40, cache=60, out=20 -> prompt=100, total=120)
+		if carbon.TotalReqs != 2 || carbon.PromptTokens != 500 || carbon.CachedTokens != 340 || carbon.OutputTokens != 80 || carbon.TotalTokens != 580 {
+			t.Errorf("unexpected gemini-4-carbon-medium totals: %+v", carbon)
+		}
+		g5, ok := snap.Models["gemini-5-neon"]
+		if !ok || g5.TotalTokens != 75 || g5.TotalReqs != 1 {
+			t.Errorf("expected gemini-5-neon proxy stats (reqs=1, tokens=75), got ok=%v %+v", ok, g5)
+		}
+
+		if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+			t.Fatalf("failed to send SIGINT: %v", err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("gemtop did not exit cleanly: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		}
+	})
 }
