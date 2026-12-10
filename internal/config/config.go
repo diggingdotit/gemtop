@@ -22,7 +22,7 @@ const (
 
 // External service and documentation URLs.
 const (
-	URLAIStudioAPIKey = "https://aistudio.google.com/app/apikey"
+	URLAIStudioPortal = "https://aistudio.google.com/app/apikey"
 	URLCloudQuotas    = "https://console.cloud.google.com/iam-admin/quotas"
 	URLGeminiPricing  = "https://ai.google.dev/pricing"
 )

@@ -379,7 +379,7 @@ func RenderQuotaOverlay() string {
 	writeLine(&b, MakeBoxRow("Find your exact allocated tier, limits, and request increases at:"))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("1. Google AI Studio (API Keys & Tier / Billing Setup):"))
-	writeLine(&b, MakeBoxRow("   "+config.URLAIStudioAPIKey))
+	writeLine(&b, MakeBoxRow("   "+config.URLAIStudioPortal))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("2. Google Cloud Console (Request Quota Increase):"))
 	writeLine(&b, MakeBoxRow("   "+config.URLCloudQuotas))
