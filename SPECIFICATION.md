@@ -1,4 +1,4 @@
-# gemtop — Specification v0.8.6 (POSIX Unix, Multi-Instance Isolation & Gemini 4 Defaults)
+# gemtop — Specification v0.8.7 (POSIX Unix, Multi-Instance Isolation & Version-Agnostic Model Lifecycle)
 
 A zero-install, real-time terminal capacity monitor, local gateway, and quota governance proxy for the Google Gemini API.
 
@@ -306,12 +306,12 @@ type AppConfig struct {
 * Both endpoints return `Content-Type: application/json`, `Cache-Control: no-store`, and echoed `Access-Control-Allow-Origin` + `Vary: Origin` for verified loopback browser origins.
 * **`GET /__gemtop/health`** response schema:
   ```json
-  { "status": "ok", "version": "0.8.6", "port": 8080, "uptime_seconds": 142 }
+  { "status": "ok", "version": "0.8.7", "port": 8080, "uptime_seconds": 142 }
   ```
 * **`GET /__gemtop/status`** response schema (`stats.StatusSnapshot`):
   ```json
   {
-    "version": "0.8.6",
+    "version": "0.8.7",
     "port": 8080,
     "profile": "paid",
     "uptime_seconds": 142,
@@ -407,7 +407,7 @@ type AppConfig struct {
 * [x] **Go 1.22 Proxy Modernization:** Modern `ProxyRequest.Rewrite` reverse proxy architecture.
 * [x] **Modular Test Suite:** 1-to-1 domain unit test suites, multi-package integration suite (`tests/integration_test.go`), and compiled-binary E2E suite (`tests/e2e_test.go`).
 * [x] **Standard Go Project Layout:** Segregated into `cmd/`, `internal/`, and `tests/`.
-* [x] **Semantic Versioning:** Unified `v0.8.6` across binary, CLI flags (`-v`, `-version`), and documentation.
+* [x] **Semantic Versioning:** Unified `v0.8.7` across binary, CLI flags (`-v`, `-version`), and documentation.
 
 ---
 
@@ -554,3 +554,19 @@ type AppConfig struct {
 
 ### 18.5 Standardized Semantic Versioning (v0.8.6)
 * Unified SemVer `v0.8.6` across binary metadata (`AppVersion`), banners (`v0.8.6-local`), test assertions, `README.md`, and `SPECIFICATION.md`.
+
+---
+
+## Section 19: Version 0.8.7 Changelog — Version-Agnostic Model Lifecycle, Live Deprecation Warnings & CI Public-Docs Gate
+
+### 19.1 Model Lifecycle, Normalization & Future-Proof Quotas (Issue #12)
+* Added `config.NormalizeModelID`, `(major, minor)` `config.ParseGeminiVersion`, and `config.KnownDeprecatedModels` (`gemini-4-argon` → `gemini-4-carbon`, plus retired unversioned models) with replacement quota mapping and hyphen-prefix fallback in `GetLimitsForModel`.
+* Removed deprecated `gemini-4-argon` from `DefaultConfigJSON`, fixed `ApplyOverride` nil-map panic and partial-override zeroing of `TPM`/`RPD` on unlisted Gemini 5+ models, and evaluated drift in `cmd/gemtop/main.go` after `LoadCustomProfiles` and `ApplyOverride`.
+
+### 19.2 Proxy Reasoning Tokens, Live Warnings & 80x24 TUI Hardening
+* Added `ThoughtsTokenCount` and `ToolUsePromptTokenCount` to `stats.UsageMetadata` and `RecordCompletion`, hardened `ResolveModelName` (`/tunedModels/<id>`, lowercasing, leading-alnum guard, 128-byte cap), made `ExtractUsageMetadata` escape-aware, and bounded/sanitized `LoadDiskState`.
+* Added zero-config live-traffic deprecation warnings on `GatewayState`, removed hardcoded Gemini 4 / `< v4` TUI labels, enforced strict 76-col / 24-row geometry across empty and active views, and fixed the cache hit-rate denominator.
+
+### 19.3 Repository Hygiene & Key-Free Live Deprecation CI
+* Centralized external URLs in `internal/config/config.go`, replaced `AIza*` test fixtures with synthetic placeholders, ignored `public/`, and replaced the CI shell check with `GEMTOP_VERIFY_LIVE_DOCS=1 go test -v -run TestDefaultConfigLivePublicDocs ./internal/config`.
+* Unified SemVer `v0.8.7` across binary metadata (`AppVersion`), banners (`v0.8.7-local`), tests, `README.md`, and `SPECIFICATION.md`.

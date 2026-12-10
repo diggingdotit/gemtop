@@ -16,8 +16,8 @@ import (
 
 // Application version metadata.
 const (
-	AppVersion       = "0.8.6"
-	AppVersionBanner = "v0.8.6-local"
+	AppVersion       = "0.8.7"
+	AppVersionBanner = "v0.8.7-local"
 )
 
 // MaxModelIDLen bounds normalized model identifiers to prevent unbounded map keys and layout abuse.
