@@ -286,7 +286,7 @@ type AppConfig struct {
 ### 4.2 Telemetry Persistence (`config.ResolveStateFilePath`)
 * Daily session statistics (RPD counts, token totals, HTTP status breakdowns) are persisted atomically to `~/.gemtop-state.json`.
 * **Multi-Instance State Isolation:** Non-default ports (e.g. `8081`) automatically namespace their disk state to `~/.gemtop-state-<port>.json` (e.g. `~/.gemtop-state-8081.json`), unless an explicit path is specified via `-state-file`.
-* **Periodic 30-Second Auto-Flush:** A dedicated background timer periodically saves disk state so crashes or hard termination never lose more than 30 seconds of telemetry.
+* **Periodic 30-Second Auto-Flush & Graceful Signals:** A background timer periodically flushes disk state (`0600` + `fsync`), and `SIGINT`/`SIGTERM` handlers flush telemetry and restore terminal state on exit. Disk loads enforce bounded reads (`io.LimitReader`) and model-map cardinality caps.
 * **Daily Slate Pruning & Manual Reset:** Resets automatically at 00:00 Pacific Time (`PacificLoc`). On startup, `stats.LoadDiskState` starts clean when the persisted state file is from a previous Pacific date and skips zero-RPD ghost models, preventing stale historical models from reappearing with zero traffic. Operators can also start fresh via `-reset-state` or clear and flush immediately via `[c]` (`GatewayState.Reset()` + `OnClear`).
 
 ---
@@ -347,7 +347,8 @@ type AppConfig struct {
 ## Section 6: ANSI Terminal Formatting & Layout Engine
 
 * **WCAG 2.1 Double-Encoding:** Color-coded status badges (`[OK]` green, `[WARN]` yellow, `[CRIT]` red) with visual text markers.
-* **Visible Width Calculation (`tui.VisibleWidth`):** ANSI sequences and zero-width runes are stripped for exact column measurements.
+* **Strict 76x24 Geometry & Viewport Scrolling:** Enforces 76-column boxes, a `<=24`-line compact budget (`h < 28`), and clamped viewport pagination (`tui.ActiveModelsPageSize`, `tui.ClampScrollOffset`).
+* **Visible Width Calculation (`tui.VisibleWidth`, `tui.TruncateVisible`):** ANSI sequences and zero-width runes are handled consistently for exact column measurements and truncation.
 * **Screen Anti-Ghosting (`tui.FormatScreen`):** Emits `\033[K` on every line and `\033[J` on the screen base.
 
 ---
@@ -358,7 +359,8 @@ type AppConfig struct {
 * `[Space]`: Pause / Resume screen rendering (counters continue in background).
 * `[p]`: Cycle active quota profile (`paid` ➔ `free` ➔ `custom`).
 * `[s]`: Toggle model ranking metric (Tokens vs Requests) and reset viewport scroll offset.
-* `[↑/↓]` / `[j/k]`: Scroll active model viewport when more active models exist than fit on screen (clamped safely on resize and model count changes).
+* `[↑/↓]` / `[j/k]`: Scroll active model viewport when more active models exist than fit on screen (clamped safely on `SIGWINCH` resize and model count changes; `tui.HandleKeypressesFromReader` consumes full ANSI CSI/SS3 sequences cleanly).
+* `Ctrl+L`: Trigger immediate full-screen redraw.
 * `[c]`: Clear active models, rolling counters, and status totals, flushing the clean state to disk immediately.
 * `[h]` / `[?]`: Open Help & Metric Definitions overlay.
 * `[l]`: Open Google Gemini Quota Portals & Limits navigation overlay.
@@ -408,165 +410,3 @@ type AppConfig struct {
 * [x] **Modular Test Suite:** 1-to-1 domain unit test suites, multi-package integration suite (`tests/integration_test.go`), and compiled-binary E2E suite (`tests/e2e_test.go`).
 * [x] **Standard Go Project Layout:** Segregated into `cmd/`, `internal/`, and `tests/`.
 * [x] **Semantic Versioning:** Unified `v0.8.7` across binary, CLI flags (`-v`, `-version`), and documentation.
-
----
-
-## Section 12: Version 1.41 Changelog & Engineering Invariants
-
-* **12.1 Distribution Mechanics:** Pre-compiled standalone Go binaries for POSIX Unix platforms: macOS (`gemtop-darwin-arm64`, `gemtop-darwin-amd64`) and Linux (`gemtop-linux-amd64`, `gemtop-linux-arm64`) with `checksums.txt`.
-* **12.2 Developer Ergonomics:** Streamlined onboarding and Diagnostic Resolution Matrix.
-* **12.3 String Repetition Safety:** Bounds-checked `getBar()` logic preventing `RangeError`.
-
----
-
-## Section 13: Version 1.42 Changelog & Multi-Instance POSIX Architecture
-
-### 13.1 Quota Discovery & Console Navigation
-* **`[l]` Keybinding & Limits Overlay:** Added interactive `[l]` modal displaying direct URLs to Google AI Studio API Keys & Project Billing Setup (`https://aistudio.google.com/app/apikey`), Google Cloud Quotas Console (`https://console.cloud.google.com/iam-admin/quotas?service=generativelanguage.googleapis.com`), and official Gemini API pricing and rate limits overview (`https://ai.google.dev/pricing`).
-* **429 Actionable Resolution:** In-terminal Gateway Health diagnostics surface direct links to the Google Cloud Quota Increase console upon HTTP 429 throttling events.
-
-### 13.2 Multi-Instance State Isolation & Auto-Port Binding
-* **`-state-file` CLI Flag:** Enables custom persistent state paths for project-level isolation.
-* **Port-Based State Namespacing (`resolveStateFilePath`):** Non-default ports automatically isolate disk metrics to `~/.gemtop-state-<port>.json` (e.g., `~/.gemtop-state-8081.json`), preventing file clobbering when running multiple concurrent proxies.
-* **`-auto-port` Flag:** Scans up to 10 sequential ports to bind automatically if target port is occupied (`EADDRINUSE`).
-
-### 13.3 Signal Hardening & 30s Periodic Persistence
-* **`syscall.SIGQUIT` Support:** Gracefully catches `SIGQUIT` (`kill -3` / `Ctrl+\`), ensuring state flush and terminal restoration.
-* **30-Second Background Flush Ticker:** Periodic atomic persistence guarantees session state is never staler than 30 seconds during sudden process terminations.
-
-### 13.4 POSIX Unix Multi-Architecture Distribution
-* **macOS & Linux Release Automation:** Automated GitHub Actions workflow cross-compiling standalone static binaries for:
-  * `gemtop-darwin-arm64` (Apple Silicon M1/M2/M3/M4)
-  * `gemtop-darwin-amd64` (Intel Mac)
-  * `gemtop-linux-amd64` (Linux x86_64)
-  * `gemtop-linux-arm64` (Linux ARM64 / Graviton)
-* **Cryptographic Integrity:** Accompanied by SHA256 `checksums.txt` manifests.
-
-### 13.5 Open-Source Apache 2.0 Licensing
-* Official `LICENSE` file containing the Apache License 2.0, providing explicit patent protection and open-source licensing clarity.
-
----
-
-## Section 14: Version 0.8.2 Changelog & Domain Modularization
-
-### 14.1 Codebase Decomposition
-* Decomposed monolithic 2,240-line `main.go` into cohesive domain files (`config.go`, `proxy.go`, `stats.go`, `terminal.go`, `tui.go`, and `main.go`).
-
-### 14.2 Modern Go 1.22 Reverse Proxy Rewrite Pipeline
-* Modernized `httputil.ReverseProxy` by replacing deprecated `Director` with `ProxyRequest.Rewrite` encapsulated within `newGatewayReverseProxy`.
-
-### 14.3 Test Suite Decomposition & Modernized E2E Pipeline
-* Decomposed monolithic `main_test.go` into 1-to-1 domain test suites and modernized `e2e_test.go`.
-
-### 14.4 Standardized Semantic Versioning (v0.8.2)
-* Unified SemVer `v0.8.2` across the entire project.
-
----
-
-## Section 15: Version 0.8.3 Changelog & Standard Go Project Layout
-
-### 15.1 Standard Go Project Layout Migration
-* Reorganized repository structure into the canonical Standard Go Project Layout (`cmd/`, `internal/`, `test/`), eliminating root clutter on GitHub:
-  * `cmd/gemtop/`: Binary entrypoint and composition root (`main.go`, `main_test.go`).
-  * `internal/config/`: Configuration models, embedded defaults, user overlay, and drift detection.
-  * `internal/proxy/`: Streaming reverse proxy, 64 KB tail inspection tap, origin isolation, and host guards.
-  * `internal/stats/`: In-memory metrics engine, sliding windows, Pacific midnight rollover, and atomic persistence.
-  * `internal/terminal/`: POSIX terminal controls, TIOCGWINSZ dimensions, raw mode, and injection protection.
-  * `internal/tui/`: ANSI dashboard layout, status badges, sparklines, screen formatters, and keybindings.
-  * `test/`: Black-box end-to-end integration tests (`e2e_test.go`).
-
-### 15.2 Internal Package Encapsulation & Test Segregation
-* Enforced Go compiler visibility restrictions: domain packages are private within `internal/` and cannot be imported by external downstream modules.
-* Unit tests remain strictly co-located inside `internal/<pkg>/` to preserve white-box testing fidelity, while high-level system tests reside in `test/`.
-
-### 15.3 Decoupled Telemetry Callback Hooks
-* Introduced thread-safe `OnCompletion` callback hooks in `GatewayState`, completely decoupling accessible screen-reader plain-mode logging from proxy transport internals.
-
-### 15.4 Build & CI Automation
-* Updated all build targets in CI (`ci.yml`) and Release (`release.yml`) workflows to compile `./cmd/gemtop`.
-* Anchored `.gitignore` binary patterns (`/gemtop`, `/gemtop-*`) to the repository root.
-
-### 15.5 Standardized Semantic Versioning (v0.8.3)
-* Unified SemVer `v0.8.3` across binary metadata, banners (`v0.8.3-local`), documentation, test assertions, and release configuration.
-
----
-
-## Section 16: Version 0.8.4 Changelog — Gemini 4 Defaults, Binary E2E & CI Hardening
-
-### 16.1 Gemini 4 Embedded Defaults & Drift Baseline
-* Updated `DefaultConfigJSON` to the active Gemini 4 element lineup (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`), raising the drift detector baseline from major version `3` to `4`.
-* Updated `README.md` examples to `gemini-4-neon` and added a direct link to the live Google AI Studio Rate Limits dashboard (`https://aistudio.google.com/rate-limit`).
-
-### 16.2 Bug Fixes
-* Fixed `AllowedHosts` overlay merge in `config.LoadAppConfig` so user hosts append onto default loopback hosts instead of overwriting defaults and duplicating entries.
-* Fixed a latent response-body drain race and nil dereference in `TestNewGatewayReverseProxyRewrite`.
-
-### 16.3 Test Suite Expansion (`tests/`)
-* Renamed `test/e2e_test.go` to `tests/integration_test.go` (`package tests`) to separate in-process multi-package integration tests from compiled-binary E2E tests.
-* Added `tests/e2e_test.go` (`TestBinaryE2E`) compiling `./cmd/gemtop` and verifying `-v`, live proxying, `main.go` Host/Origin/Fetch-Metadata guards, `-port` collision / `-auto-port` fallback, `-plain` stdout logging, and graceful `SIGINT` state flushing.
-* Added unit tests for `ResolveStateFilePath` and `GetProfileAPIKey`.
-
-### 16.4 CI & Release Workflow Hardening
-* Upgraded `ci.yml` and `release.yml` to `go-version: 'stable'` so builds always include current Go stdlib HTTP/TLS security patches.
-* Enabled CI on `development` pushes/PRs with `concurrency` cancellation, least-privilege `permissions`, `gofmt` verification, and `-race -count=1` execution.
-* Added `gofmt`, `go vet`, `-race` tests, and a tag-vs-binary version guard (`./dist/gemtop-linux-amd64 -v` == `gemtop ${GITHUB_REF_NAME}`) to `release.yml`.
-
-### 16.5 Automated Security Pipeline & Supply-Chain Pinning
-* Added `.github/workflows/security.yml` (`ubuntu-latest`) running `govulncheck`, `gosec`, and `gitleaks` on push/PR and weekly Monday cron.
-* Pinned all GitHub Actions across `ci.yml`, `release.yml`, and `security.yml` to immutable 40-character commit SHAs (`actions/checkout` v7.0.1, `actions/setup-go` v7.1.0, `softprops/action-gh-release` v3.0.4).
-* Added audited inline `#nosec` justifications (`G103`, `G304`, `G117`) and `.gitleaksignore` (3 audited historical dummy test-key fingerprints).
-
----
-
-## Section 17: Version 0.8.5 Changelog — Daily Slate Pruning, Clear Disk Flush & `-reset-state`
-
-### 17.1 Stale Model Pruning on Startup (Issue #4)
-* Updated `stats.LoadDiskState` to start with a clean daily slate whenever `~/.gemtop-state.json` is from a previous Pacific date (`disk.Date != todayStr`), preventing stale historical models (such as legacy `gemini-2.x` entries) and old HTTP status totals from reappearing with zero traffic.
-* Skipped zero-RPD ghost model entries (`rpd <= 0`) on same-day loads.
-
-### 17.2 Full `[c]` Clear with Disk Persistence & `-reset-state` Flag
-* Added `GatewayState.Reset()` and an `OnClear func()` callback wired in `cmd/gemtop/main.go` so pressing `[c]` clears tracked models, rolling windows, and status totals and immediately flushes the clean state to disk.
-* Added the `-reset-state` CLI flag to start fresh and overwrite any persisted state file on startup.
-* Added unit tests (`TestLoadDiskStatePrunesPreviousDayModels`, `TestLoadDiskStateSkipsZeroRPDModelsSameDay`, `TestGatewayStateReset`) and compiled-binary E2E coverage (`TestBinaryE2E/reset_state_flag`).
-
-### 17.3 Standardized Semantic Versioning (v0.8.5)
-* Unified SemVer `v0.8.5` across binary metadata (`AppVersion`), banners (`v0.8.5-local`), test assertions, `README.md`, and `SPECIFICATION.md`.
-
----
-
-## Section 18: Version 0.8.6 Changelog — Loopback CORS, Local Telemetry Endpoints & TUI Viewport Scrolling
-
-### 18.1 Loopback CORS Preflight & Response Handling (Issue #6)
-* Intercepted `OPTIONS` preflight requests from verified loopback browser origins (`localhost`, `127.0.0.1`, `::1`) locally in `cmd/gemtop/main.go` (`newGatewayHandler`) returning `204 No Content` with echoed `Access-Control-Allow-Origin`, `Access-Control-Allow-Methods: GET, POST, OPTIONS`, `Access-Control-Allow-Headers`, and `Vary` headers without forwarding upstream or inflating metrics.
-* Normalized `Access-Control-Allow-Origin` and deduplicated `Vary: Origin` on proxied responses (`ModifyResponse`) and `502` responses (`ErrorHandler`) in `internal/proxy/proxy.go`.
-* Tightened `proxy.IsAllowedOrigin` to require `http`/`https` schemes without userinfo, path, query, or fragment.
-
-### 18.2 Internal Gateway Endpoints (Issue #7)
-* Added `GET`/`HEAD` `/__gemtop/health` (`status`, `version`, `port`, `uptime_seconds`) and `/__gemtop/status` (`stats.StatusSnapshot` via `GatewayState.Snapshot`) behind all loopback `Host`, `Origin`, and `Sec-Fetch-Site` guards without proxying upstream or mutating counters. Non-`GET`/`HEAD` requests return `405 Method Not Allowed`.
-
-### 18.3 TUI Viewport Scrolling & Keypress Hardening (Issue #8)
-* Added `ScrollOffset` to `stats.GatewayState` (reset on `Reset()` and sort toggle) with `tui.ActiveModelsPageSize` and `tui.ClampScrollOffset`, pre-clamping on resize before stepping.
-* Added `tui.HandleKeypressesFromReader` supporting `j`/`k`, ANSI CSI/SS3 `Up`/`Down` arrow sequences (`\x1b[A`, `\x1b[B`, `\x1bOA`, `\x1bOB`), and `Ctrl+L` screen redraw while consuming full CSI sequences cleanly (and satisfying `gosec` G602 statically).
-* Rendered a 76-column scroll indicator in `RenderTopModelsSection` while preserving the 24-line compact budget, updated `RenderQuotaOverlay` to Gemini 4 Hydrogen, and aligned fallback drift baseline to v4.
-
-### 18.4 Architecture SVG & Documentation Sync
-* Replaced ASCII diagram in `README.md` with a self-contained editable vector SVG (`docs/architecture.svg`), documented local telemetry endpoints, browser CORS integration, and `~/.gemtop.json` overlay examples, and added concurrent race stress tests across `cmd/gemtop`, `internal/tui`, `internal/stats`, `internal/proxy`, and `tests/e2e_test.go`.
-
-### 18.5 Standardized Semantic Versioning (v0.8.6)
-* Unified SemVer `v0.8.6` across binary metadata (`AppVersion`), banners (`v0.8.6-local`), test assertions, `README.md`, and `SPECIFICATION.md`.
-
----
-
-## Section 19: Version 0.8.7 Changelog — Version-Agnostic Model Lifecycle, Live Deprecation Warnings & CI Public-Docs Gate
-
-### 19.1 Model Lifecycle, Normalization & Future-Proof Quotas (Issue #12)
-* Added `config.NormalizeModelID`, `(major, minor)` `config.ParseGeminiVersion`, and `config.KnownDeprecatedModels` (`gemini-4-argon` → `gemini-4-carbon`, plus retired unversioned models) with replacement quota mapping and hyphen-prefix fallback in `GetLimitsForModel`.
-* Removed deprecated `gemini-4-argon` from `DefaultConfigJSON`, fixed `ApplyOverride` nil-map panic and partial-override zeroing of `TPM`/`RPD` on unlisted Gemini 5+ models, and evaluated drift in `cmd/gemtop/main.go` after `LoadCustomProfiles` and `ApplyOverride`.
-
-### 19.2 Proxy Reasoning Tokens, Live Warnings & 80x24 TUI Hardening
-* Added `ThoughtsTokenCount` and `ToolUsePromptTokenCount` to `stats.UsageMetadata` and `RecordCompletion`, hardened `ResolveModelName` (`/tunedModels/<id>`, lowercasing, leading-alnum guard, 128-byte cap), made `ExtractUsageMetadata` escape-aware, and bounded/sanitized `LoadDiskState`.
-* Added zero-config live-traffic deprecation warnings on `GatewayState`, removed hardcoded Gemini 4 / `< v4` TUI labels, enforced strict 76-col / 24-row geometry across empty and active views, and fixed the cache hit-rate denominator.
-
-### 19.3 Repository Hygiene & Key-Free Live Deprecation CI
-* Centralized external URLs in `internal/config/config.go`, replaced `AIza*` test fixtures with synthetic placeholders, ignored `public/`, and replaced the CI shell check with `GEMTOP_VERIFY_LIVE_DOCS=1 go test -v -run TestDefaultConfigLivePublicDocs ./internal/config`.
-* Unified SemVer `v0.8.7` across binary metadata (`AppVersion`), banners (`v0.8.7-local`), tests, `README.md`, and `SPECIFICATION.md`.

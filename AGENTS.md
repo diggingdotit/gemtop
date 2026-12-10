@@ -28,6 +28,6 @@ Zero-dependency Go terminal capacity monitor and local loopback gateway for the 
 
 ## Docs, SVG & Workflow
 
-- **Docs & SVG sync:** On proxy, security, endpoint, watcher, CLI flag, or TUI changes — and before releases — sync `docs/architecture.svg` (self-contained XML `<g id="...">` nodes, zero external assets), `README.md` (top `Contents` index + flags), and `SPECIFICATION.md`.
+- **Docs & SVG sync:** On proxy, security, endpoint, watcher, CLI flag, or TUI changes — and before releases — sync `docs/architecture.svg` (self-contained XML `<g id="...">` nodes, zero external assets), `README.md` (top `Contents` index + flags), and `SPECIFICATION.md` (keep `SPECIFICATION.md` strictly as a living architecture & contract spec — no per-release changelogs; release history belongs in GitHub Releases, git tags, and the developer diary).
 - **Release SemVer:** Keep SemVer unified across `internal/config/config.go` (`AppVersion`, `AppVersionBanner`), tests, `README.md`, and `SPECIFICATION.md` (`release.yml` enforces `gemtop -v` == signed `v*` tag).
 - **Branches & hygiene:** Do all work on `development` with linear history (`--ff-only` into `main`) and signed Conventional Commits. Never stage or commit local `CHECKPOINT.md`.
