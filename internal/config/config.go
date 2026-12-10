@@ -5,6 +5,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -123,17 +124,53 @@ var (
 	driftLegacyModels       []string
 	driftBaselineMajor      int
 	embeddedDefaultProfiles map[string]Profile
+	embeddedDepBaseline     deprecationBaseline
 
 	geminiVersionRegex = regexp.MustCompile(`^gemini-(\d+)(?:\.(\d+))?(?:\.\d+)*(?:$|[-_])`)
-	docProseDepRegex   = regexp.MustCompile("(?i)`([a-z0-9][a-z0-9.\\-_]*)`\\s+(?:is\\s+deprecated|has\\s+been\\s+deprecated|is\\s+retired|was\\s+retired)")
-	docBulletModelRe   = regexp.MustCompile("^([ \\t]*)[*\\-]\\s+`([a-zA-Z0-9][a-zA-Z0-9.\\-_]*)`\\s*$")
-	docCodeSpanRe      = regexp.MustCompile("`([a-zA-Z0-9][a-zA-Z0-9.\\-_]*)`")
 )
+
+type deprecationBaseline struct {
+	activeExact     map[string]bool
+	minMajor        int
+	minMinor        int
+	hasBaseline     bool
+	minMinorByMajor map[int]int
+}
+
+func buildDeprecationBaseline(activeDefaults map[string]Profile) deprecationBaseline {
+	b := deprecationBaseline{
+		activeExact:     make(map[string]bool),
+		minMinorByMajor: make(map[int]int),
+	}
+	for _, prof := range activeDefaults {
+		for mName := range prof.Models {
+			mNorm := NormalizeModelID(mName)
+			if mNorm == "" {
+				continue
+			}
+			b.activeExact[mNorm] = true
+			maj, min, ok := ParseGeminiVersion(mNorm)
+			if !ok {
+				continue
+			}
+			if !b.hasBaseline || maj < b.minMajor || (maj == b.minMajor && min < b.minMinor) {
+				b.minMajor = maj
+				b.minMinor = min
+				b.hasBaseline = true
+			}
+			if curMin, exists := b.minMinorByMajor[maj]; !exists || min < curMin {
+				b.minMinorByMajor[maj] = min
+			}
+		}
+	}
+	return b
+}
 
 func init() {
 	var defaultCfg AppConfig
 	if err := json.Unmarshal([]byte(DefaultConfigJSON), &defaultCfg); err == nil {
 		embeddedDefaultProfiles = cloneProfilesMap(defaultCfg.Profiles)
+		embeddedDepBaseline = buildDeprecationBaseline(embeddedDefaultProfiles)
 		appConfig = cloneAppConfig(defaultCfg)
 		profiles = cloneProfilesMap(defaultCfg.Profiles)
 		driftBaselineMajor = computeMaxMajor(embeddedDefaultProfiles)
@@ -252,11 +289,7 @@ func LookupDeprecatedModel(modelName string) (DeprecatedModelInfo, bool) {
 	return DeprecatedModelInfo{}, false
 }
 
-// EvaluateModelDeprecation evaluates whether modelName is deprecated or legacy relative to
-// the provided active default profiles and KnownDeprecatedModels. It supports multi-generation
-// active defaults, intra-major minor rollovers, future major versions (e.g., Gemini 5+), and
-// unversioned/codename models.
-func EvaluateModelDeprecation(modelName string, activeDefaults map[string]Profile) (deprecated bool, replacement string) {
+func evaluateDeprecationWithBaseline(modelName string, b deprecationBaseline) (deprecated bool, replacement string) {
 	norm := NormalizeModelID(modelName)
 	if norm == "" || norm == "system-or-meta" {
 		return false, ""
@@ -264,59 +297,34 @@ func EvaluateModelDeprecation(modelName string, activeDefaults map[string]Profil
 	if info, ok := LookupDeprecatedModel(norm); ok {
 		return true, info.Replacement
 	}
-
-	activeExact := make(map[string]bool)
-	minMajor := 0
-	minMinor := 0
-	hasBaseline := false
-	minMinorByMajor := make(map[int]int)
-
-	for _, prof := range activeDefaults {
-		for mName := range prof.Models {
-			mNorm := NormalizeModelID(mName)
-			if mNorm == "" {
-				continue
-			}
-			activeExact[mNorm] = true
-			maj, min, ok := ParseGeminiVersion(mNorm)
-			if !ok {
-				continue
-			}
-			if !hasBaseline || maj < minMajor || (maj == minMajor && min < minMinor) {
-				minMajor = maj
-				minMinor = min
-				hasBaseline = true
-			}
-			if curMin, exists := minMinorByMajor[maj]; !exists || min < curMin {
-				minMinorByMajor[maj] = min
-			}
-		}
-	}
-
-	if activeExact[norm] {
+	if b.activeExact[norm] {
 		return false, ""
 	}
-
 	maj, min, ok := ParseGeminiVersion(norm)
-	if !ok {
+	if !ok || !b.hasBaseline {
 		return false, ""
 	}
-	if !hasBaseline {
-		return false, ""
-	}
-	if maj < minMajor || (maj == minMajor && min < minMinor) {
+	if maj < b.minMajor || (maj == b.minMajor && min < b.minMinor) {
 		return true, ""
 	}
-	if reqMin, exists := minMinorByMajor[maj]; exists && min < reqMin {
+	if reqMin, exists := b.minMinorByMajor[maj]; exists && min < reqMin {
 		return true, ""
 	}
 	return false, ""
 }
 
+// EvaluateModelDeprecation evaluates whether modelName is deprecated or legacy relative to
+// the provided active default profiles and KnownDeprecatedModels. It supports multi-generation
+// active defaults, intra-major minor rollovers, future major versions (e.g., Gemini 5+), and
+// unversioned/codename models.
+func EvaluateModelDeprecation(modelName string, activeDefaults map[string]Profile) (deprecated bool, replacement string) {
+	return evaluateDeprecationWithBaseline(modelName, buildDeprecationBaseline(activeDefaults))
+}
+
 // ModelDeprecationInfo reports whether modelName is deprecated or legacy against gemtop's
 // embedded active baseline and returns any recommended replacement model ID.
 func ModelDeprecationInfo(modelName string) (deprecated bool, replacement string) {
-	return EvaluateModelDeprecation(modelName, embeddedDefaultProfiles)
+	return evaluateDeprecationWithBaseline(modelName, embeddedDepBaseline)
 }
 
 // IsModelDeprecated reports whether modelName is deprecated or legacy against gemtop's
@@ -381,7 +389,7 @@ func recomputeDriftLocked(profs map[string]Profile) {
 			if norm == "" || seen[norm] {
 				continue
 			}
-			if dep, _ := EvaluateModelDeprecation(norm, embeddedDefaultProfiles); dep {
+			if dep, _ := evaluateDeprecationWithBaseline(norm, embeddedDepBaseline); dep {
 				seen[norm] = true
 				offending = append(offending, norm)
 			}
@@ -415,68 +423,69 @@ func LoadAppConfig(configPath string) (*AppConfig, error) {
 	// #nosec G304 -- configPath is explicitly provided by the local CLI operator.
 	if data, err := os.ReadFile(resolvedPath); err == nil {
 		var userCfg AppConfig
-		if err := json.Unmarshal(data, &userCfg); err == nil {
-			if userCfg.Port > 0 {
-				cfg.Port = userCfg.Port
+		if err := json.Unmarshal(data, &userCfg); err != nil {
+			return nil, fmt.Errorf("invalid JSON in %s: %w", resolvedPath, err)
+		}
+		if userCfg.Port > 0 {
+			cfg.Port = userCfg.Port
+		}
+		if userCfg.Target != "" {
+			cfg.Target = userCfg.Target
+		}
+		if userCfg.APIKey != "" {
+			cfg.APIKey = userCfg.APIKey
+		}
+		if userCfg.RefreshIntervalMS > 0 {
+			cfg.RefreshIntervalMS = userCfg.RefreshIntervalMS
+		}
+		if userCfg.DefaultProfile != "" {
+			cfg.DefaultProfile = userCfg.DefaultProfile
+		}
+		if userCfg.DefaultSortBy != "" {
+			cfg.DefaultSortBy = userCfg.DefaultSortBy
+		}
+		if userCfg.TimeoutSeconds > 0 {
+			cfg.TimeoutSeconds = userCfg.TimeoutSeconds
+		}
+		if userCfg.WatchAntigravity {
+			cfg.WatchAntigravity = true
+		}
+		if len(userCfg.AllowedHosts) > 0 {
+			seenHosts := make(map[string]bool, len(cfg.AllowedHosts))
+			for _, h := range cfg.AllowedHosts {
+				seenHosts[strings.ToLower(strings.TrimSpace(h))] = true
 			}
-			if userCfg.Target != "" {
-				cfg.Target = userCfg.Target
-			}
-			if userCfg.APIKey != "" {
-				cfg.APIKey = userCfg.APIKey
-			}
-			if userCfg.RefreshIntervalMS > 0 {
-				cfg.RefreshIntervalMS = userCfg.RefreshIntervalMS
-			}
-			if userCfg.DefaultProfile != "" {
-				cfg.DefaultProfile = userCfg.DefaultProfile
-			}
-			if userCfg.DefaultSortBy != "" {
-				cfg.DefaultSortBy = userCfg.DefaultSortBy
-			}
-			if userCfg.TimeoutSeconds > 0 {
-				cfg.TimeoutSeconds = userCfg.TimeoutSeconds
-			}
-			if userCfg.WatchAntigravity {
-				cfg.WatchAntigravity = true
-			}
-			if len(userCfg.AllowedHosts) > 0 {
-				seenHosts := make(map[string]bool, len(cfg.AllowedHosts))
-				for _, h := range cfg.AllowedHosts {
-					seenHosts[strings.ToLower(strings.TrimSpace(h))] = true
+			for _, h := range userCfg.AllowedHosts {
+				key := strings.ToLower(strings.TrimSpace(h))
+				if key != "" && !seenHosts[key] {
+					seenHosts[key] = true
+					cfg.AllowedHosts = append(cfg.AllowedHosts, h)
 				}
-				for _, h := range userCfg.AllowedHosts {
-					key := strings.ToLower(strings.TrimSpace(h))
-					if key != "" && !seenHosts[key] {
-						seenHosts[key] = true
-						cfg.AllowedHosts = append(cfg.AllowedHosts, h)
+			}
+		}
+		if len(userCfg.Profiles) > 0 {
+			if cfg.Profiles == nil {
+				cfg.Profiles = make(map[string]Profile)
+			}
+			for pName, pDef := range userCfg.Profiles {
+				cleanDef := cloneProfile(pDef)
+				existing, exists := cfg.Profiles[pName]
+				if !exists {
+					cfg.Profiles[pName] = cleanDef
+				} else {
+					if existing.Models == nil {
+						existing.Models = make(map[string]ModelLimits)
 					}
-				}
-			}
-			if len(userCfg.Profiles) > 0 {
-				if cfg.Profiles == nil {
-					cfg.Profiles = make(map[string]Profile)
-				}
-				for pName, pDef := range userCfg.Profiles {
-					cleanDef := cloneProfile(pDef)
-					existing, exists := cfg.Profiles[pName]
-					if !exists {
-						cfg.Profiles[pName] = cleanDef
-					} else {
-						if existing.Models == nil {
-							existing.Models = make(map[string]ModelLimits)
-						}
-						for mName, mLimit := range cleanDef.Models {
-							existing.Models[mName] = mLimit
-						}
-						if cleanDef.Description != "" {
-							existing.Description = cleanDef.Description
-						}
-						if cleanDef.APIKey != "" {
-							existing.APIKey = cleanDef.APIKey
-						}
-						cfg.Profiles[pName] = existing
+					for mName, mLimit := range cleanDef.Models {
+						existing.Models[mName] = mLimit
 					}
+					if cleanDef.Description != "" {
+						existing.Description = cleanDef.Description
+					}
+					if cleanDef.APIKey != "" {
+						existing.APIKey = cleanDef.APIKey
+					}
+					cfg.Profiles[pName] = existing
 				}
 			}
 		}
@@ -612,6 +621,7 @@ func LoadCustomProfiles(filePath string) {
 
 	var custom map[string]Profile
 	if err := json.Unmarshal(data, &custom); err != nil {
+		log.Printf("Warning: invalid JSON in custom profiles file %s: %v", resolved, err)
 		return
 	}
 
@@ -773,14 +783,15 @@ func GetProfileDescription(profileName string) string {
 	return profileName
 }
 
-// GetProfileAPIKey returns any API key configured specifically for this profile.
+// GetProfileAPIKey returns any API key configured specifically for this profile,
+// falling back to the top-level appConfig.APIKey when no profile-specific key is set.
 func GetProfileAPIKey(profileName string) string {
 	profilesLock.RLock()
 	defer profilesLock.RUnlock()
-	if p, ok := profiles[profileName]; ok {
+	if p, ok := profiles[profileName]; ok && p.APIKey != "" {
 		return p.APIKey
 	}
-	return ""
+	return appConfig.APIKey
 }
 
 // GetSortedProfileNames returns alphabetically sorted profile names.
@@ -814,134 +825,4 @@ func ResolveStateFilePath(cliStateFile string, port int) string {
 		return ExpandHome(fmt.Sprintf("~/.gemtop-state-%d.json", port))
 	}
 	return ExpandHome("~/.gemtop-state.json")
-}
-
-func isActiveShutdownValue(raw string) bool {
-	v := strings.ToLower(strings.TrimSpace(raw))
-	v = strings.Trim(v, "*_` ")
-	if v == "" || v == "-" || v == "—" || v == "–" || v == "n/a" || v == "none" || v == "tbd" || v == "active" {
-		return true
-	}
-	if strings.Contains(v, "no shutdown") ||
-		strings.Contains(v, "not announced") ||
-		strings.Contains(v, "not deprecated") ||
-		strings.Contains(v, "no deprecation") {
-		return true
-	}
-	return false
-}
-
-// ParseDeprecatedModelsFromDoc extracts deprecated model identifiers and shutdown reasons
-// from Google's public Gemini API markdown documentation (prose notices, bulleted model
-// lifecycle schedules, and markdown tables).
-func ParseDeprecatedModelsFromDoc(markdown string) map[string]string {
-	deprecated := make(map[string]string)
-	lines := strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n")
-
-	var currentBulletModel string
-	currentBulletIndent := -1
-	tableShutdownCol := -1
-
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-
-		// 1. Prose deprecation notices (e.g., "`gemini-4-argon` is deprecated").
-		for _, m := range docProseDepRegex.FindAllStringSubmatch(line, -1) {
-			if len(m) >= 2 {
-				norm := NormalizeModelID(m[1])
-				if norm != "" {
-					deprecated[norm] = trimmed
-				}
-			}
-		}
-
-		// 2. Markdown table parsing.
-		if strings.HasPrefix(trimmed, "|") && strings.Count(trimmed, "|") >= 2 {
-			currentBulletModel = ""
-			cells := strings.Split(strings.Trim(trimmed, "|"), "|")
-			isSeparator := true
-			for i := range cells {
-				cells[i] = strings.TrimSpace(cells[i])
-				cellClean := strings.Trim(cells[i], "-: ")
-				if cellClean != "" {
-					isSeparator = false
-				}
-			}
-			if isSeparator {
-				continue
-			}
-
-			// Detect header row containing "Model" and a "Shutdown" / "Deprecation" column.
-			foundModelHdr := false
-			foundShutCol := -1
-			for idx, c := range cells {
-				lc := strings.ToLower(c)
-				if strings.Contains(lc, "model") {
-					foundModelHdr = true
-				}
-				if foundShutCol == -1 && (strings.Contains(lc, "shutdown") || strings.Contains(lc, "discontinu")) {
-					foundShutCol = idx
-				}
-			}
-			if foundModelHdr && foundShutCol >= 0 {
-				tableShutdownCol = foundShutCol
-				continue
-			}
-
-			if tableShutdownCol >= 0 && tableShutdownCol < len(cells) && len(cells) > 0 {
-				shutVal := cells[tableShutdownCol]
-				if !isActiveShutdownValue(shutVal) {
-					for _, cm := range docCodeSpanRe.FindAllStringSubmatch(cells[0], -1) {
-						if len(cm) >= 2 {
-							norm := NormalizeModelID(cm[1])
-							if norm != "" {
-								deprecated[norm] = shutVal
-							}
-						}
-					}
-				}
-			}
-			continue
-		}
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			tableShutdownCol = -1
-			if strings.HasPrefix(trimmed, "#") {
-				currentBulletModel = ""
-				currentBulletIndent = -1
-			}
-			continue
-		}
-
-		// 3. Bulleted model schedule entries:
-		//    * `gemini-4-argon`
-		//      * Release date: ...
-		//      * Shutdown date: ...
-		if bm := docBulletModelRe.FindStringSubmatch(line); len(bm) >= 3 {
-			currentBulletIndent = len(bm[1])
-			currentBulletModel = NormalizeModelID(bm[2])
-			continue
-		}
-
-		if currentBulletModel != "" {
-			indent := len(line) - len(strings.TrimLeft(line, " \t"))
-			if indent <= currentBulletIndent && (strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "-")) {
-				currentBulletModel = ""
-				currentBulletIndent = -1
-				continue
-			}
-			if indent > currentBulletIndent {
-				lower := strings.ToLower(trimmed)
-				if strings.Contains(lower, "shutdown") {
-					if colonIdx := strings.IndexByte(trimmed, ':'); colonIdx != -1 {
-						val := trimmed[colonIdx+1:]
-						if !isActiveShutdownValue(val) {
-							deprecated[currentBulletModel] = strings.TrimSpace(val)
-						}
-					}
-				}
-			}
-		}
-	}
-
-	return deprecated
 }

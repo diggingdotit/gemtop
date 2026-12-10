@@ -130,8 +130,9 @@ func (w *Watcher) PollOnce() int {
 	if !w.initialized {
 		for _, df := range files {
 			w.cursors[df.path] = &fileCursor{
-				offset:  df.size,
-				modTime: df.modTime,
+				offset:    df.size,
+				lastModel: seedLastModel(df.path, df.size),
+				modTime:   df.modTime,
 			}
 		}
 		w.initialized = true
@@ -211,6 +212,53 @@ func (w *Watcher) discoverFiles() []discoveredFile {
 	}
 
 	return files
+}
+
+// seedLastModel inspects at most the trailing 64 KB of an existing transcript on startup
+// to recover the conversation's active model without emitting historical completions,
+// ensuring an immediate post-startup CHECKPOINT (/compact) event is attributed accurately.
+func seedLastModel(path string, size int64) string {
+	if size <= 0 {
+		return ""
+	}
+	f, err := os.DirFS(filepath.Dir(path)).Open(filepath.Base(path))
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+
+	const seedTailBytes = 64 * 1024
+	if size > seedTailBytes {
+		seeker, ok := f.(io.ReadSeeker)
+		if !ok {
+			return ""
+		}
+		if _, err := seeker.Seek(size-seedTailBytes, io.SeekStart); err != nil {
+			return ""
+		}
+	}
+
+	br := bufio.NewReaderSize(f, readBufSize)
+	if size > seedTailBytes {
+		// Discard potentially partial leading line after mid-file seek.
+		_, _, _, _ = readBoundedLine(br, maxLineBytes)
+	}
+
+	lastModel := ""
+	for {
+		line, _, oversized, complete := readBoundedLine(br, maxLineBytes)
+		if !complete {
+			break
+		}
+		if oversized || len(line) == 0 {
+			continue
+		}
+		_, _, _, updated := parseTranscriptLine(line, lastModel)
+		if updated != "" {
+			lastModel = updated
+		}
+	}
+	return lastModel
 }
 
 func (w *Watcher) readAppendedLines(path string, cur *fileCursor) int {

@@ -513,8 +513,12 @@ func TestResolveStateFilePath(t *testing.T) {
 }
 
 func TestGetProfileAPIKey(t *testing.T) {
+	SetCurrentAppConfig(AppConfig{})
 	InitProfiles()
-	t.Cleanup(InitProfiles)
+	t.Cleanup(func() {
+		SetCurrentAppConfig(AppConfig{})
+		InitProfiles()
+	})
 
 	tmpDir := t.TempDir()
 	profilesPath := filepath.Join(tmpDir, "profiles.json")
@@ -543,6 +547,27 @@ func TestGetProfileAPIKey(t *testing.T) {
 	}
 	if got := GetProfileAPIKey("does-not-exist"); got != "" {
 		t.Errorf("GetProfileAPIKey(does-not-exist) = %q; want empty string", got)
+	}
+
+	// Verify top-level appConfig.APIKey fallback when profile lacks a dedicated key.
+	SetCurrentAppConfig(AppConfig{APIKey: "dummy-top-level-fallback"})
+	if got := GetProfileAPIKey("keyed"); got != "dummy-profile-secret" {
+		t.Errorf("profile key should take precedence over top-level key, got %q", got)
+	}
+	if got := GetProfileAPIKey("keyless"); got != "dummy-top-level-fallback" {
+		t.Errorf("GetProfileAPIKey(keyless) = %q; want dummy-top-level-fallback", got)
+	}
+	if got := GetProfileAPIKey("does-not-exist"); got != "dummy-top-level-fallback" {
+		t.Errorf("GetProfileAPIKey(does-not-exist) = %q; want dummy-top-level-fallback", got)
+	}
+
+	// Verify malformed ~/.gemtop.json returns a descriptive parse error rather than silently succeeding.
+	badConfigPath := filepath.Join(tmpDir, "malformed.json")
+	if err := os.WriteFile(badConfigPath, []byte(`{"port": 8080,}`), 0600); err != nil {
+		t.Fatalf("failed to write malformed config: %v", err)
+	}
+	if _, err := LoadAppConfig(badConfigPath); err == nil {
+		t.Errorf("expected LoadAppConfig to return error on malformed JSON file")
 	}
 }
 

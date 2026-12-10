@@ -311,7 +311,10 @@ func SaveDiskState(state *GatewayState, stateFile string, loc *time.Location) er
 		_ = os.Remove(tmpName) // Clean up if rename fails
 	}()
 
-	_ = tmp.Chmod(0600)
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return err
@@ -488,6 +491,17 @@ func CheckPacificMidnightRollover(state *GatewayState, lastDate *string, loc *ti
 	*lastDate = currentDate
 }
 
+// RecordUpstreamError records a 5xx proxy transport error with sanitized client diagnostic text.
+func (s *GatewayState) RecordUpstreamError(errMsg string) {
+	s.Lock()
+	s.Total5xx++
+	if errMsg != "" {
+		s.LastClientError = SanitizeClientError(errMsg, maxClientErrorRunes)
+		s.LastClientTime = time.Now()
+	}
+	s.Unlock()
+}
+
 // RecordCompletion atomically updates gateway and model metrics for a finished request.
 func (s *GatewayState) RecordCompletion(modelName string, statusCode int, usage UsageMetadata, hasUsage bool, retryIn time.Duration, clientErr string) {
 	var onComplete func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
@@ -578,6 +592,22 @@ func (s *GatewayState) RecordCompletion(modelName string, statusCode int, usage 
 	}
 	m.WindowHistory = append(m.WindowHistory, sample)
 	m.History5m = append(m.History5m, sample)
+
+	// Refresh live 60-second RPM/TPM immediately so OnCompletion (-plain mode) never logs stale 0s.
+	cutoff60s := now.Add(-60 * time.Second)
+	valid60 := m.WindowHistory[:0]
+	rpm, tpm := 0, 0
+	for _, samp := range m.WindowHistory {
+		if samp.Timestamp.After(cutoff60s) {
+			valid60 = append(valid60, samp)
+			rpm++
+			tpm += samp.Tokens
+		}
+	}
+	m.WindowHistory = valid60
+	m.RPM = rpm
+	m.TPM = tpm
+
 	onComplete = s.OnCompletion
 	s.Unlock()
 
@@ -596,7 +626,8 @@ func (s *GatewayState) RecalculateWindows(now time.Time) {
 func (s *GatewayState) recalculateWindowsLocked(now time.Time) {
 	cutoff60s := now.Add(-60 * time.Second)
 	cutoff5m := now.Add(-5 * time.Minute)
-	cutoffPrior4m := now.Add(-4 * time.Minute)
+	// 3-minute baseline window [now-4m, now-1m] compared against the most recent 1m for churn %.
+	cutoffPrior3m := now.Add(-4 * time.Minute)
 
 	for _, m := range s.Models {
 		valid60 := m.WindowHistory[:0]
@@ -615,20 +646,20 @@ func (s *GatewayState) recalculateWindowsLocked(now time.Time) {
 
 		valid5m := m.History5m[:0]
 		recent1mTokens := 0
-		prior4mTokens := 0
+		prior3mTokens := 0
 		for _, samp := range m.History5m {
 			if samp.Timestamp.After(cutoff5m) {
 				valid5m = append(valid5m, samp)
 				if samp.Timestamp.After(cutoff60s) {
 					recent1mTokens += samp.Tokens
-				} else if samp.Timestamp.After(cutoffPrior4m) {
-					prior4mTokens += samp.Tokens
+				} else if samp.Timestamp.After(cutoffPrior3m) {
+					prior3mTokens += samp.Tokens
 				}
 			}
 		}
 		m.History5m = valid5m
 
-		priorAvgPerMin := float64(prior4mTokens) / 3.0
+		priorAvgPerMin := float64(prior3mTokens) / 3.0
 		if priorAvgPerMin > 0 {
 			m.ChurnPercent = ((float64(recent1mTokens) - priorAvgPerMin) / priorAvgPerMin) * 100.0
 		} else if recent1mTokens > 0 {

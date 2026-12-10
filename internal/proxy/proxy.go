@@ -23,14 +23,8 @@ import (
 	"gemtop/internal/terminal"
 )
 
-// GeminiResponse represents a minimal Gemini API response payload containing usage metadata.
-type GeminiResponse struct {
-	UsageMetadata stats.UsageMetadata `json:"usageMetadata"`
-}
-
 // MaxTailBuf is the bounded 64 KB trailing window size for response stream inspection.
 const MaxTailBuf = 64 * 1024
-const maxTailBuf = MaxTailBuf
 
 const (
 	// CORSAllowMethods lists HTTP methods allowed for verified loopback CORS preflights.
@@ -40,20 +34,6 @@ const (
 )
 
 var keySanitizer = regexp.MustCompile(`(?i)([?&](?:key|api_key|apikey|access_token)=)[^&\s#]*`)
-
-func truncateRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return ""
-	}
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
-		return s
-	}
-	if maxRunes <= 3 {
-		return string(runes[:maxRunes])
-	}
-	return string(runes[:maxRunes-3]) + "..."
-}
 
 // NewGatewayReverseProxy constructs a configured httputil.ReverseProxy using the Go 1.22+ Rewrite hook.
 func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *stats.GatewayState, keyProvider ...func(profile string) string) *httputil.ReverseProxy {
@@ -103,13 +83,8 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *st
 			TLSHandshakeTimeout: 10 * time.Second,
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, _ error) {
-			state.Lock()
-			state.Total5xx++
 			sanitizedURL := terminal.SanitizeTerminalString(SanitizeURL(req.URL.String()))
-			errMsg := truncateRunes(fmt.Sprintf("502 Bad Gateway (Upstream error for %s)", sanitizedURL), 60)
-			state.LastClientError = errMsg
-			state.LastClientTime = time.Now()
-			state.Unlock()
+			state.RecordUpstreamError(fmt.Sprintf("502 Bad Gateway (Upstream error for %s)", sanitizedURL))
 
 			if origin := req.Header.Get("Origin"); origin != "" && IsAllowedOrigin(origin) && req.Header.Get("Sec-Fetch-Site") != "cross-site" {
 				rw.Header().Set("Access-Control-Allow-Origin", origin)
@@ -118,13 +93,16 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *st
 			http.Error(rw, "Bad Gateway: Upstream connection error", http.StatusBadGateway)
 		},
 		ModifyResponse: func(res *http.Response) error {
+			modelName := "system-or-meta"
 			if res.Request != nil {
 				if origin := res.Request.Header.Get("Origin"); origin != "" && IsAllowedOrigin(origin) && res.Request.Header.Get("Sec-Fetch-Site") != "cross-site" {
 					res.Header.Set("Access-Control-Allow-Origin", origin)
 					addVaryHeader(res.Header, "Origin")
 				}
+				if res.Request.URL != nil {
+					modelName = ResolveModelName(res.Request.URL.Path)
+				}
 			}
-			modelName := ResolveModelName(res.Request.URL.Path)
 			res.Body = NewInspectingReadCloser(res.Body, res.StatusCode, modelName, res.Header, state)
 			return nil
 		},
@@ -185,10 +163,10 @@ func (r *inspectingReadCloser) Read(p []byte) (int, error) {
 		chunk := p[:n]
 		r.mu.Lock()
 		r.tailBuf = append(r.tailBuf, chunk...)
-		if len(r.tailBuf) > maxTailBuf {
+		if len(r.tailBuf) > MaxTailBuf {
 			// In-place buffer copy eliminates continuous heap allocation churn on multi-megabyte streams.
-			copy(r.tailBuf, r.tailBuf[len(r.tailBuf)-maxTailBuf:])
-			r.tailBuf = r.tailBuf[:maxTailBuf]
+			copy(r.tailBuf, r.tailBuf[len(r.tailBuf)-MaxTailBuf:])
+			r.tailBuf = r.tailBuf[:MaxTailBuf]
 		}
 		r.mu.Unlock()
 	}
@@ -334,8 +312,7 @@ func ExtractErrorMessage(data []byte, statusCode int) string {
 	}
 	var errResp ErrorResponse
 	if err := json.Unmarshal(data, &errResp); err == nil && errResp.Error.Message != "" {
-		msg := terminal.SanitizeTerminalString(SanitizeURL(errResp.Error.Message))
-		msg = truncateRunes(msg, 55)
+		msg := stats.SanitizeClientError(SanitizeURL(errResp.Error.Message), 55)
 		return fmt.Sprintf("%d %s (%s)", statusCode, http.StatusText(statusCode), msg)
 	}
 	return fmt.Sprintf("%d %s", statusCode, http.StatusText(statusCode))

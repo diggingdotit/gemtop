@@ -92,9 +92,23 @@ func TestWatcherStartupSeekToEndAndIncrementalTail(t *testing.T) {
 		mu.Unlock()
 	}, WithPatterns(pattern))
 
-	// First poll seeks to EOF on pre-existing files without emitting historical turns.
+	// First poll seeks to EOF on pre-existing files without emitting historical turns,
+	// while seeding lastModel ("gemini-4-hydrogen-medium") so an immediate post-launch CHECKPOINT works.
 	if n := w.PollOnce(); n != 0 {
 		t.Fatalf("expected 0 events on initial seek-to-end poll, got %d", n)
+	}
+
+	// Append an immediate CHECKPOINT right after startup before any new PLANNER_RESPONSE.
+	initF, err := os.OpenFile(transcriptPath, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatalf("open append initF failed: %v", err)
+	}
+	if _, err := initF.WriteString(`{"type":"CHECKPOINT","status":"DONE","input_tokens":50,"cache_read_tokens":50,"output_tokens":10}` + "\n"); err != nil {
+		t.Fatalf("write post-startup checkpoint failed: %v", err)
+	}
+	_ = initF.Close()
+	if n := w.PollOnce(); n != 1 {
+		t.Fatalf("expected 1 event from seeded-model CHECKPOINT, got %d", n)
 	}
 
 	// Append a partial line (no trailing newline) -> must not emit yet.
@@ -139,17 +153,20 @@ func TestWatcherStartupSeekToEndAndIncrementalTail(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(events) != 3 {
-		t.Fatalf("expected 3 total events, got %d: %+v", len(events), events)
+	if len(events) != 4 {
+		t.Fatalf("expected 4 total events, got %d: %+v", len(events), events)
 	}
-	if events[0].model != "gemini-4-neon-medium" || events[0].usage.PromptTokenCount != 500 || events[0].usage.TotalTokenCount != 550 {
-		t.Errorf("unexpected event[0]: %+v", events[0])
+	if events[0].model != "gemini-4-hydrogen-medium" || events[0].usage.PromptTokenCount != 100 || events[0].usage.TotalTokenCount != 110 {
+		t.Errorf("unexpected event[0] (seeded CHECKPOINT): %+v", events[0])
 	}
-	if events[1].model != "gemini-4-neon-medium" || events[1].usage.PromptTokenCount != 500 || events[1].usage.TotalTokenCount != 580 {
-		t.Errorf("unexpected event[1] (CHECKPOINT): %+v", events[1])
+	if events[1].model != "gemini-4-neon-medium" || events[1].usage.PromptTokenCount != 500 || events[1].usage.TotalTokenCount != 550 {
+		t.Errorf("unexpected event[1]: %+v", events[1])
 	}
-	if events[2].model != "gemini-4-carbon-medium" || events[2].usage.TotalTokenCount != 500 {
-		t.Errorf("unexpected event[2] (new conv): %+v", events[2])
+	if events[2].model != "gemini-4-neon-medium" || events[2].usage.PromptTokenCount != 500 || events[2].usage.TotalTokenCount != 580 {
+		t.Errorf("unexpected event[2] (CHECKPOINT): %+v", events[2])
+	}
+	if events[3].model != "gemini-4-carbon-medium" || events[3].usage.TotalTokenCount != 500 {
+		t.Errorf("unexpected event[3] (new conv): %+v", events[3])
 	}
 }
 

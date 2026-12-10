@@ -23,6 +23,7 @@ import (
 var (
 	colorMu      sync.RWMutex
 	colorEnabled = true
+	plainLogMu   sync.Mutex
 )
 
 // SetColorEnabled enables or disables ANSI color codes.
@@ -60,19 +61,25 @@ func FormatCount(n int) string {
 
 // FormatCountExact formats numbers with standard comma thousand separators.
 func FormatCountExact(n int) string {
+	if n < 0 {
+		return "-" + FormatCountExact(-n)
+	}
 	if n < 1000 {
 		return strconv.Itoa(n)
 	}
 	s := strconv.Itoa(n)
-	var res []string
-	for len(s) > 3 {
-		res = append([]string{s[len(s)-3:]}, res...)
-		s = s[:len(s)-3]
+	var b strings.Builder
+	b.Grow(len(s) + (len(s)-1)/3)
+	first := len(s) % 3
+	if first == 0 {
+		first = 3
 	}
-	if len(s) > 0 {
-		res = append([]string{s}, res...)
+	b.WriteString(s[:first])
+	for i := first; i < len(s); i += 3 {
+		b.WriteByte(',')
+		b.WriteString(s[i : i+3])
 	}
-	return strings.Join(res, ",")
+	return b.String()
 }
 
 // FormatRPD renders daily request counts or "Inf" if unlimited.
@@ -254,28 +261,7 @@ func MakeBoxRow(content string) string {
 
 // MakeBoxRowSplit formats a single 76-column box row with left and right aligned content.
 func MakeBoxRowSplit(left, right string) string {
-	leftW := VisibleWidth(left)
-	rightW := VisibleWidth(right)
-	if leftW+1+rightW > BoxInnerWidth {
-		maxRight := BoxInnerWidth - 2
-		if rightW > maxRight {
-			right = TruncateVisible(right, maxRight)
-			rightW = VisibleWidth(right)
-		}
-		maxLeft := BoxInnerWidth - 1 - rightW
-		if maxLeft < 0 {
-			maxLeft = 0
-		}
-		if leftW > maxLeft {
-			left = TruncateVisible(left, maxLeft)
-			leftW = VisibleWidth(left)
-		}
-	}
-	space := BoxInnerWidth - leftW - rightW
-	if space < 1 {
-		space = 1
-	}
-	return "│ " + left + strings.Repeat(" ", space) + right + " │"
+	return "│ " + FormatRowSplit(left, right, BoxInnerWidth) + " │"
 }
 
 // FormatRowSplit formats an unbordered row with left and right content bounded and padded to totalWidth.
@@ -715,11 +701,7 @@ func RenderTopModelsSection(buf *strings.Builder, ordered []modelOrder, pName st
 		)
 		writeLine(buf, TruncateVisible(tpmLine, 76))
 
-		rpdLimitStr := "Inf"
-		if limits.RPD > 0 {
-			rpdLimitStr = FormatCountExact(limits.RPD)
-		}
-		rpdRatio := PadLeft(FormatCountExact(m.RPD), 6) + " / " + PadRight(rpdLimitStr, 6)
+		rpdRatio := PadLeft(FormatCountExact(m.RPD), 6) + " / " + PadRight(FormatRPD(limits.RPD), 6)
 		rpdLine := fmt.Sprintf("    RPD  %s  %s  %s  %s  %s",
 			RenderBar(m.RPD, limits.RPD, barWidth),
 			rpdRatio,
@@ -946,6 +928,7 @@ func FprintPlainLog(w io.Writer, state *stats.GatewayState, modelName string, st
 	}
 
 	safeName := terminal.SanitizeTerminalString(modelName)
+	plainLogMu.Lock()
 	_, _ = fmt.Fprintf(w, "[%s] %s: %d/%d RPM (%d%%), %s/%s TPM (%d%%), RPD: %d/%s. Status: %s. (HTTP %d)%s\n",
 		nowStr,
 		safeName,
@@ -956,6 +939,7 @@ func FprintPlainLog(w io.Writer, state *stats.GatewayState, modelName string, st
 		statusCode,
 		depSuffix,
 	)
+	plainLogMu.Unlock()
 }
 
 // HandleKeypresses processes interactive user keypresses from os.Stdin in cbreak mode.

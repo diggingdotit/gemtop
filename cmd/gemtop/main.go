@@ -192,8 +192,8 @@ func main() {
 		var defaultCfg config.AppConfig
 		_ = json.Unmarshal([]byte(config.DefaultConfigJSON), &defaultCfg)
 		cfg = &defaultCfg
+		config.SetCurrentAppConfig(*cfg)
 	}
-	config.SetCurrentAppConfig(*cfg)
 
 	// Apply CLI flag overrides over config file settings (standard precedence)
 	port := cfg.Port
@@ -333,15 +333,24 @@ func main() {
 
 	sigChan := make(chan os.Signal, 2)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	defer signal.Stop(sigChan)
 	go func() {
-		<-sigChan
-		cancel()
-		// If a second termination signal arrives while shutting down, force terminal restoration and terminate immediately.
-		<-sigChan
-		if isTerminal && !*flagPlain {
-			terminal.RestoreTerminal()
+		select {
+		case <-ctx.Done():
+			return
+		case <-sigChan:
+			cancel()
 		}
-		os.Exit(130)
+		// If a second termination signal arrives while shutting down, force terminal restoration and terminate immediately.
+		select {
+		case <-ctx.Done():
+			return
+		case <-sigChan:
+			if isTerminal && !*flagPlain {
+				terminal.RestoreTerminal()
+			}
+			os.Exit(130)
+		}
 	}()
 
 	triggerRender := make(chan struct{}, 1)
@@ -349,6 +358,7 @@ func main() {
 	// Section 6.1: Instant responsive window resize via POSIX SIGWINCH signal.
 	winchChan := make(chan os.Signal, 1)
 	signal.Notify(winchChan, syscall.SIGWINCH)
+	defer signal.Stop(winchChan)
 	go func() {
 		for {
 			select {
@@ -363,13 +373,15 @@ func main() {
 		}
 	}()
 
+	rawModeActive := false
 	if isTerminal && !*flagPlain {
 		if _, err := terminal.SetRawMode(); err == nil {
+			rawModeActive = true
 			defer terminal.RestoreTerminal()
 			defer terminal.RecoverWithTerminalRestore("main loop", nil)
 			fmt.Print("\033[?1049h\033[?25l") // Enter alternate screen buffer and hide cursor.
+			go tui.HandleKeypresses(gatewayState, cancel, triggerRender)
 		}
-		go tui.HandleKeypresses(gatewayState, cancel, triggerRender)
 	}
 
 	refreshDuration := 1 * time.Second
@@ -423,16 +435,16 @@ func main() {
 	for {
 		select {
 		case <-ctx.Done():
+			shutdownCtx, sCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = server.Shutdown(shutdownCtx)
+			sCancel()
 			_ = stats.SaveDiskState(gatewayState, stateFilePath, pacificLoc)
 			if err := config.EnsureSecureConfigPermissions(*flagConfigFile); err != nil {
 				log.Printf("warning: secure config permissions check: %v", err)
 			}
-			if !*flagPlain && isTerminal {
+			if rawModeActive {
 				terminal.RestoreTerminal()
 			}
-			shutdownCtx, sCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = server.Shutdown(shutdownCtx)
-			sCancel()
 			fmt.Println("\ngemtop: Clean shutdown completed.")
 			return
 
