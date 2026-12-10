@@ -18,6 +18,7 @@ coverage/
 # Dependencies and Web build
 node_modules/
 build/
+public/
 
 # macOS system files
 .DS_Store

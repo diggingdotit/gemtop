@@ -176,14 +176,14 @@ func TestSaveAppConfigAtomicWrite(t *testing.T) {
 	cfg := AppConfig{
 		Port:              8085,
 		Target:            "https://generativelanguage.googleapis.com",
-		APIKey:            "AIzaSy-test-global-key",
+		APIKey:            "dummy-global-key",
 		RefreshIntervalMS: 1200,
 		DefaultProfile:    "paid",
 		AllowedHosts:      []string{"localhost", "127.0.0.1"},
 		Profiles: map[string]Profile{
 			"paid": {
 				Description: "Paid Tier with custom key",
-				APIKey:      "AIzaSy-test-profile-key",
+				APIKey:      "dummy-profile-key",
 				Models: map[string]ModelLimits{
 					"gemini-3.8-flash": {RPM: 1000, TPM: 4000000, RPD: 0},
 				},
@@ -216,10 +216,10 @@ func TestSaveAppConfigAtomicWrite(t *testing.T) {
 		t.Fatalf("failed to unmarshal saved config: %v", err)
 	}
 
-	if savedCfg.Port != 8085 || savedCfg.APIKey != "AIzaSy-test-global-key" {
+	if savedCfg.Port != 8085 || savedCfg.APIKey != "dummy-global-key" {
 		t.Errorf("saved config mismatch: %+v", savedCfg)
 	}
-	if savedCfg.Profiles["paid"].APIKey != "AIzaSy-test-profile-key" {
+	if savedCfg.Profiles["paid"].APIKey != "dummy-profile-key" {
 		t.Errorf("profile APIKey mismatch in saved config: %+v", savedCfg.Profiles["paid"])
 	}
 }
@@ -227,11 +227,11 @@ func TestSaveAppConfigAtomicWrite(t *testing.T) {
 func TestAppConfigApiKeyField(t *testing.T) {
 	jsonInput := `{
 		"port": 8080,
-		"api_key": "AIzaSy-top-level-key",
+		"api_key": "dummy-top-level-key",
 		"profiles": {
 			"custom": {
 				"description": "Custom Profile",
-				"api_key": "AIzaSy-profile-key",
+				"api_key": "dummy-custom-profile-key",
 				"models": {
 					"gemini-3.8-flash": { "rpm": 100, "tpm": 1000000, "rpd": 1000 }
 				}
@@ -244,13 +244,13 @@ func TestAppConfigApiKeyField(t *testing.T) {
 		t.Fatalf("failed to unmarshal AppConfig with api_key: %v", err)
 	}
 
-	if cfg.APIKey != "AIzaSy-top-level-key" {
-		t.Errorf("expected top-level APIKey 'AIzaSy-top-level-key', got %q", cfg.APIKey)
+	if cfg.APIKey != "dummy-top-level-key" {
+		t.Errorf("expected top-level APIKey 'dummy-top-level-key', got %q", cfg.APIKey)
 	}
 
 	custom, ok := cfg.Profiles["custom"]
-	if !ok || custom.APIKey != "AIzaSy-profile-key" {
-		t.Errorf("expected profile APIKey 'AIzaSy-profile-key', got %+v", custom)
+	if !ok || custom.APIKey != "dummy-custom-profile-key" {
+		t.Errorf("expected profile APIKey 'dummy-custom-profile-key', got %+v", custom)
 	}
 }
 
@@ -462,7 +462,7 @@ func TestGetProfileAPIKey(t *testing.T) {
 	profilesJSON := `{
 		"keyed": {
 			"description": "Profile with key",
-			"api_key": "AIza-profile-secret",
+			"api_key": "dummy-profile-secret",
 			"models": {}
 		},
 		"keyless": {
@@ -476,8 +476,8 @@ func TestGetProfileAPIKey(t *testing.T) {
 
 	LoadCustomProfiles(profilesPath)
 
-	if got := GetProfileAPIKey("keyed"); got != "AIza-profile-secret" {
-		t.Errorf("GetProfileAPIKey(keyed) = %q; want %q", got, "AIza-profile-secret")
+	if got := GetProfileAPIKey("keyed"); got != "dummy-profile-secret" {
+		t.Errorf("GetProfileAPIKey(keyed) = %q; want %q", got, "dummy-profile-secret")
 	}
 	if got := GetProfileAPIKey("keyless"); got != "" {
 		t.Errorf("GetProfileAPIKey(keyless) = %q; want empty string", got)

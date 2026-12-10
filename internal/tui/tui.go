@@ -379,13 +379,13 @@ func RenderQuotaOverlay() string {
 	writeLine(&b, MakeBoxRow("Find your exact allocated tier, limits, and request increases at:"))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("1. Google AI Studio (API Keys & Tier / Billing Setup):"))
-	writeLine(&b, MakeBoxRow("   https://aistudio.google.com/app/apikey"))
+	writeLine(&b, MakeBoxRow("   "+config.URLAIStudioAPIKey))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("2. Google Cloud Console (Request Quota Increase):"))
-	writeLine(&b, MakeBoxRow("   https://console.cloud.google.com/iam-admin/quotas"))
+	writeLine(&b, MakeBoxRow("   "+config.URLCloudQuotas))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("3. Official Gemini API Pricing & Rate Limits Overview:"))
-	writeLine(&b, MakeBoxRow("   https://ai.google.dev/pricing"))
+	writeLine(&b, MakeBoxRow("   "+config.URLGeminiPricing))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("TIER SUMMARY:"))
 	writeLine(&b, MakeBoxRow("• Free: 15 RPM / 1M TPM / 1500 RPD (Gemini 4 Hydrogen), May train"))
@@ -662,7 +662,7 @@ func RenderGatewayHealthSection(buf *strings.Builder, state *stats.GatewayState,
 		}
 
 		if state.Total429 > 0 && time.Since(state.Last429Time) < 5*time.Minute {
-			buf.WriteString(" Quota Portal:     https://console.cloud.google.com/iam-admin/quotas\n")
+			buf.WriteString(" Quota Portal:     " + config.URLCloudQuotas + "\n")
 		}
 
 		if state.HasDeprecatedModels {

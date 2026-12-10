@@ -20,6 +20,13 @@ const (
 	AppVersionBanner = "v0.8.6-local"
 )
 
+// External service and documentation URLs.
+const (
+	URLAIStudioAPIKey = "https://aistudio.google.com/app/apikey"
+	URLCloudQuotas    = "https://console.cloud.google.com/iam-admin/quotas"
+	URLGeminiPricing  = "https://ai.google.dev/pricing"
+)
+
 // ModelLimits specifies quota limits for requests per minute (RPM), tokens per minute (TPM), and daily requests (RPD).
 type ModelLimits struct {
 	RPM int `json:"rpm"`

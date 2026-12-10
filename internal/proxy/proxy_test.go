@@ -171,9 +171,9 @@ func TestIsAllowedOrigin(t *testing.T) {
 }
 
 func TestSanitizeURL(t *testing.T) {
-	raw := "https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSySecret12345&alt=json"
+	raw := "https://generativelanguage.googleapis.com/v1beta/models?key=dummy-secret-12345&alt=json"
 	sanitized := SanitizeURL(raw)
-	if strings.Contains(sanitized, "AIzaSySecret12345") {
+	if strings.Contains(sanitized, "dummy-secret-12345") {
 		t.Errorf("expected secret to be redacted, got: %s", sanitized)
 	}
 	if !strings.Contains(sanitized, "key=[REDACTED]") {
@@ -256,7 +256,7 @@ func TestProxyErrorHandler(t *testing.T) {
 	srv := httptest.NewServer(proxy)
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/v1beta/models/gemini-3.8-flash:generateContent?key=AIzaSySecret999")
+	resp, err := http.Get(srv.URL + "/v1beta/models/gemini-3.8-flash:generateContent?key=dummy-secret-999")
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -268,7 +268,7 @@ func TestProxyErrorHandler(t *testing.T) {
 	if state.Total5xx != 1 {
 		t.Errorf("expected Total5xx=1, got %d", state.Total5xx)
 	}
-	if strings.Contains(state.LastClientError, "AIzaSySecret999") {
+	if strings.Contains(state.LastClientError, "dummy-secret-999") {
 		t.Errorf("expected secret to be redacted in LastClientError, got: %s", state.LastClientError)
 	}
 	if !strings.Contains(state.LastClientError, "key=[REDACTED]") {
