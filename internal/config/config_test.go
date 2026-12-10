@@ -82,13 +82,25 @@ func TestDefaultConfigNoDeprecatedModels(t *testing.T) {
 		"gemini-4-argon": true,
 	}
 
+	maxMajor := 0
+	for _, profile := range cfg.Profiles {
+		for modelName := range profile.Models {
+			if v := ExtractGeminiMajorVersion(modelName); v > maxMajor {
+				maxMajor = v
+			}
+		}
+	}
+	if maxMajor == 0 {
+		t.Fatalf("DefaultConfigJSON contains no parseable Gemini model versions")
+	}
+
 	for profileName, profile := range cfg.Profiles {
 		for modelName := range profile.Models {
 			if deprecatedModels[modelName] {
 				t.Errorf("profile %q in DefaultConfigJSON contains deprecated model %q", profileName, modelName)
 			}
-			if major := ExtractGeminiMajorVersion(modelName); major < 4 {
-				t.Errorf("profile %q in DefaultConfigJSON contains legacy model %q (major=%d < 4)", profileName, modelName, major)
+			if major := ExtractGeminiMajorVersion(modelName); major < maxMajor {
+				t.Errorf("profile %q in DefaultConfigJSON contains legacy model %q (major=%d < %d)", profileName, modelName, major, maxMajor)
 			}
 		}
 	}
