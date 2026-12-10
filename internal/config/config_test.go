@@ -56,10 +56,6 @@ func TestLoadAppConfigEmbeddedDefaults(t *testing.T) {
 	if !has4n || g4n.RPM != 1000 || g4n.TPM != 4000000 {
 		t.Errorf("missing or invalid gemini-4-neon in paid tier: %+v", g4n)
 	}
-	g4a, has4a := paid.Models["gemini-4-argon"]
-	if !has4a || g4a.RPM != 360 || g4a.TPM != 2000000 {
-		t.Errorf("missing or invalid gemini-4-argon in paid tier: %+v", g4a)
-	}
 	g4c, has4c := paid.Models["gemini-4-carbon"]
 	if !has4c || g4c.RPM != 360 || g4c.TPM != 2000000 {
 		t.Errorf("missing or invalid gemini-4-carbon in paid tier: %+v", g4c)
@@ -73,6 +69,28 @@ func TestLoadAppConfigEmbeddedDefaults(t *testing.T) {
 	free4h, hasFree4h := free.Models["gemini-4-hydrogen"]
 	if !hasFree4h || free4h.RPM != 15 || free4h.RPD != 1500 {
 		t.Errorf("missing or invalid gemini-4-hydrogen in free tier: %+v", free4h)
+	}
+}
+
+func TestDefaultConfigNoDeprecatedModels(t *testing.T) {
+	cfg, err := LoadAppConfig("/nonexistent/path/to/.gemtop.json")
+	if err != nil {
+		t.Fatalf("unexpected error loading embedded config: %v", err)
+	}
+
+	deprecatedModels := map[string]bool{
+		"gemini-4-argon": true,
+	}
+
+	for profileName, profile := range cfg.Profiles {
+		for modelName := range profile.Models {
+			if deprecatedModels[modelName] {
+				t.Errorf("profile %q in DefaultConfigJSON contains deprecated model %q", profileName, modelName)
+			}
+			if major := ExtractGeminiMajorVersion(modelName); major < 4 {
+				t.Errorf("profile %q in DefaultConfigJSON contains legacy model %q (major=%d < 4)", profileName, modelName, major)
+			}
+		}
 	}
 }
 

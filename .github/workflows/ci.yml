@@ -45,6 +45,9 @@ jobs:
       - name: Go Vet
         run: go vet ./...
 
+      - name: Check Deprecated Models
+        run: go test -v -run TestDefaultConfigNoDeprecatedModels ./internal/config
+
       - name: Run Tests
         run: go test -v -race -count=1 ./...
 

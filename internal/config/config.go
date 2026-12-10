@@ -55,7 +55,7 @@ type AppConfig struct {
 }
 
 // DefaultConfigJSON contains the embedded default configuration with active Gemini 4 models
-// (Hydrogen, Neon, Argon, Carbon). Exact project-level rate limits vary by Google AI Studio
+// (Hydrogen, Neon, Carbon). Exact project-level rate limits vary by Google AI Studio
 // billing tier and can be customized via ~/.gemtop.json or -override.
 const DefaultConfigJSON = `{
   "port": 8080,
@@ -71,7 +71,6 @@ const DefaultConfigJSON = `{
       "models": {
         "gemini-4-hydrogen": { "rpm": 1000, "tpm": 4000000, "rpd": 0 },
         "gemini-4-neon":     { "rpm": 1000, "tpm": 4000000, "rpd": 0 },
-        "gemini-4-argon":    { "rpm": 360,  "tpm": 2000000, "rpd": 0 },
         "gemini-4-carbon":   { "rpm": 360,  "tpm": 2000000, "rpd": 0 }
       }
     },
@@ -80,7 +79,6 @@ const DefaultConfigJSON = `{
       "models": {
         "gemini-4-hydrogen": { "rpm": 15, "tpm": 1000000, "rpd": 1500 },
         "gemini-4-neon":     { "rpm": 5,  "tpm": 250000,  "rpd": 100 },
-        "gemini-4-argon":    { "rpm": 2,  "tpm": 32000,   "rpd": 50 },
         "gemini-4-carbon":   { "rpm": 2,  "tpm": 32000,   "rpd": 50 }
       }
     }

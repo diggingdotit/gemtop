@@ -294,7 +294,7 @@ func TestGatewayStateSnapshot(t *testing.T) {
 		TotalTokenCount:         150,
 		CachedContentTokenCount: 20,
 	}, true, 0, "")
-	state.RecordCompletion("gemini-4-argon", 429, UsageMetadata{}, false, 15*time.Second, "429 Too Many Requests")
+	state.RecordCompletion("gemini-4-carbon", 429, UsageMetadata{}, false, 15*time.Second, "429 Too Many Requests")
 
 	snap := state.Snapshot(time.Now(), "0.8.6", 8081)
 	if snap.Version != "0.8.6" || snap.Port != 8081 || snap.Profile != "paid" {

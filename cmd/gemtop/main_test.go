@@ -424,7 +424,7 @@ func TestGatewayHandlerConcurrentStatusHealthAndTraffic(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		models := []string{"gemini-4-hydrogen", "gemini-4-neon", "gemini-4-argon", "gemini-4-carbon"}
+		models := []string{"gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"}
 		i := 0
 		for {
 			select {
