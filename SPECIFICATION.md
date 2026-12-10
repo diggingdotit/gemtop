@@ -95,7 +95,9 @@ import (
 // UsageMetadata represents trailing token usage metadata returned by the Gemini API.
 type UsageMetadata struct {
 	PromptTokenCount        int `json:"promptTokenCount"`
+	ToolUsePromptTokenCount int `json:"toolUsePromptTokenCount"`
 	CandidatesTokenCount    int `json:"candidatesTokenCount"`
+	ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
 	TotalTokenCount         int `json:"totalTokenCount"`
 	CachedContentTokenCount int `json:"cachedContentTokenCount"`
 }
@@ -364,12 +366,12 @@ type AppConfig struct {
 
 ---
 
-## Section 8: Model Drift Detection System
+## Section 8: Model Drift & Deprecation Detection System
 
-* Automatically extracts model generation number via `config.ExtractGeminiMajorVersion`.
-* Evaluates configured models against embedded baseline major generation (v4).
-* Warns if legacy models (< v4) are detected in `~/.gemtop.json`.
-* Backed by table-driven test suite `TestExtractGeminiMajorVersion` in `internal/config/config_test.go`.
+* Normalizes model identifiers via `config.NormalizeModelID` and extracts `(major, minor)` versions via `config.ParseGeminiVersion` (`config.ExtractGeminiMajorVersion` wrapper), supporting legacy, current, and future (`Gemini 5+` / non-numeric) naming schemes.
+* Evaluates configured models (`~/.gemtop.json`, `~/.gemtop-profiles.json`, `-override`) and live proxied traffic against active embedded defaults and `config.KnownDeprecatedModels` (catching both `< minActiveVersion` legacy models and same-generation/unversioned deprecations such as `gemini-4-argon` and `gemini-pro`), mapping deprecated auto-routed models to their replacement's quota limits when unlisted.
+* Surfacing generation-agnostic warnings in TUI empty state, expanded diagnostics, and compact `80x24` layouts without exceeding the 76-column / 24-line budget.
+* Verified offline (`TestDefaultConfigNoDeprecatedModels`, `TestExtractGeminiMajorVersion`) and against public Google AI docs in CI (`GEMTOP_VERIFY_LIVE_DOCS=1 go test -v -run TestDefaultConfigLivePublicDocs ./internal/config`).
 
 ---
 

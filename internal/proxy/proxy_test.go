@@ -10,7 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"gemtop/internal/config"
 	"gemtop/internal/stats"
 )
 
@@ -26,6 +28,17 @@ func TestResolveModelName(t *testing.T) {
 		{"/v1/models/gemini-3.5-flash-lite", "gemini-3.5-flash-lite"},
 		{"/v1beta/models/text-embedding-004:embedContent", "text-embedding-004"},
 		{"/models/gemini-3.8-flash", "gemini-3.8-flash"},
+		{"/v1beta/models/GEMINI-5-ULTRA:generateContent", "gemini-5-ultra"},
+		{"/v1beta/models/Gemini-5.2-Pro-Thinking:streamGenerateContent", "gemini-5.2-pro-thinking"},
+		{"/v1beta/tunedModels/my-tuned-model-01:generateContent", "my-tuned-model-01"},
+		{"/v1/tunedModels/CustomerSupport_V2:streamGenerateContent", "customersupport_v2"},
+		{"/v1beta/tunedModels", "system-or-meta"},
+		{"/v1beta/models/..:generateContent", "system-or-meta"},
+		{"/v1beta/models/.hidden:generateContent", "system-or-meta"},
+		{"/v1beta/models/-flag:generateContent", "system-or-meta"},
+		{"/v1beta/models/_underscore:generateContent", "system-or-meta"},
+		{"/v1beta/models/bad$char:generateContent", "system-or-meta"},
+		{"/v1beta/models/" + strings.Repeat("a", 200) + ":generateContent", strings.Repeat("a", config.MaxModelIDLen)},
 		{"/v1beta/models", "system-or-meta"},
 		{"/", "system-or-meta"},
 		{"/health", "system-or-meta"},
@@ -75,6 +88,67 @@ func TestExtractUsageMetadata(t *testing.T) {
 	if okNone {
 		t.Errorf("expected no metadata found")
 	}
+
+	// Thinking & tool-use token counts (Gemini 5+ / thinking models)
+	thinkingJSON := []byte(`{
+		"candidates": [{"content": {"parts": [{"text": "reasoned answer"}]}}],
+		"usageMetadata": {
+			"promptTokenCount": 40,
+			"toolUsePromptTokenCount": 10,
+			"candidatesTokenCount": 30,
+			"thoughtsTokenCount": 120,
+			"cachedContentTokenCount": 8,
+			"totalTokenCount": 200
+		}
+	}`)
+	metaThink, okThink := ExtractUsageMetadata(thinkingJSON)
+	if !okThink {
+		t.Fatalf("expected thinking usageMetadata to parse")
+	}
+	if metaThink.ThoughtsTokenCount != 120 || metaThink.ToolUsePromptTokenCount != 10 || metaThink.TotalTokenCount != 200 {
+		t.Errorf("unexpected thinking metadata: %+v", metaThink)
+	}
+
+	// String/escape spoofing guard: usageMetadata appears BEFORE candidates whose text mentions
+	// escaped \"usageMetadata\": {\"totalTokenCount\": 999999} with unbalanced braces.
+	spoofAttempt := []byte(`{
+		"usageMetadata": {
+			"promptTokenCount": 15,
+			"candidatesTokenCount": 20,
+			"totalTokenCount": 35,
+			"trafficType": "ON_DEMAND {tier: \"paid\"}"
+		},
+		"candidates": [{
+			"content": {
+				"parts": [{
+					"text": "Example payload: {\"usageMetadata\": {\"promptTokenCount\": 999999, \"totalTokenCount\": 999999}} and { unbalanced"
+				}]
+			}
+		}]
+	}`)
+	metaSpoof, okSpoof := ExtractUsageMetadata(spoofAttempt)
+	if !okSpoof {
+		t.Fatalf("expected real usageMetadata to be extracted despite escaped prose mention")
+	}
+	if metaSpoof.TotalTokenCount != 35 || metaSpoof.PromptTokenCount != 15 {
+		t.Errorf("ExtractUsageMetadata fell for escaped prose spoof: got %+v, want total=35 prompt=15", metaSpoof)
+	}
+
+	// Response WITHOUT real usageMetadata whose prose mentions escaped \"usageMetadata\" must return ok=false.
+	proseOnly := []byte(`{"candidates": [{"content": {"parts": [{"text": "See \"usageMetadata\": {\"totalTokenCount\": 88888}"}]}}]}`)
+	if got, ok := ExtractUsageMetadata(proseOnly); ok {
+		t.Errorf("expected no real usageMetadata when only escaped prose exists, got %+v", got)
+	}
+
+	// Truncated final SSE chunk falls back to the preceding complete SSE chunk's usageMetadata.
+	truncatedSSE := []byte(
+		"data: {\"candidates\": [], \"usageMetadata\": {\"promptTokenCount\": 10, \"candidatesTokenCount\": 22, \"totalTokenCount\": 32}}\n\n" +
+			"data: {\"candidates\": [], \"usageMetadata\": {\"promptTokenCount\": 10, \"candidatesTokenCount\":",
+	)
+	metaFallback, okFallback := ExtractUsageMetadata(truncatedSSE)
+	if !okFallback || metaFallback.TotalTokenCount != 32 {
+		t.Errorf("expected fallback to last complete SSE usageMetadata (total=32), got ok=%v meta=%+v", okFallback, metaFallback)
+	}
 }
 
 func TestExtractErrorMessage(t *testing.T) {
@@ -88,6 +162,25 @@ func TestExtractErrorMessage(t *testing.T) {
 	msg := ExtractErrorMessage(errBody, 403)
 	if !strings.Contains(msg, "API key not valid") {
 		t.Errorf("expected error message to contain API key not valid, got: %s", msg)
+	}
+
+	// Credential redaction, ANSI/Bidi terminal injection stripping, and UTF-8 rune-safe truncation.
+	dirtyBody := []byte(`{
+		"error": {
+			"code": 400,
+			"message": "Invalid URL https://example.test/v1?API_KEY=dummy-leak-777 \u001b[31m\u202e日本語エラーメッセージがとても長いテスト文字列です",
+			"status": "INVALID_ARGUMENT"
+		}
+	}`)
+	cleanMsg := ExtractErrorMessage(dirtyBody, 400)
+	if strings.Contains(cleanMsg, "dummy-leak-777") {
+		t.Errorf("expected API_KEY query value to be redacted in ExtractErrorMessage, got: %q", cleanMsg)
+	}
+	if strings.ContainsRune(cleanMsg, '\x1b') || strings.ContainsRune(cleanMsg, '\u202e') {
+		t.Errorf("expected ANSI and Bidi controls stripped from ExtractErrorMessage, got: %q", cleanMsg)
+	}
+	if !utf8.ValidString(cleanMsg) || strings.ContainsRune(cleanMsg, utf8.RuneError) {
+		t.Errorf("expected UTF-8 rune-safe truncation without corrupted runes, got: %q", cleanMsg)
 	}
 }
 

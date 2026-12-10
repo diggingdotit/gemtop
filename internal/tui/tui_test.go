@@ -296,6 +296,161 @@ func TestPrintPlainLogConcurrentRace(t *testing.T) {
 	wg.Wait()
 }
 
+func Test80x24GeometryAndDeprecationWarnings(t *testing.T) {
+	assertMaxGeometry := func(t *testing.T, label, screen string, maxLines, maxCols int) {
+		t.Helper()
+		lines := strings.Split(screen, "\n")
+		if maxLines > 0 && len(lines) > maxLines {
+			t.Errorf("[%s] line count = %d; want <= %d\n%s", label, len(lines), maxLines, screen)
+		}
+		for idx, line := range lines {
+			w := VisibleWidth(line)
+			if w > maxCols {
+				t.Errorf("[%s:line %d] visible width = %d; want <= %d: %q", label, idx+1, w, maxCols, StripAnsi(line))
+			}
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "╭") || strings.HasPrefix(trimmed, "│") || strings.HasPrefix(trimmed, "╰") {
+				if bw := VisibleWidth(trimmed); bw != 76 {
+					t.Errorf("[%s:line %d] box border width = %d; want 76: %q", label, idx+1, bw, StripAnsi(trimmed))
+				}
+			}
+		}
+	}
+
+	// 1. Empty state without deprecation.
+	cleanEmpty := stats.NewGatewayState("paid", "tokens", false, nil, 4)
+	outCleanEmpty := RenderEmptyState(cleanEmpty, 8080)
+	assertMaxGeometry(t, "EmptyState(clean)", outCleanEmpty, 24, 76)
+
+	// 2. Empty state with single deprecated model + replacement hint.
+	depEmpty := stats.NewGatewayState("paid", "tokens", true, []string{"gemini-4-argon"}, 4)
+	outDepEmpty := RenderEmptyState(depEmpty, 8080)
+	assertMaxGeometry(t, "EmptyState(gemini-4-argon)", outDepEmpty, 24, 76)
+	if !strings.Contains(outDepEmpty, "gemini-4-argon ➔ gemini-4-carbon") {
+		t.Errorf("expected replacement hint 'gemini-4-argon ➔ gemini-4-carbon' in empty state:\n%s", outDepEmpty)
+	}
+	if strings.Contains(outDepEmpty, "< v4") {
+		t.Errorf("unexpected hardcoded '< v4' wording in empty state:\n%s", outDepEmpty)
+	}
+
+	// 3. Empty state with many deprecated models and oversized profile name.
+	manyDep := stats.NewGatewayState(
+		"enterprise-super-long-custom-profile-identifier-that-exceeds-72-columns-easily",
+		"tokens",
+		true,
+		[]string{"gemini-1.0-pro", "gemini-1.5-flash", "gemini-2.0-flash", "gemini-3.0-flash", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-argon", "gemini-pro"},
+		4,
+	)
+	outManyEmpty := RenderEmptyState(manyDep, 8080)
+	assertMaxGeometry(t, "EmptyState(manyDep+longProfile)", outManyEmpty, 24, 76)
+
+	// 4. Active dashboard at h=24 and h=30 with live deprecated traffic, Gemini 5+, long model ID, and LastClientError.
+	activeState := stats.NewGatewayState("paid", "tokens", false, nil, 4)
+	activeState.RecordCompletion("gemini-4-argon", 200, stats.UsageMetadata{
+		PromptTokenCount: 100, CandidatesTokenCount: 50, TotalTokenCount: 150,
+	}, true, 0, "")
+	activeState.RecordCompletion("gemini-5.2-pro-thinking", 200, stats.UsageMetadata{
+		PromptTokenCount: 80, CandidatesTokenCount: 20, ThoughtsTokenCount: 200, TotalTokenCount: 300,
+	}, true, 0, "")
+	longModel := "gemini-5-" + strings.Repeat("x", 110)
+	activeState.RecordCompletion(longModel, 404, stats.UsageMetadata{}, false, 0, "404 Not Found (model not found)")
+
+	dash24 := RenderActiveDashboard(activeState, 8080, 24)
+	assertMaxGeometry(t, "ActiveDashboard(h=24,deprecated+long)", dash24, 24, 76)
+	plain24 := StripAnsi(dash24)
+	if !strings.Contains(plain24, "[DEPRECATED]") {
+		t.Errorf("expected [DEPRECATED] badge on active deprecated model row in h=24:\n%s", plain24)
+	}
+	if !strings.Contains(plain24, "Deprec") {
+		t.Errorf("expected compact Health line deprecation indicator in h=24:\n%s", plain24)
+	}
+	if !strings.Contains(plain24, "[q] Quit") {
+		t.Errorf("expected footer keybindings intact on row <=24 in h=24:\n%s", plain24)
+	}
+
+	dash30 := RenderActiveDashboard(activeState, 8080, 30)
+	assertMaxGeometry(t, "ActiveDashboard(h=30,deprecated+long)", dash30, 0, 76)
+	plain30 := StripAnsi(dash30)
+	if !strings.Contains(plain30, "Model Warning:") || !strings.Contains(plain30, "gemini-4-argon") {
+		t.Errorf("expected expanded Model Warning with gemini-4-argon in h=30:\n%s", plain30)
+	}
+	if strings.Contains(plain30, "< v4") {
+		t.Errorf("unexpected '< v4' assumption in h=30 diagnostics:\n%s", plain30)
+	}
+}
+
+func TestHelpAndQuotaOverlaysGenerationAgnostic(t *testing.T) {
+	help := RenderHelpOverlay()
+	if !strings.Contains(help, "404 Model Not Found") {
+		t.Errorf("expected '404 Model Not Found' in RenderHelpOverlay, got:\n%s", help)
+	}
+	if strings.Contains(help, "Model Not Met") {
+		t.Errorf("unexpected typo 'Model Not Met' in RenderHelpOverlay")
+	}
+
+	quota := RenderQuotaOverlay()
+	if strings.Contains(quota, "Gemini 4 Hydrogen") {
+		t.Errorf("unexpected hardcoded '(Gemini 4 Hydrogen)' in RenderQuotaOverlay:\n%s", quota)
+	}
+}
+
+func TestVisibleWidthAndTruncateVisibleConsistency(t *testing.T) {
+	samples := []string{
+		"👋 Ready for traffic!",
+		"🛑 THROTTLED status",
+		"モデル-gemini-5-日本語-テスト",
+		"\033[1;33m[DEPRECATED]\033[0m gemini-4-argon",
+		"combining e\u0301 mark test",
+		strings.Repeat("wide-title-", 15),
+	}
+	for _, s := range samples {
+		for maxW := 0; maxW <= 25; maxW++ {
+			trunc := TruncateVisible(s, maxW)
+			gotW := VisibleWidth(trunc)
+			if gotW > maxW {
+				t.Errorf("TruncateVisible(%q, %d) produced visible width %d (> %d): %q", s, maxW, gotW, maxW, trunc)
+			}
+			if strings.Contains(s, "\033[") && len(trunc) > 0 && !strings.HasSuffix(trunc, "\033[0m") {
+				t.Errorf("expected truncated ANSI string %q to end with SGR reset \\033[0m", trunc)
+			}
+		}
+	}
+
+	// Oversized box top, split box row, and unbordered split row must strictly equal 76 columns.
+	longLeft := "Profile: [ " + strings.Repeat("very-long-profile-", 6) + " ]"
+	longRight := "Active Models: 12   Uptime: 99h 59m"
+	if w := VisibleWidth(MakeBoxTop(strings.Repeat("HEADER-", 20))); w != 76 {
+		t.Errorf("MakeBoxTop(oversized) width = %d; want 76", w)
+	}
+	if w := VisibleWidth(MakeBoxRowSplit(longLeft, longRight)); w != 76 {
+		t.Errorf("MakeBoxRowSplit(oversized) width = %d; want 76", w)
+	}
+	if w := VisibleWidth(FormatRowSplit(" #1 "+strings.Repeat("gemini-5-custom-", 8), "[ 99% of traffic ]  Seen: 1s", 76)); w != 76 {
+		t.Errorf("FormatRowSplit(oversized, 76) width = %d; want 76", w)
+	}
+}
+
+func TestCachingHitRateDenominator(t *testing.T) {
+	cases := []struct {
+		prompt int
+		cached int
+		want   string
+	}{
+		{prompt: 100, cached: 100, want: "(100% hit rate)"},
+		{prompt: 100, cached: 25, want: "(25% hit rate)"},
+		{prompt: 100, cached: 200, want: "(100% hit rate)"}, // clamped <= 100
+		{prompt: 0, cached: 0, want: "(0% hit rate)"},
+	}
+	for _, tc := range cases {
+		var buf strings.Builder
+		RenderAggregateTotalsSection(&buf, 1, 100, 1, 150, tc.prompt, 50, tc.cached, "▬  0%", "          ")
+		out := buf.String()
+		if !strings.Contains(out, tc.want) {
+			t.Errorf("for prompt=%d cached=%d, expected %q in:\n%s", tc.prompt, tc.cached, tc.want, out)
+		}
+	}
+}
+
 func TestClampScrollOffset(t *testing.T) {
 	tests := []struct {
 		name       string

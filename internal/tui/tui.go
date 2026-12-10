@@ -127,20 +127,36 @@ func StripAnsi(s string) string {
 	return ansiRegex.ReplaceAllString(s, "")
 }
 
+// runeWidth returns the monospace terminal column width of a single non-ANSI rune.
+func runeWidth(r rune) int {
+	if r < 32 || r == 0x7F || (r >= 0x80 && r <= 0x9F) {
+		return 0
+	}
+	if r == 0x200B || r == 0x200C || r == 0x200D || r == 0xFEFF || (r >= 0x0300 && r <= 0x036F) {
+		return 0
+	}
+	if (r >= 0x1F300 && r <= 0x1FAFF) ||
+		(r >= 0x2600 && r <= 0x26FF && r != 0x26A0 && r != 0x2600) ||
+		(r >= 0x1100 && r <= 0x115F) ||
+		(r >= 0x2E80 && r <= 0x303E) ||
+		(r >= 0x3040 && r <= 0xA4CF) ||
+		(r >= 0xAC00 && r <= 0xD7A3) ||
+		(r >= 0xF900 && r <= 0xFAFF) ||
+		(r >= 0xFE30 && r <= 0xFE6F) ||
+		(r >= 0xFF01 && r <= 0xFF60) ||
+		(r >= 0xFFE0 && r <= 0xFFE6) {
+		return 2
+	}
+	return 1
+}
+
 // VisibleWidth calculates the visual monospace column width of a string,
 // accounting for ANSI escapes, emojis, wide runes, and zero-width characters.
 func VisibleWidth(s string) int {
 	clean := StripAnsi(s)
 	w := 0
 	for _, r := range clean {
-		if r == 0x200B || r == 0xFEFF || (r >= 0x0300 && r <= 0x036F) {
-			continue
-		}
-		if (r >= 0x1F300 && r <= 0x1F9FF) || (r >= 0x2600 && r <= 0x26FF && r != 0x26A0 && r != 0x2600) {
-			w += 2
-		} else {
-			w += 1
-		}
+		w += runeWidth(r)
 	}
 	return w
 }
@@ -163,32 +179,42 @@ func PadLeft(s string, targetWidth int) string {
 	return strings.Repeat(" ", targetWidth-vw) + s
 }
 
-// TruncateVisible truncates string s to a maximum visible width, preserving ANSI sequences.
+// TruncateVisible truncates string s to a maximum visible width using runeWidth,
+// preserving ANSI sequences and resetting active SGR formatting on truncation.
 func TruncateVisible(s string, maxVisible int) string {
+	if maxVisible <= 0 {
+		return ""
+	}
 	if VisibleWidth(s) <= maxVisible {
 		return s
 	}
 	var out strings.Builder
 	currW := 0
 	inEsc := false
+	sawAnsi := false
 	for _, r := range s {
 		if r == 0x1b {
 			inEsc = true
+			sawAnsi = true
 			out.WriteRune(r)
 			continue
 		}
 		if inEsc {
 			out.WriteRune(r)
-			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			if r != '[' && r >= 0x40 && r <= 0x7E {
 				inEsc = false
 			}
 			continue
 		}
-		if currW+1 > maxVisible {
+		rw := runeWidth(r)
+		if currW+rw > maxVisible {
 			break
 		}
 		out.WriteRune(r)
-		currW++
+		currW += rw
+	}
+	if sawAnsi {
+		out.WriteString("\033[0m")
 	}
 	return out.String()
 }
@@ -198,6 +224,10 @@ const BoxInnerWidth = 72 // 1 ("│") + 1 (" ") + 72 + 1 (" ") + 1 ("│") = 76 
 
 // MakeBoxTop formats the top rounded border of a 76-column box with a title.
 func MakeBoxTop(title string) string {
+	const maxTitleWidth = 70 // 76 - VisibleWidth("╭─ ") - VisibleWidth(" ─╮")
+	if VisibleWidth(title) > maxTitleWidth {
+		title = TruncateVisible(title, maxTitleWidth)
+	}
 	prefix := "╭─ " + title + " "
 	pWidth := VisibleWidth(prefix)
 	dashes := 75 - pWidth // 76 - 1 ('╮')
@@ -226,6 +256,21 @@ func MakeBoxRow(content string) string {
 func MakeBoxRowSplit(left, right string) string {
 	leftW := VisibleWidth(left)
 	rightW := VisibleWidth(right)
+	if leftW+1+rightW > BoxInnerWidth {
+		maxRight := BoxInnerWidth - 2
+		if rightW > maxRight {
+			right = TruncateVisible(right, maxRight)
+			rightW = VisibleWidth(right)
+		}
+		maxLeft := BoxInnerWidth - 1 - rightW
+		if maxLeft < 0 {
+			maxLeft = 0
+		}
+		if leftW > maxLeft {
+			left = TruncateVisible(left, maxLeft)
+			leftW = VisibleWidth(left)
+		}
+	}
 	space := BoxInnerWidth - leftW - rightW
 	if space < 1 {
 		space = 1
@@ -233,10 +278,31 @@ func MakeBoxRowSplit(left, right string) string {
 	return "│ " + left + strings.Repeat(" ", space) + right + " │"
 }
 
-// FormatRowSplit formats an unbordered row with left and right content padded to totalWidth.
+// FormatRowSplit formats an unbordered row with left and right content bounded and padded to totalWidth.
 func FormatRowSplit(left, right string, totalWidth int) string {
+	if totalWidth <= 0 {
+		return left + " " + right
+	}
 	leftW := VisibleWidth(left)
 	rightW := VisibleWidth(right)
+	if leftW+1+rightW > totalWidth {
+		maxRight := totalWidth - 2
+		if maxRight < 0 {
+			return TruncateVisible(left+" "+right, totalWidth)
+		}
+		if rightW > maxRight {
+			right = TruncateVisible(right, maxRight)
+			rightW = VisibleWidth(right)
+		}
+		maxLeft := totalWidth - 1 - rightW
+		if maxLeft < 0 {
+			maxLeft = 0
+		}
+		if leftW > maxLeft {
+			left = TruncateVisible(left, maxLeft)
+			leftW = VisibleWidth(left)
+		}
+	}
 	space := totalWidth - leftW - rightW
 	if space < 1 {
 		space = 1
@@ -304,43 +370,73 @@ func writeLine(b *strings.Builder, s string) {
 	b.WriteByte('\n')
 }
 
-// RenderEmptyState formats the initial empty state layout when no traffic has been received.
+func formatDeprecatedModelsSummary(models []string) string {
+	if len(models) == 0 {
+		return "legacy/deprecated model"
+	}
+	parts := make([]string, 0, len(models))
+	for _, raw := range models {
+		clean := terminal.SanitizeTerminalString(raw)
+		if clean == "" {
+			continue
+		}
+		if _, rep := config.ModelDeprecationInfo(clean); rep != "" && len(models) <= 2 {
+			parts = append(parts, clean+" ➔ "+rep)
+		} else {
+			parts = append(parts, clean)
+		}
+	}
+	if len(parts) == 0 {
+		return "legacy/deprecated model"
+	}
+	return strings.Join(parts, ", ")
+}
+
+// RenderEmptyState formats the initial empty state layout when no traffic has been received,
+// fitting strictly within an 80x24 terminal budget (<= 24 lines, <= 76 columns).
 func RenderEmptyState(state *stats.GatewayState, port int) string {
+	state.RLock()
+	pName := terminal.SanitizeTerminalString(state.CurrentProfile)
+	hasDeprecated := state.HasDeprecatedModels
+	var depModels []string
+	if len(state.DeprecatedModels) > 0 {
+		depModels = append([]string(nil), state.DeprecatedModels...)
+	}
+	state.RUnlock()
+
 	var buf strings.Builder
-	pName := state.CurrentProfile
-	profDesc := config.GetProfileDescription(pName)
 
 	writeLine(&buf, MakeBoxTop("gemtop ────────────────────────────────── [ "+config.AppVersionBanner+" ]"))
 	writeLine(&buf, MakeBoxRow(fmt.Sprintf("Proxy:   http://localhost:%d ➔ generativelanguage.googleapis.com", port)))
 	writeLine(&buf, MakeBoxRowSplit(fmt.Sprintf("Profile: [ %s ]", pName), "Status: ● READY & LISTENING"))
 	writeLine(&buf, MakeBoxBottom())
+	writeLine(&buf, " 👋 Ready for traffic! No requests received yet.")
+
+	if hasDeprecated {
+		summary := formatDeprecatedModelsSummary(depModels)
+		writeLine(&buf, TruncateVisible(" ⚠️  Deprecated/legacy models configured: "+summary, 76))
+		writeLine(&buf, "    Update config or overrides to use active Gemini models.")
+	} else {
+		buf.WriteByte('\n')
+	}
 	buf.WriteByte('\n')
 
-	buf.WriteString(" 👋 Ready for traffic! No requests received yet.\n\n")
-
-	if state.HasDeprecatedModels {
-		baseline := state.BaselineMajorVersion
-		if baseline == 0 {
-			baseline = 4
-		}
-		offending := ""
-		if len(state.DeprecatedModels) > 0 {
-			offending = fmt.Sprintf(" (%s)", strings.Join(state.DeprecatedModels, ", "))
-		}
-		buf.WriteString(fmt.Sprintf(" ⚠️  Notice: Your ~/.gemtop.json contains legacy models (version < v%d%s).\n     Run without ~/.gemtop.json to inherit the embedded v%s defaults.\n\n", baseline, offending, config.AppVersion))
-	}
-	buf.WriteString(" How to connect your environment:\n")
-	buf.WriteString(" ────────────────────────────────────────────────────────────────────────────\n")
-	buf.WriteString(" • Environment Setup (Terminal):\n")
-	buf.WriteString("   export GEMINI_API_KEY=\"your-gemini-api-key\"\n")
-	buf.WriteString(fmt.Sprintf("   export GEMINI_API_ENDPOINT=\"http://localhost:%d\"\n\n", port))
-	buf.WriteString(" • Quick Test (in another terminal):\n")
-	buf.WriteString(fmt.Sprintf("   curl \"http://localhost:%d/v1beta/models?key=$GEMINI_API_KEY\"\n", port))
-	buf.WriteString(fmt.Sprintf("   # or: curl -H \"x-goog-api-key: $GEMINI_API_KEY\" http://localhost:%d/v1beta/models\n\n", port))
-	buf.WriteString(" • In IDEs / Coding Assistants (VS Code, Cursor, JetBrains):\n")
-	buf.WriteString(fmt.Sprintf("   Point Gemini Base URL / Endpoint to: http://localhost:%d\n\n", port))
-	buf.WriteString(" ────────────────────────────────────────────────────────────────────────────\n")
-	buf.WriteString(fmt.Sprintf(" [q] Quit   [h] Help   [p] Change Profile (Current: %s)   [l] Quotas\n", profDesc))
+	writeLine(&buf, " How to connect your environment:")
+	writeLine(&buf, " ───────────────────────────────────────────────────────────────────────────")
+	writeLine(&buf, " • Environment Setup (Terminal):")
+	writeLine(&buf, "   export GEMINI_API_KEY=\"your-gemini-api-key\"")
+	writeLine(&buf, TruncateVisible(fmt.Sprintf("   export GEMINI_API_ENDPOINT=\"http://localhost:%d\"", port), 76))
+	buf.WriteByte('\n')
+	writeLine(&buf, " • Quick Test (in another terminal):")
+	writeLine(&buf, TruncateVisible(fmt.Sprintf("   curl \"http://localhost:%d/v1beta/models?key=$GEMINI_API_KEY\"", port), 76))
+	writeLine(&buf, "   # or: curl -H \"x-goog-api-key: $GEMINI_API_KEY\" \\")
+	writeLine(&buf, TruncateVisible(fmt.Sprintf("     http://localhost:%d/v1beta/models", port), 76))
+	buf.WriteByte('\n')
+	writeLine(&buf, " • In IDEs / Coding Assistants (VS Code, Cursor, JetBrains):")
+	writeLine(&buf, TruncateVisible(fmt.Sprintf("   Point Gemini Base URL / Endpoint to: http://localhost:%d", port), 76))
+	writeLine(&buf, " ───────────────────────────────────────────────────────────────────────────")
+	footer := fmt.Sprintf(" [q] Quit   [h] Help   [p] Profile: %s   [l] Quotas", pName)
+	buf.WriteString(TruncateVisible(footer, 76))
 
 	return buf.String()
 }
@@ -354,7 +450,7 @@ func RenderHelpOverlay() string {
 	writeLine(&b, MakeBoxRow("RPD: Requests Per Day    (Daily requests, resets midnight Pacific Time)"))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("DIAGNOSTICS:"))
-	writeLine(&b, MakeBoxRow("4xx: Client errors (400 Bad Request, 403 Invalid Key, 404 Model Not Met)"))
+	writeLine(&b, MakeBoxRow("4xx: Client errors (400 Bad Request, 403 Forbidden, 404 Model Not Found)"))
 	writeLine(&b, MakeBoxRow("429: Provider Throttled (Rate limit ceiling reached)"))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("KEYBINDINGS:"))
@@ -388,7 +484,7 @@ func RenderQuotaOverlay() string {
 	writeLine(&b, MakeBoxRow("   "+config.URLGeminiPricing))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("TIER SUMMARY:"))
-	writeLine(&b, MakeBoxRow("• Free: 15 RPM / 1M TPM / 1500 RPD (Gemini 4 Hydrogen), May train"))
+	writeLine(&b, MakeBoxRow("• Free: 15 RPM / 1M TPM / 1500 RPD (Standard free tier), May train"))
 	writeLine(&b, MakeBoxRow("• Paid: 1000 RPM / 4M TPM / Inf RPD (Pay-as-you-go), Data is private"))
 	writeLine(&b, MakeBoxRow("• Custom: Configurable via ~/.gemtop.json or GCP Quota Increase requests"))
 	writeLine(&b, MakeBoxRow(""))
@@ -424,9 +520,15 @@ func RenderAggregateTotalsSection(buf *strings.Builder, totRPM, totTPM, totToday
 	inBar := RenderBar(totPromptTokens, sumInOut, 16)
 	outBar := RenderBar(totOutputTokens, sumInOut, 5)
 
+	// In Gemini API UsageMetadata, promptTokenCount already includes cachedContentTokenCount.
 	cachingHitRate := 0
-	if totPromptTokens+totCachedTokens > 0 {
-		cachingHitRate = int(float64(totCachedTokens) / float64(totPromptTokens+totCachedTokens) * 100)
+	if totPromptTokens > 0 && totCachedTokens > 0 {
+		cachingHitRate = int(float64(totCachedTokens) / float64(totPromptTokens) * 100)
+		if cachingHitRate < 0 {
+			cachingHitRate = 0
+		} else if cachingHitRate > 100 {
+			cachingHitRate = 100
+		}
 	}
 
 	writeLine(buf, MakeBoxTop("[Σ] AGGREGATE TOTALS (All Models)"))
@@ -497,9 +599,9 @@ func RenderTopModelsSection(buf *strings.Builder, ordered []modelOrder, pName st
 		rightIndicator := fmt.Sprintf("[%d-%d/%d %s j/k]", offset+1, end, len(ordered), navHint)
 		writeLine(buf, FormatRowSplit(leftHeader, rightIndicator, 76))
 	} else {
-		buf.WriteString(leftHeader + "\n")
+		writeLine(buf, leftHeader)
 	}
-	buf.WriteString(" ────────────────────────────────────────────────────────────────────────────\n")
+	writeLine(buf, " ───────────────────────────────────────────────────────────────────────────")
 
 	totalTrafficScore := 0
 	for _, o := range ordered {
@@ -558,49 +660,49 @@ func RenderTopModelsSection(buf *strings.Builder, ordered []modelOrder, pName st
 		}
 
 		barWidth := 20
-		mTitle := fmt.Sprintf(" #%d %s", i+1, m.Name)
+		displayName := terminal.SanitizeTerminalString(m.Name)
+		mTitle := fmt.Sprintf(" #%d %s", i+1, displayName)
+		if config.IsModelDeprecated(m.Name) {
+			mTitle += " " + ansi("\033[1;33m") + "[DEPRECATED]" + ansi("\033[0m")
+		}
 		mMeta := fmt.Sprintf("[ %2d%% of traffic ]  Seen: %s", trafficShare, seenStr)
 		writeLine(buf, FormatRowSplit(mTitle, mMeta, 76))
 
 		rpmRatio := PadLeft(strconv.Itoa(m.RPM), 6) + " / " + PadRight(strconv.Itoa(limits.RPM), 6)
-		buf.WriteString(fmt.Sprintf("    RPM  %s  %s  %s  %s  Left: %d\n",
+		rpmLine := fmt.Sprintf("    RPM  %s  %s  %s  %s  Left: %d",
 			RenderBar(m.RPM, limits.RPM, barWidth),
 			rpmRatio,
 			PadLeft(fmt.Sprintf("%d%%", rpmPct), 4),
 			PadRight(rpmBadge, 8),
 			rpmLeft,
-		))
+		)
+		writeLine(buf, TruncateVisible(rpmLine, 76))
 
 		tpmRatio := PadLeft(FormatCount(m.TPM), 6) + " / " + PadRight(FormatCount(limits.TPM), 6)
-		buf.WriteString(fmt.Sprintf("    TPM  %s  %s  %s  %s  %s\n",
+		tpmLine := fmt.Sprintf("    TPM  %s  %s  %s  %s  %s",
 			RenderBar(m.TPM, limits.TPM, barWidth),
 			tpmRatio,
 			PadLeft(fmt.Sprintf("%d%%", tpmPct), 4),
 			PadRight(tpmBadge, 8),
 			modelChurn,
-		))
+		)
+		writeLine(buf, TruncateVisible(tpmLine, 76))
 
 		rpdLimitStr := "Inf"
 		if limits.RPD > 0 {
 			rpdLimitStr = FormatCountExact(limits.RPD)
 		}
 		rpdRatio := PadLeft(FormatCountExact(m.RPD), 6) + " / " + PadRight(rpdLimitStr, 6)
-		if h < 28 {
-			buf.WriteString(fmt.Sprintf("    RPD  %s  %s  %s  %s  %s\n",
-				RenderBar(m.RPD, limits.RPD, barWidth),
-				rpdRatio,
-				PadLeft(fmt.Sprintf("%d%%", rpdPct), 4),
-				PadRight(rpdBadge, 8),
-				rpdLeftStr,
-			))
-		} else {
-			buf.WriteString(fmt.Sprintf("    RPD  %s  %s  %s  %s  %s\n\n",
-				RenderBar(m.RPD, limits.RPD, barWidth),
-				rpdRatio,
-				PadLeft(fmt.Sprintf("%d%%", rpdPct), 4),
-				PadRight(rpdBadge, 8),
-				rpdLeftStr,
-			))
+		rpdLine := fmt.Sprintf("    RPD  %s  %s  %s  %s  %s",
+			RenderBar(m.RPD, limits.RPD, barWidth),
+			rpdRatio,
+			PadLeft(fmt.Sprintf("%d%%", rpdPct), 4),
+			PadRight(rpdBadge, 8),
+			rpdLeftStr,
+		)
+		writeLine(buf, TruncateVisible(rpdLine, 76))
+		if h >= 28 {
+			buf.WriteByte('\n')
 		}
 	}
 
@@ -608,73 +710,74 @@ func RenderTopModelsSection(buf *strings.Builder, ordered []modelOrder, pName st
 		var remLine string
 		if end < len(ordered) {
 			remCount := len(ordered) - end
-			var remNames []string
+			remNames := make([]string, 0, remCount)
 			for i := end; i < len(ordered); i++ {
-				remNames = append(remNames, ordered[i].m.Name)
+				remNames = append(remNames, terminal.SanitizeTerminalString(ordered[i].m.Name))
 			}
 			remLine = fmt.Sprintf("  + %d more below (%s) ➔ [j/↓ to scroll]", remCount, strings.Join(remNames, ", "))
 		} else if offset > 0 {
 			remLine = fmt.Sprintf("  ↑ %d higher-ranked model(s) above ➔ [k/↑ to scroll up]", offset)
 		}
 		if remLine != "" {
-			if VisibleWidth(remLine) > 76 {
-				remLine = TruncateVisible(remLine, 76)
-			}
-			writeLine(buf, remLine)
+			writeLine(buf, TruncateVisible(remLine, 76))
 		}
 	}
 }
 
 // RenderGatewayHealthSection formats the gateway status breakdown and diagnostics footer.
 func RenderGatewayHealthSection(buf *strings.Builder, state *stats.GatewayState, h int) {
+	cleanErr := terminal.SanitizeTerminalString(state.LastClientError)
+
 	if h < 28 {
 		lastIssueStr := "None"
-		if state.LastClientError != "" {
+		if cleanErr != "" {
 			ago := time.Since(state.LastClientTime)
 			agoStr := fmt.Sprintf("%ds ago", int(ago.Seconds()))
 			if ago.Minutes() >= 1 {
 				agoStr = fmt.Sprintf("%dm ago", int(ago.Minutes()))
 			}
-			lastIssueStr = fmt.Sprintf("%s (%s)", state.LastClientError, agoStr)
+			lastIssueStr = fmt.Sprintf("%s (%s)", cleanErr, agoStr)
 		}
-		healthLine := fmt.Sprintf(" Health: %dx 2xx │ %dx 4xx │ %dx 429 │ %dx 5xx │ Last Issue: %s",
-			state.Total2xx, state.Total4xx, state.Total429, state.Total5xx, lastIssueStr)
-		if VisibleWidth(healthLine) > 76 {
-			healthLine = TruncateVisible(healthLine, 76)
+		var healthLine string
+		if state.HasDeprecatedModels {
+			depSummary := formatDeprecatedModelsSummary(state.DeprecatedModels)
+			if cleanErr == "" {
+				healthLine = fmt.Sprintf(" Health: %dx 2xx │ %dx 4xx │ %dx 429 │ %dx 5xx │ ⚠️ Deprecated: %s",
+					state.Total2xx, state.Total4xx, state.Total429, state.Total5xx, depSummary)
+			} else {
+				healthLine = fmt.Sprintf(" Health: %dx 2xx│%dx 4xx│%dx 429│%dx 5xx │ ⚠️ Deprec: %s │ %s",
+					state.Total2xx, state.Total4xx, state.Total429, state.Total5xx, depSummary, lastIssueStr)
+			}
+		} else {
+			healthLine = fmt.Sprintf(" Health: %dx 2xx │ %dx 4xx │ %dx 429 │ %dx 5xx │ Last Issue: %s",
+				state.Total2xx, state.Total4xx, state.Total429, state.Total5xx, lastIssueStr)
 		}
-		writeLine(buf, healthLine)
-		writeLine(buf, " [q] Quit   [Space] Pause   [h/?] Help   [p] Profile   [l] Quotas   [s] Sort")
+		writeLine(buf, TruncateVisible(healthLine, 76))
+		buf.WriteString(" [q] Quit   [Space] Pause   [h/?] Help   [p] Profile   [l] Quotas   [s] Sort")
 	} else {
-		buf.WriteString(" ────────────────────────────────────────────────────────────────────────────\n")
-		buf.WriteString(" GATEWAY HEALTH & DIAGNOSTICS\n")
-		buf.WriteString(fmt.Sprintf(" Status Breakdown: %dx 2xx OK │ %dx 4xx Client Error │ %dx 429 Throttle │ %dx 5xx\n",
-			state.Total2xx, state.Total4xx, state.Total429, state.Total5xx))
+		writeLine(buf, " ───────────────────────────────────────────────────────────────────────────")
+		writeLine(buf, " GATEWAY HEALTH & DIAGNOSTICS")
+		writeLine(buf, TruncateVisible(fmt.Sprintf(" Status Breakdown: %dx 2xx OK │ %dx 4xx Client Error │ %dx 429 Throttle │ %dx 5xx",
+			state.Total2xx, state.Total4xx, state.Total429, state.Total5xx), 76))
 
-		if state.LastClientError != "" {
+		if cleanErr != "" {
 			ago := time.Since(state.LastClientTime)
 			agoStr := fmt.Sprintf("%ds ago", int(ago.Seconds()))
 			if ago.Minutes() >= 1 {
 				agoStr = fmt.Sprintf("%dm %ds ago", int(ago.Minutes()), int(ago.Seconds())%60)
 			}
-			buf.WriteString(fmt.Sprintf(" Last Issue:       %s · %s\n", state.LastClientError, agoStr))
+			writeLine(buf, TruncateVisible(fmt.Sprintf(" Last Issue:       %s · %s", cleanErr, agoStr), 76))
 		} else {
-			buf.WriteString(" Last Issue:       None (100% nominal)\n")
+			writeLine(buf, " Last Issue:       None (100% nominal)")
 		}
 
 		if state.Total429 > 0 && time.Since(state.Last429Time) < 5*time.Minute {
-			buf.WriteString(" Quota Portal:     " + config.URLCloudQuotas + "\n")
+			writeLine(buf, TruncateVisible(" Quota Portal:     "+config.URLCloudQuotas, 76))
 		}
 
 		if state.HasDeprecatedModels {
-			baseline := state.BaselineMajorVersion
-			if baseline == 0 {
-				baseline = 4
-			}
-			offending := ""
-			if len(state.DeprecatedModels) > 0 {
-				offending = fmt.Sprintf(" (%s)", strings.Join(state.DeprecatedModels, ", "))
-			}
-			buf.WriteString(fmt.Sprintf(" Drift Warning:   ⚠️ ~/.gemtop.json contains legacy models < v%d%s\n", baseline, offending))
+			depSummary := formatDeprecatedModelsSummary(state.DeprecatedModels)
+			writeLine(buf, TruncateVisible(" Model Warning:    ⚠️ Deprecated/legacy models: "+depSummary, 76))
 		}
 		buf.WriteString("\n [q] Quit   [Space] Pause   [h/?] Help   [p] Profile   [l] Quotas   [s] Sort")
 	}
@@ -691,7 +794,7 @@ func RenderActiveDashboard(state *stats.GatewayState, port int, termHeight ...in
 	}
 
 	var buf strings.Builder
-	pName := state.CurrentProfile
+	pName := terminal.SanitizeTerminalString(state.CurrentProfile)
 	activeModelsCount := len(state.Models)
 	uptime := time.Since(state.StartTime)
 	uptimeStr := fmt.Sprintf("%02dh %02dm", int(uptime.Hours()), int(uptime.Minutes())%60)
@@ -774,12 +877,17 @@ func PrintPlainLog(state *stats.GatewayState, modelName string, statusCode int) 
 
 // FprintPlainLog logs timestamped metrics to writer w formatted for screen reader accessibility.
 func FprintPlainLog(w io.Writer, state *stats.GatewayState, modelName string, statusCode int) {
+	normModel := config.NormalizeModelID(modelName)
 	state.RLock()
 	profName := state.CurrentProfile
 	rpm := 0
 	tpm := 0
 	rpd := 0
-	if m := state.Models[modelName]; m != nil {
+	if m := state.Models[normModel]; m != nil {
+		rpm = m.RPM
+		tpm = m.TPM
+		rpd = m.RPD
+	} else if m := state.Models[modelName]; m != nil {
 		rpm = m.RPM
 		tpm = m.TPM
 		rpd = m.RPD
@@ -805,14 +913,21 @@ func FprintPlainLog(w io.Writer, state *stats.GatewayState, modelName string, st
 		status = "WARN"
 	}
 
-	fmt.Fprintf(w, "[%s] %s: %d/%d RPM (%d%%), %s/%s TPM (%d%%), RPD: %d/%s. Status: %s. (HTTP %d)\n",
+	depSuffix := ""
+	if config.IsModelDeprecated(modelName) {
+		depSuffix = " [DEPRECATED]"
+	}
+
+	safeName := terminal.SanitizeTerminalString(modelName)
+	_, _ = fmt.Fprintf(w, "[%s] %s: %d/%d RPM (%d%%), %s/%s TPM (%d%%), RPD: %d/%s. Status: %s. (HTTP %d)%s\n",
 		nowStr,
-		modelName,
+		safeName,
 		rpm, limits.RPM, rpmPct,
 		FormatCount(tpm), FormatCount(limits.TPM), tpmPct,
 		rpd, FormatRPD(limits.RPD),
 		status,
 		statusCode,
+		depSuffix,
 	)
 }
 

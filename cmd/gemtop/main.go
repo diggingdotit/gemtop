@@ -193,8 +193,6 @@ func main() {
 	}
 	config.SetCurrentAppConfig(*cfg)
 
-	driftDetected, driftLegacyModels, driftBaselineMajor := config.GetDriftStatus()
-
 	// Apply CLI flag overrides over config file settings (standard precedence)
 	port := cfg.Port
 	if *flagPort > 0 {
@@ -250,6 +248,7 @@ func main() {
 	config.InitProfiles()
 	config.LoadCustomProfiles(*flagProfilesFile)
 	config.ApplyOverride(activeProfile, *flagOverride)
+	driftDetected, driftLegacyModels, driftBaselineMajor := config.GetDriftStatus()
 
 	// Multi-instance state isolation: defaults to ~/.gemtop-state.json (or ~/.gemtop-state-<port>.json for non-default ports)
 	stateFilePath := config.ResolveStateFilePath(*flagStateFile, port)
@@ -259,15 +258,7 @@ func main() {
 		sortByMetric = cfg.DefaultSortBy
 	}
 
-	gatewayState := &stats.GatewayState{
-		Models:               make(map[string]*stats.ModelStats),
-		StartTime:            time.Now(),
-		SortBy:               sortByMetric,
-		CurrentProfile:       activeProfile,
-		HasDeprecatedModels:  driftDetected,
-		DeprecatedModels:     driftLegacyModels,
-		BaselineMajorVersion: driftBaselineMajor,
-	}
+	gatewayState := stats.NewGatewayState(activeProfile, sortByMetric, driftDetected, driftLegacyModels, driftBaselineMajor)
 
 	gatewayState.OnClear = func() {
 		_ = stats.SaveDiskState(gatewayState, stateFilePath, pacificLoc)

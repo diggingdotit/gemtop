@@ -4,16 +4,32 @@ package stats
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
+
+	"gemtop/internal/config"
+	"gemtop/internal/terminal"
+)
+
+const (
+	// maxTrackedModels bounds in-memory and restored model map cardinality.
+	maxTrackedModels = 64
+	// maxDiskStateBytes bounds state file reads to 1 MB to prevent memory exhaustion.
+	maxDiskStateBytes = 1 << 20
+	// maxClientErrorRunes caps sanitized diagnostic error strings stored in GatewayState.
+	maxClientErrorRunes = 80
 )
 
 // UsageMetadata represents trailing token usage metadata returned by the Gemini API.
 type UsageMetadata struct {
 	PromptTokenCount        int `json:"promptTokenCount"`
 	CandidatesTokenCount    int `json:"candidatesTokenCount"`
+	ThoughtsTokenCount      int `json:"thoughtsTokenCount,omitempty"`
+	ToolUsePromptTokenCount int `json:"toolUsePromptTokenCount,omitempty"`
 	TotalTokenCount         int `json:"totalTokenCount"`
 	CachedContentTokenCount int `json:"cachedContentTokenCount"`
 }
@@ -26,13 +42,15 @@ type RequestSample struct {
 
 // ModelStats holds real-time telemetry, sliding-window rates, and cumulative quotas for a model.
 type ModelStats struct {
-	Name         string
-	LastSeen     time.Time
-	TotalReqs    int
-	TotalTokens  int
-	PromptTokens int
-	OutputTokens int
-	CachedTokens int
+	Name                string
+	LastSeen            time.Time
+	TotalReqs           int
+	TotalTokens         int
+	PromptTokens        int
+	OutputTokens        int
+	ThoughtsTokens      int
+	ToolUsePromptTokens int
+	CachedTokens        int
 
 	// Rolling 60-second window.
 	WindowHistory []RequestSample
@@ -71,6 +89,10 @@ type GatewayState struct {
 	BaselineMajorVersion int
 	OnCompletion         func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
 	OnClear              func()
+
+	configDeprecated []string
+	configCaptured   bool
+	liveDeprecated   map[string]bool
 }
 
 // DiskState defines the JSON schema for atomic state persistence in ~/.gemtop-state.json.
@@ -87,17 +109,18 @@ type DiskState struct {
 
 // ModelSnapshot represents a JSON-serializable telemetry snapshot for a single model.
 type ModelSnapshot struct {
-	Name         string    `json:"name"`
-	LastSeen     time.Time `json:"last_seen,omitempty"`
-	TotalReqs    int       `json:"total_reqs"`
-	TotalTokens  int       `json:"total_tokens"`
-	PromptTokens int       `json:"prompt_tokens"`
-	OutputTokens int       `json:"output_tokens"`
-	CachedTokens int       `json:"cached_tokens"`
-	RPM          int       `json:"rpm"`
-	TPM          int       `json:"tpm"`
-	RPD          int       `json:"rpd"`
-	ChurnPercent float64   `json:"churn_percent"`
+	Name           string    `json:"name"`
+	LastSeen       time.Time `json:"last_seen,omitempty"`
+	TotalReqs      int       `json:"total_reqs"`
+	TotalTokens    int       `json:"total_tokens"`
+	PromptTokens   int       `json:"prompt_tokens"`
+	OutputTokens   int       `json:"output_tokens"`
+	ThoughtsTokens int       `json:"thoughts_tokens,omitempty"`
+	CachedTokens   int       `json:"cached_tokens"`
+	RPM            int       `json:"rpm"`
+	TPM            int       `json:"tpm"`
+	RPD            int       `json:"rpd"`
+	ChurnPercent   float64   `json:"churn_percent"`
 }
 
 // StatusCounters groups aggregate HTTP status counts across all proxied traffic.
@@ -110,32 +133,129 @@ type StatusCounters struct {
 
 // StatusSnapshot represents a live JSON-serializable telemetry snapshot of GatewayState.
 type StatusSnapshot struct {
-	Version        string                   `json:"version"`
-	Port           int                      `json:"port"`
-	Profile        string                   `json:"profile"`
-	UptimeSeconds  int64                    `json:"uptime_seconds"`
-	TotalRequests  int                      `json:"total_requests"`
-	TotalTokens    int                      `json:"total_tokens"`
-	PromptTokens   int                      `json:"prompt_tokens"`
-	OutputTokens   int                      `json:"output_tokens"`
-	CachedTokens   int                      `json:"cached_tokens"`
-	StatusCounts   StatusCounters           `json:"status_counts"`
-	Models         map[string]ModelSnapshot `json:"models"`
-	LastClientErr  string                   `json:"last_client_error,omitempty"`
-	Last429RetryIn int64                    `json:"last_429_retry_seconds,omitempty"`
+	Version             string                   `json:"version"`
+	Port                int                      `json:"port"`
+	Profile             string                   `json:"profile"`
+	UptimeSeconds       int64                    `json:"uptime_seconds"`
+	TotalRequests       int                      `json:"total_requests"`
+	TotalTokens         int                      `json:"total_tokens"`
+	PromptTokens        int                      `json:"prompt_tokens"`
+	OutputTokens        int                      `json:"output_tokens"`
+	ThoughtsTokens      int                      `json:"thoughts_tokens,omitempty"`
+	CachedTokens        int                      `json:"cached_tokens"`
+	StatusCounts        StatusCounters           `json:"status_counts"`
+	Models              map[string]ModelSnapshot `json:"models"`
+	HasDeprecatedModels bool                     `json:"has_deprecated_models,omitempty"`
+	DeprecatedModels    []string                 `json:"deprecated_models,omitempty"`
+	LastClientErr       string                   `json:"last_client_error,omitempty"`
+	Last429RetryIn      int64                    `json:"last_429_retry_seconds,omitempty"`
+}
+
+func sanitizeDeprecatedList(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		norm := config.NormalizeModelID(terminal.SanitizeTerminalString(item))
+		if norm == "" || !config.IsValidModelID(norm) || seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		out = append(out, norm)
+	}
+	sort.Strings(out)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// SanitizeClientError strips terminal control/Bidi sequences and truncates s cleanly on UTF-8 rune boundaries.
+func SanitizeClientError(s string, maxRunes int) string {
+	if s == "" || maxRunes <= 0 {
+		return ""
+	}
+	clean := terminal.SanitizeTerminalString(s)
+	runes := []rune(clean)
+	if len(runes) <= maxRunes {
+		return clean
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
 }
 
 // NewGatewayState instantiates a fresh GatewayState instance.
 func NewGatewayState(profile, sortBy string, driftDetected bool, driftLegacyModels []string, driftBaselineMajor int) *GatewayState {
+	cleanDep := sanitizeDeprecatedList(driftLegacyModels)
+	hasDep := driftDetected || len(cleanDep) > 0
+	var cfgDep []string
+	if len(cleanDep) > 0 {
+		cfgDep = append([]string(nil), cleanDep...)
+	}
 	return &GatewayState{
 		Models:               make(map[string]*ModelStats),
 		StartTime:            time.Now(),
 		SortBy:               sortBy,
 		CurrentProfile:       profile,
-		HasDeprecatedModels:  driftDetected,
-		DeprecatedModels:     driftLegacyModels,
+		HasDeprecatedModels:  hasDep,
+		DeprecatedModels:     cleanDep,
 		BaselineMajorVersion: driftBaselineMajor,
+		configDeprecated:     cfgDep,
+		configCaptured:       true,
 	}
+}
+
+func (s *GatewayState) ensureConfigDeprecatedCapturedLocked() {
+	if s.configCaptured {
+		return
+	}
+	s.configCaptured = true
+	if len(s.DeprecatedModels) > 0 {
+		s.configDeprecated = sanitizeDeprecatedList(s.DeprecatedModels)
+	}
+}
+
+func (s *GatewayState) rebuildDeprecatedModelsLocked() {
+	seen := make(map[string]bool, len(s.configDeprecated)+len(s.liveDeprecated))
+	var combined []string
+	for _, m := range s.configDeprecated {
+		if !seen[m] {
+			seen[m] = true
+			combined = append(combined, m)
+		}
+	}
+	for m := range s.liveDeprecated {
+		if !seen[m] {
+			seen[m] = true
+			combined = append(combined, m)
+		}
+	}
+	sort.Strings(combined)
+	s.DeprecatedModels = combined
+	s.HasDeprecatedModels = len(combined) > 0
+}
+
+func (s *GatewayState) flagModelIfDeprecatedLocked(modelName string) {
+	s.ensureConfigDeprecatedCapturedLocked()
+	norm := config.NormalizeModelID(modelName)
+	if norm == "" || norm == "system-or-meta" || !config.IsValidModelID(norm) {
+		return
+	}
+	if !config.IsModelDeprecated(norm) {
+		return
+	}
+	if s.liveDeprecated == nil {
+		s.liveDeprecated = make(map[string]bool)
+	}
+	if s.liveDeprecated[norm] {
+		return
+	}
+	s.liveDeprecated[norm] = true
+	s.rebuildDeprecatedModelsLocked()
 }
 
 // SaveDiskState writes gateway metrics to disk atomically with permissions 0600.
@@ -203,7 +323,7 @@ func SaveDiskState(state *GatewayState, stateFile string, loc *time.Location) er
 	return os.Rename(tmpName, stateFile)
 }
 
-// LoadDiskState loads same-day session statistics from ~/.gemtop-state.json (or fallback path).
+// LoadDiskState loads bounded, validated same-day session statistics from ~/.gemtop-state.json.
 // When the persisted file is from a previous Pacific date, it starts with a clean daily slate
 // so stale historical models do not repopulate the dashboard with zero traffic.
 func LoadDiskState(state *GatewayState, stateFile string, loc *time.Location) {
@@ -215,8 +335,13 @@ func LoadDiskState(state *GatewayState, stateFile string, loc *time.Location) {
 	}
 
 	// #nosec G304 -- stateFile is resolved from the local CLI operator's flag or home directory.
-	data, err := os.ReadFile(stateFile)
+	f, err := os.Open(stateFile)
 	if err != nil {
+		return
+	}
+	data, readErr := io.ReadAll(io.LimitReader(f, maxDiskStateBytes+1))
+	_ = f.Close()
+	if readErr != nil || len(data) > maxDiskStateBytes {
 		return
 	}
 
@@ -232,42 +357,95 @@ func LoadDiskState(state *GatewayState, stateFile string, loc *time.Location) {
 		return
 	}
 
-	state.Lock()
-	defer state.Unlock()
-
-	state.Total2xx = disk.Total2xx
-	state.Total4xx = disk.Total4xx
-	state.Total429 = disk.Total429
-	state.Total5xx = disk.Total5xx
-
-	for name, rpd := range disk.RPDCounts {
+	type restoredModel struct {
+		name   string
+		rpd    int
+		reqs   int
+		tokens int
+	}
+	merged := make(map[string]*restoredModel)
+	for rawName, rpd := range disk.RPDCounts {
 		if rpd <= 0 {
 			continue
 		}
-		m, exists := state.Models[name]
+		if terminal.SanitizeTerminalString(rawName) != rawName {
+			continue
+		}
+		norm := config.NormalizeModelID(rawName)
+		if !config.IsValidModelID(norm) {
+			continue
+		}
+		reqs := max(0, disk.TotalReqs[rawName])
+		toks := max(0, disk.Tokens[rawName])
+		if existing, ok := merged[norm]; ok {
+			existing.rpd += rpd
+			existing.reqs += reqs
+			existing.tokens += toks
+		} else {
+			merged[norm] = &restoredModel{
+				name:   norm,
+				rpd:    rpd,
+				reqs:   reqs,
+				tokens: toks,
+			}
+		}
+	}
+
+	ordered := make([]*restoredModel, 0, len(merged))
+	for _, entry := range merged {
+		ordered = append(ordered, entry)
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].tokens != ordered[j].tokens {
+			return ordered[i].tokens > ordered[j].tokens
+		}
+		if ordered[i].rpd != ordered[j].rpd {
+			return ordered[i].rpd > ordered[j].rpd
+		}
+		return ordered[i].name < ordered[j].name
+	})
+	if len(ordered) > maxTrackedModels {
+		ordered = ordered[:maxTrackedModels]
+	}
+
+	state.Lock()
+	defer state.Unlock()
+
+	if state.Models == nil {
+		state.Models = make(map[string]*ModelStats)
+	}
+	state.Total2xx = max(0, disk.Total2xx)
+	state.Total4xx = max(0, disk.Total4xx)
+	state.Total429 = max(0, disk.Total429)
+	state.Total5xx = max(0, disk.Total5xx)
+
+	now := time.Now()
+	for _, entry := range ordered {
+		m, exists := state.Models[entry.name]
 		if !exists {
+			if len(state.Models) >= maxTrackedModels {
+				continue
+			}
 			m = &ModelStats{
-				Name:          name,
-				LastSeen:      time.Now(),
+				Name:          entry.name,
+				LastSeen:      now,
 				WindowHistory: make([]RequestSample, 0),
 				History5m:     make([]RequestSample, 0),
 			}
-			state.Models[name] = m
+			state.Models[entry.name] = m
 		}
-		m.RPD = rpd
-		if reqs, ok := disk.TotalReqs[name]; ok {
-			m.TotalReqs = reqs
-		}
-		if toks, ok := disk.Tokens[name]; ok {
-			m.TotalTokens = toks
-		}
+		m.RPD = entry.rpd
+		m.TotalReqs = entry.reqs
+		m.TotalTokens = entry.tokens
+		state.flagModelIfDeprecatedLocked(entry.name)
 	}
 }
 
-// Reset clears all tracked models, rolling windows, and gateway status counters,
-// then invokes the optional OnClear hook (outside the mutex) to persist the cleared state.
+// Reset clears all tracked models, rolling windows, live-traffic deprecation flags, and gateway
+// status counters (preserving config-level drift warnings), then invokes OnClear outside the mutex.
 func (s *GatewayState) Reset() {
 	s.Lock()
+	s.ensureConfigDeprecatedCapturedLocked()
 	s.Models = make(map[string]*ModelStats)
 	s.Total2xx = 0
 	s.Total4xx = 0
@@ -278,6 +456,8 @@ func (s *GatewayState) Reset() {
 	s.LastClientError = ""
 	s.LastClientTime = time.Time{}
 	s.ScrollOffset = 0
+	s.liveDeprecated = nil
+	s.rebuildDeprecatedModelsLocked()
 	onClear := s.OnClear
 	s.Unlock()
 
@@ -308,7 +488,16 @@ func CheckPacificMidnightRollover(state *GatewayState, lastDate *string, loc *ti
 // RecordCompletion atomically updates gateway and model metrics for a finished request.
 func (s *GatewayState) RecordCompletion(modelName string, statusCode int, usage UsageMetadata, hasUsage bool, retryIn time.Duration, clientErr string) {
 	var onComplete func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
+
+	cleanModel := config.NormalizeModelID(terminal.SanitizeTerminalString(modelName))
+	if !config.IsValidModelID(cleanModel) {
+		cleanModel = "system-or-meta"
+	}
+
 	s.Lock()
+	if s.Models == nil {
+		s.Models = make(map[string]*ModelStats)
+	}
 
 	now := time.Now()
 
@@ -327,12 +516,13 @@ func (s *GatewayState) RecordCompletion(modelName string, statusCode int, usage 
 	}
 
 	if statusCode >= 400 && clientErr != "" {
-		s.LastClientError = clientErr
+		s.LastClientError = SanitizeClientError(clientErr, maxClientErrorRunes)
 		s.LastClientTime = now
 	}
 
-	const maxTrackedModels = 64
-	m, exists := s.Models[modelName]
+	s.flagModelIfDeprecatedLocked(cleanModel)
+
+	m, exists := s.Models[cleanModel]
 	if !exists {
 		// Bounded model map cardinality prevents memory exhaustion.
 		if len(s.Models) >= maxTrackedModels {
@@ -348,11 +538,11 @@ func (s *GatewayState) RecordCompletion(modelName string, statusCode int, usage 
 		}
 
 		m = &ModelStats{
-			Name:          modelName,
+			Name:          cleanModel,
 			WindowHistory: make([]RequestSample, 0),
 			History5m:     make([]RequestSample, 0),
 		}
-		s.Models[modelName] = m
+		s.Models[cleanModel] = m
 	}
 
 	m.LastSeen = now
@@ -361,11 +551,22 @@ func (s *GatewayState) RecordCompletion(modelName string, statusCode int, usage 
 
 	tokensAdded := 0
 	if hasUsage {
-		tokensAdded = usage.TotalTokenCount
-		m.TotalTokens += usage.TotalTokenCount
-		m.PromptTokens += usage.PromptTokenCount
-		m.OutputTokens += usage.CandidatesTokenCount
-		m.CachedTokens += usage.CachedContentTokenCount
+		prompt := max(0, usage.PromptTokenCount) + max(0, usage.ToolUsePromptTokenCount)
+		thoughts := max(0, usage.ThoughtsTokenCount)
+		output := max(0, usage.CandidatesTokenCount) + thoughts
+		cached := max(0, usage.CachedContentTokenCount)
+		total := max(0, usage.TotalTokenCount)
+		if total == 0 {
+			total = prompt + output
+		}
+
+		tokensAdded = total
+		m.TotalTokens += total
+		m.PromptTokens += prompt
+		m.OutputTokens += output
+		m.ThoughtsTokens += thoughts
+		m.ToolUsePromptTokens += max(0, usage.ToolUsePromptTokenCount)
+		m.CachedTokens += cached
 	}
 
 	sample := RequestSample{
@@ -378,7 +579,7 @@ func (s *GatewayState) RecordCompletion(modelName string, statusCode int, usage 
 	s.Unlock()
 
 	if onComplete != nil {
-		onComplete(modelName, statusCode, usage, hasUsage)
+		onComplete(cleanModel, statusCode, usage, hasUsage)
 	}
 }
 
@@ -448,6 +649,11 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 		uptimeSec = int64(now.Sub(s.StartTime).Seconds())
 	}
 
+	var depCopy []string
+	if len(s.DeprecatedModels) > 0 {
+		depCopy = append([]string(nil), s.DeprecatedModels...)
+	}
+
 	snap := StatusSnapshot{
 		Version:       version,
 		Port:          port,
@@ -459,9 +665,11 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 			Total429: s.Total429,
 			Total5xx: s.Total5xx,
 		},
-		Models:         make(map[string]ModelSnapshot, len(s.Models)),
-		LastClientErr:  s.LastClientError,
-		Last429RetryIn: int64(s.Last429RetryIn.Seconds()),
+		Models:              make(map[string]ModelSnapshot, len(s.Models)),
+		HasDeprecatedModels: s.HasDeprecatedModels,
+		DeprecatedModels:    depCopy,
+		LastClientErr:       s.LastClientError,
+		Last429RetryIn:      int64(s.Last429RetryIn.Seconds()),
 	}
 
 	for name, m := range s.Models {
@@ -469,20 +677,22 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 		snap.TotalTokens += m.TotalTokens
 		snap.PromptTokens += m.PromptTokens
 		snap.OutputTokens += m.OutputTokens
+		snap.ThoughtsTokens += m.ThoughtsTokens
 		snap.CachedTokens += m.CachedTokens
 
 		snap.Models[name] = ModelSnapshot{
-			Name:         m.Name,
-			LastSeen:     m.LastSeen,
-			TotalReqs:    m.TotalReqs,
-			TotalTokens:  m.TotalTokens,
-			PromptTokens: m.PromptTokens,
-			OutputTokens: m.OutputTokens,
-			CachedTokens: m.CachedTokens,
-			RPM:          m.RPM,
-			TPM:          m.TPM,
-			RPD:          m.RPD,
-			ChurnPercent: m.ChurnPercent,
+			Name:           m.Name,
+			LastSeen:       m.LastSeen,
+			TotalReqs:      m.TotalReqs,
+			TotalTokens:    m.TotalTokens,
+			PromptTokens:   m.PromptTokens,
+			OutputTokens:   m.OutputTokens,
+			ThoughtsTokens: m.ThoughtsTokens,
+			CachedTokens:   m.CachedTokens,
+			RPM:            m.RPM,
+			TPM:            m.TPM,
+			RPD:            m.RPD,
+			ChurnPercent:   m.ChurnPercent,
 		}
 	}
 

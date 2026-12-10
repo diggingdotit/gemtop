@@ -2,9 +2,17 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestProfileOverrides(t *testing.T) {
@@ -73,34 +81,43 @@ func TestLoadAppConfigEmbeddedDefaults(t *testing.T) {
 }
 
 func TestDefaultConfigNoDeprecatedModels(t *testing.T) {
-	cfg, err := LoadAppConfig("/nonexistent/path/to/.gemtop.json")
-	if err != nil {
-		t.Fatalf("unexpected error loading embedded config: %v", err)
+	var cfg AppConfig
+	if err := json.Unmarshal([]byte(DefaultConfigJSON), &cfg); err != nil {
+		t.Fatalf("unexpected error parsing DefaultConfigJSON: %v", err)
 	}
 
-	deprecatedModels := map[string]bool{
-		"gemini-4-argon": true,
+	paid, hasPaid := cfg.Profiles["paid"]
+	free, hasFree := cfg.Profiles["free"]
+	if !hasPaid || !hasFree {
+		t.Fatalf("DefaultConfigJSON must define both 'paid' and 'free' profiles")
 	}
-
-	maxMajor := 0
-	for _, profile := range cfg.Profiles {
-		for modelName := range profile.Models {
-			if v := ExtractGeminiMajorVersion(modelName); v > maxMajor {
-				maxMajor = v
-			}
+	if len(paid.Models) == 0 || len(free.Models) == 0 {
+		t.Fatalf("DefaultConfigJSON 'paid' and 'free' profiles must not be empty")
+	}
+	if len(paid.Models) != len(free.Models) {
+		t.Errorf("model count mismatch between paid (%d) and free (%d) profiles", len(paid.Models), len(free.Models))
+	}
+	for mName := range paid.Models {
+		if _, ok := free.Models[mName]; !ok {
+			t.Errorf("model %q is present in paid profile but missing from free profile", mName)
 		}
 	}
-	if maxMajor == 0 {
-		t.Fatalf("DefaultConfigJSON contains no parseable Gemini model versions")
+	for mName := range free.Models {
+		if _, ok := paid.Models[mName]; !ok {
+			t.Errorf("model %q is present in free profile but missing from paid profile", mName)
+		}
 	}
 
 	for profileName, profile := range cfg.Profiles {
-		for modelName := range profile.Models {
-			if deprecatedModels[modelName] {
-				t.Errorf("profile %q in DefaultConfigJSON contains deprecated model %q", profileName, modelName)
+		for modelName, limits := range profile.Models {
+			if _, isKnownDep := LookupDeprecatedModel(modelName); isKnownDep {
+				t.Errorf("profile %q in DefaultConfigJSON contains known deprecated model %q", profileName, modelName)
 			}
-			if major := ExtractGeminiMajorVersion(modelName); major < maxMajor {
-				t.Errorf("profile %q in DefaultConfigJSON contains legacy model %q (major=%d < %d)", profileName, modelName, major, maxMajor)
+			if dep, _ := EvaluateModelDeprecation(modelName, cfg.Profiles); dep {
+				t.Errorf("profile %q in DefaultConfigJSON contains deprecated or legacy model %q", profileName, modelName)
+			}
+			if limits.RPM <= 0 || limits.TPM <= 0 || limits.RPD < 0 {
+				t.Errorf("profile %q model %q has invalid quota limits: %+v", profileName, modelName, limits)
 			}
 		}
 	}
@@ -186,12 +203,18 @@ func TestConfigurationDriftDetector(t *testing.T) {
 		t.Fatalf("failed to load app config: %v", err)
 	}
 
+	var defaultCfg AppConfig
+	if err := json.Unmarshal([]byte(DefaultConfigJSON), &defaultCfg); err != nil {
+		t.Fatalf("failed to parse DefaultConfigJSON: %v", err)
+	}
+	wantBaseline := computeMaxMajor(defaultCfg.Profiles)
+
 	detected, legacyModels, baselineMajor := GetDriftStatus()
 	if !detected {
 		t.Errorf("expected driftDetected to be true when legacy models are configured")
 	}
-	if baselineMajor != 4 {
-		t.Errorf("expected drift baselineMajor = 4, got %d", baselineMajor)
+	if baselineMajor != wantBaseline {
+		t.Errorf("expected drift baselineMajor = %d, got %d", wantBaseline, baselineMajor)
 	}
 
 	if len(legacyModels) == 0 || legacyModels[0] != "gemini-1.5-flash" {
@@ -310,9 +333,15 @@ func TestSaveAppConfigNonDestructiveDrift(t *testing.T) {
 		t.Fatalf("LoadAppConfig failed after save: %v", err)
 	}
 
+	var defaultCfg AppConfig
+	if err := json.Unmarshal([]byte(DefaultConfigJSON), &defaultCfg); err != nil {
+		t.Fatalf("failed to parse DefaultConfigJSON: %v", err)
+	}
+	wantBaseline := computeMaxMajor(defaultCfg.Profiles)
+
 	_, _, driftBaselineMajor := GetDriftStatus()
-	if driftBaselineMajor != 4 {
-		t.Errorf("expected driftBaselineMajor to remain 4, got %d", driftBaselineMajor)
+	if driftBaselineMajor != wantBaseline {
+		t.Errorf("expected driftBaselineMajor to remain %d, got %d", wantBaseline, driftBaselineMajor)
 	}
 
 	if _, ok := loadedCfg.Profiles["free"]; !ok {
@@ -514,5 +543,478 @@ func TestGetProfileAPIKey(t *testing.T) {
 	}
 	if got := GetProfileAPIKey("does-not-exist"); got != "" {
 		t.Errorf("GetProfileAPIKey(does-not-exist) = %q; want empty string", got)
+	}
+}
+
+func TestNormalizeModelIDAndParseGeminiVersion(t *testing.T) {
+	normTests := []struct {
+		raw  string
+		want string
+	}{
+		{"  GEMINI-5-ULTRA  ", "gemini-5-ultra"},
+		{"models/Gemini-5.2-Pro-Preview", "gemini-5.2-pro-preview"},
+		{"/v1beta/models/gemini-4-neon:generateContent", "gemini-4-neon"},
+		{"/v1/tunedModels/My-Custom-Gem-01:streamGenerateContent", "my-custom-gem-01"},
+		{"tunedModels/Customer-Support-V2", "customer-support-v2"},
+		{strings.Repeat("A", 200), strings.Repeat("a", MaxModelIDLen)},
+		{"   ", ""},
+	}
+	for _, tc := range normTests {
+		if got := NormalizeModelID(tc.raw); got != tc.want {
+			t.Errorf("NormalizeModelID(%q) = %q; want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	verTests := []struct {
+		input     string
+		wantMajor int
+		wantMinor int
+		wantOK    bool
+	}{
+		{"gemini-5", 5, 0, true},
+		{"gemini-5-ultra", 5, 0, true},
+		{"gemini-5-hydrogen", 5, 0, true},
+		{"gemini-5.0-flash", 5, 0, true},
+		{"gemini-5.2-pro-thinking", 5, 2, true},
+		{"gemini-5.10.2-flash", 5, 10, true},
+		{"gemini-10.1-omni", 10, 1, true},
+		{"models/GEMINI-6.3-PRO", 6, 3, true},
+		{"gemini-4-neon", 4, 0, true},
+		{"gemini-3.8-flash", 3, 8, true},
+		{"gemini-1.5-pro", 1, 5, true},
+		{"gemini-pro", 0, 0, false},
+		{"gemini-embedding-001", 0, 0, false},
+		{"gemini-3d- asset", 0, 0, false},
+		{"gemini-4a-test", 0, 0, false},
+		{"gemini-0.5-test", 0, 0, false},
+		{"text-embedding-004", 0, 0, false},
+		{"my-tuned-model-123", 0, 0, false},
+		{"", 0, 0, false},
+	}
+	for _, tc := range verTests {
+		maj, min, ok := ParseGeminiVersion(tc.input)
+		if maj != tc.wantMajor || min != tc.wantMinor || ok != tc.wantOK {
+			t.Errorf("ParseGeminiVersion(%q) = (%d, %d, %v); want (%d, %d, %v)",
+				tc.input, maj, min, ok, tc.wantMajor, tc.wantMinor, tc.wantOK)
+		}
+		wantExtract := 0
+		if tc.wantOK {
+			wantExtract = tc.wantMajor
+		}
+		if gotExtract := ExtractGeminiMajorVersion(tc.input); gotExtract != wantExtract {
+			t.Errorf("ExtractGeminiMajorVersion(%q) = %d; want %d", tc.input, gotExtract, wantExtract)
+		}
+	}
+}
+
+func TestEvaluateModelDeprecationFutureSchemes(t *testing.T) {
+	// 1. Against embedded defaults: Gemini 5+ and active codename/tuned models are allowed;
+	//    deprecated same-major, unversioned retired, and older generations are flagged.
+	embeddedCases := []struct {
+		model           string
+		wantDeprecated  bool
+		wantReplacement string
+	}{
+		{"gemini-4-hydrogen", false, ""},
+		{"gemini-4-neon", false, ""},
+		{"gemini-4-carbon", false, ""},
+		{"gemini-4.5-neon", false, ""},
+		{"gemini-5-hydrogen", false, ""},
+		{"gemini-5-ultra", false, ""},
+		{"gemini-5.0-flash", false, ""},
+		{"gemini-5.2-pro-thinking", false, ""},
+		{"gemini-6-omni", false, ""},
+		{"gemini-embedding-001", false, ""},
+		{"gemma-3-27b-it", false, ""},
+		{"my-tuned-classifier-v2", false, ""},
+		{"system-or-meta", false, ""},
+		{"gemini-4-argon", true, "gemini-4-carbon"},
+		{"GEMINI-4-ARGON-001", true, "gemini-4-carbon"},
+		{"models/gemini-4-argon", true, "gemini-4-carbon"},
+		{"gemini-pro", true, "gemini-4-carbon"},
+		{"gemini-pro-vision", true, "gemini-4-neon"},
+		{"text-embedding-004", true, "gemini-embedding-001"},
+		{"gemini-3.8-flash", true, ""},
+		{"gemini-2.5-pro", true, ""},
+		{"gemini-1.5-flash", true, ""},
+	}
+	for _, tc := range embeddedCases {
+		dep, rep := ModelDeprecationInfo(tc.model)
+		if dep != tc.wantDeprecated || rep != tc.wantReplacement {
+			t.Errorf("ModelDeprecationInfo(%q) = (%v, %q); want (%v, %q)",
+				tc.model, dep, rep, tc.wantDeprecated, tc.wantReplacement)
+		}
+	}
+
+	// 2. Multi-generation active defaults + intra-major minor rollovers (e.g., 4.5 LTS + 5.2 current).
+	multiGenDefaults := map[string]Profile{
+		"paid": {
+			Models: map[string]ModelLimits{
+				"gemini-4.5-hydrogen": {RPM: 1000, TPM: 4000000},
+				"gemini-5.2-pro":      {RPM: 1000, TPM: 4000000},
+			},
+		},
+	}
+	multiCases := []struct {
+		model string
+		want  bool
+	}{
+		{"gemini-3.8-flash", true},    // < minMajor 4
+		{"gemini-4-neon", true},       // 4.0 < 4.5
+		{"gemini-4.0-hydrogen", true}, // 4.0 < 4.5
+		{"gemini-4.5-hydrogen", false},
+		{"gemini-4.6-neon", false},
+		{"gemini-5.0-pro", true}, // 5.0 < 5.2 (intra-major 5 rollover)
+		{"gemini-5.2-pro", false},
+		{"gemini-5.5-ultra", false},
+		{"gemini-6.0-pro", false},
+	}
+	for _, tc := range multiCases {
+		got, _ := EvaluateModelDeprecation(tc.model, multiGenDefaults)
+		if got != tc.want {
+			t.Errorf("multi-gen EvaluateModelDeprecation(%q) = %v; want %v", tc.model, got, tc.want)
+		}
+	}
+
+	// 3. Pure non-numeric codename defaults (e.g., if future lineup uses only codenames).
+	codenameDefaults := map[string]Profile{
+		"paid": {
+			Models: map[string]ModelLimits{
+				"gemini-nova":   {RPM: 1000, TPM: 4000000},
+				"gemini-pulsar": {RPM: 500, TPM: 2000000},
+			},
+		},
+	}
+	if dep, _ := EvaluateModelDeprecation("gemini-nova", codenameDefaults); dep {
+		t.Errorf("expected active codename default gemini-nova not to be deprecated")
+	}
+	if dep, _ := EvaluateModelDeprecation("gemini-quasar", codenameDefaults); dep {
+		t.Errorf("expected unknown codename gemini-quasar not to be falsely deprecated")
+	}
+	if dep, rep := EvaluateModelDeprecation("gemini-4-argon", codenameDefaults); !dep || rep != "gemini-4-carbon" {
+		t.Errorf("expected KnownDeprecatedModels entry gemini-4-argon to remain deprecated under codename defaults")
+	}
+}
+
+func TestGetLimitsForModelResolutionChain(t *testing.T) {
+	cfg, err := LoadAppConfig("/nonexistent/path/to/.gemtop.json")
+	if err != nil {
+		t.Fatalf("LoadAppConfig failed: %v", err)
+	}
+	SetCurrentAppConfig(*cfg)
+	InitProfiles()
+	t.Cleanup(func() {
+		cleanCfg, _ := LoadAppConfig("/nonexistent/path/to/.gemtop.json")
+		SetCurrentAppConfig(*cleanCfg)
+		InitProfiles()
+	})
+
+	// 1. Exact match with normalization.
+	if lim := GetLimitsForModel("paid", "models/GEMINI-4-CARBON"); lim.RPM != 360 || lim.TPM != 2000000 {
+		t.Errorf("normalized exact match failed: %+v", lim)
+	}
+
+	// 2. Snapshot <key>-* prefix match (and longest prefix tie-breaking).
+	if lim := GetLimitsForModel("free", "gemini-4-carbon-001"); lim.RPM != 2 || lim.TPM != 32000 || lim.RPD != 50 {
+		t.Errorf("expected gemini-4-carbon-001 to inherit gemini-4-carbon free limits, got %+v", lim)
+	}
+	ApplyOverride("paid", "gemini-5-flash:rpm=800,tpm=3000000,rpd=0")
+	ApplyOverride("paid", "gemini-5-flash-lite:rpm=2000,tpm=8000000,rpd=0")
+	if lim := GetLimitsForModel("paid", "gemini-5-flash-lite-preview-09"); lim.RPM != 2000 || lim.TPM != 8000000 {
+		t.Errorf("expected longest prefix gemini-5-flash-lite to win, got %+v", lim)
+	}
+
+	// 3. Deprecated model Replacement limits (gemini-4-argon -> gemini-4-carbon).
+	if lim := GetLimitsForModel("paid", "gemini-4-argon"); lim.RPM != 360 || lim.TPM != 2000000 {
+		t.Errorf("expected deprecated gemini-4-argon paid limits from replacement gemini-4-carbon, got %+v", lim)
+	}
+	if lim := GetLimitsForModel("free", "gemini-4-argon-001"); lim.RPM != 2 || lim.TPM != 32000 || lim.RPD != 50 {
+		t.Errorf("expected deprecated gemini-4-argon-001 free limits from replacement gemini-4-carbon, got %+v", lim)
+	}
+
+	// 4. Tier fallback for brand-new unlisted Gemini 5+ models.
+	if lim := GetLimitsForModel("paid", "gemini-5-ultra"); lim.RPM != 1000 || lim.TPM != 4000000 || lim.RPD != 0 {
+		t.Errorf("expected paid tier fallback for unlisted gemini-5-ultra, got %+v", lim)
+	}
+	if lim := GetLimitsForModel("free", "gemini-5-ultra"); lim.RPM != 15 || lim.TPM != 1000000 || lim.RPD != 1500 {
+		t.Errorf("expected free tier fallback for unlisted gemini-5-ultra, got %+v", lim)
+	}
+}
+
+func TestApplyOverrideEdgeCasesDeepCopyAndDrift(t *testing.T) {
+	cfg, err := LoadAppConfig("/nonexistent/path/to/.gemtop.json")
+	if err != nil {
+		t.Fatalf("LoadAppConfig failed: %v", err)
+	}
+	SetCurrentAppConfig(*cfg)
+	InitProfiles()
+	t.Cleanup(func() {
+		cleanCfg, _ := LoadAppConfig("/nonexistent/path/to/.gemtop.json")
+		SetCurrentAppConfig(*cleanCfg)
+		InitProfiles()
+	})
+
+	// 1. Custom profile with nil Models map in JSON must not panic on ApplyOverride.
+	tmpDir := t.TempDir()
+	profilesPath := filepath.Join(tmpDir, "nil-models-profiles.json")
+	if err := os.WriteFile(profilesPath, []byte(`{"nilprof": {"description": "Nil Models Map", "models": null}}`), 0600); err != nil {
+		t.Fatalf("failed to write custom profiles: %v", err)
+	}
+	LoadCustomProfiles(profilesPath)
+	ApplyOverride("nilprof", "gemini-5-pro:rpm=75")
+	if lim := GetLimitsForModel("nilprof", "gemini-5-pro"); lim.RPM != 75 || lim.TPM != 4000000 {
+		t.Errorf("expected partial override on nilprof to set RPM=75 and preserve baseline TPM=4000000, got %+v", lim)
+	}
+
+	// 2. Partial override on free tier unlisted Gemini 5+ model preserves free baseline TPM and RPD.
+	ApplyOverride("free", "gemini-5-pro:rpm=25")
+	if lim := GetLimitsForModel("free", "gemini-5-pro"); lim.RPM != 25 || lim.TPM != 1000000 || lim.RPD != 1500 {
+		t.Errorf("expected partial free override to preserve TPM=1000000 and RPD=1500, got %+v", lim)
+	}
+
+	// 3. InitProfiles deep-copy guarantee: ApplyOverride must not mutate appConfig.Profiles.
+	appSnap := GetCurrentAppConfig()
+	if _, mutated := appSnap.Profiles["free"].Models["gemini-5-pro"]; mutated {
+		t.Errorf("ApplyOverride mutated appConfig.Profiles map due to shallow copy")
+	}
+
+	// 4. Drift re-evaluation after LoadCustomProfiles and ApplyOverride with deterministic sorting.
+	InitProfiles()
+	if detected, models, _ := GetDriftStatus(); detected || len(models) != 0 {
+		t.Fatalf("expected clean drift status after InitProfiles, got detected=%v models=%v", detected, models)
+	}
+
+	legacyProfilesPath := filepath.Join(tmpDir, "legacy-profiles.json")
+	if err := os.WriteFile(legacyProfilesPath, []byte(`{
+		"legacy-team": {
+			"models": {
+				"gemini-3.8-flash": {"rpm": 60, "tpm": 1000000, "rpd": 1000},
+				"gemini-pro":       {"rpm": 60, "tpm": 1000000, "rpd": 1000}
+			}
+		}
+	}`), 0600); err != nil {
+		t.Fatalf("failed to write legacy profiles: %v", err)
+	}
+	LoadCustomProfiles(legacyProfilesPath)
+	ApplyOverride("paid", "models/GEMINI-4-ARGON:rpm=10")
+
+	detected, depModels, _ := GetDriftStatus()
+	wantSorted := []string{"gemini-3.8-flash", "gemini-4-argon", "gemini-pro"}
+	if !detected || !reflect.DeepEqual(depModels, wantSorted) {
+		t.Errorf("GetDriftStatus() after custom profiles + override = (%v, %v); want (true, %v)", detected, depModels, wantSorted)
+	}
+
+	// 5. Concurrent access safety under -race.
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 25; i++ {
+				if id%2 == 0 {
+					ApplyOverride("paid", fmt.Sprintf("gemini-5-flash:rpm=%d", 100+i))
+				} else {
+					_ = GetLimitsForModel("paid", "gemini-5-flash")
+					_, _, _ = GetDriftStatus()
+					_ = GetSortedProfileNames()
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}
+
+func TestParseDeprecatedModelsFromDoc(t *testing.T) {
+	sampleDoc := strings.Join([]string{
+		"# Gemini API Deprecations",
+		"",
+		"Notice: `gemini-4-argon` is deprecated and will shut down soon. Migrate to `gemini-4-carbon`.",
+		"Legacy alias `gemini-pro-vision` has been deprecated.",
+		"",
+		"## Current Models",
+		"",
+		"* `gemini-4-hydrogen`",
+		"  * Release date: October 2026",
+		"  * Shutdown date: No shutdown date announced",
+		"* `gemini-4-neon`",
+		"  * Release date: October 2026",
+		"  * Shutdown date: No shutdown date announced",
+		"* `gemini-3.8-flash`",
+		"  * Release date: March 2026",
+		"  * Shutdown date: June 15, 2027",
+		"",
+		"## Legacy Table",
+		"",
+		"| Model | Release date | Shutdown date | Recommended replacement |",
+		"| --- | --- | --- | --- |",
+		"| `gemini-4-carbon` | October 2026 | No shutdown date announced | - |",
+		"| `text-embedding-004` | May 2024 | January 14, 2026 | `gemini-embedding-001` |",
+	}, "\r\n")
+
+	got := ParseDeprecatedModelsFromDoc(sampleDoc)
+
+	mustBeDeprecated := []string{"gemini-4-argon", "gemini-pro-vision", "gemini-3.8-flash", "text-embedding-004"}
+	for _, m := range mustBeDeprecated {
+		if _, ok := got[m]; !ok {
+			t.Errorf("expected %q to be parsed as deprecated from markdown doc; got=%v", m, got)
+		}
+	}
+
+	mustBeActive := []string{"gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-embedding-001"}
+	for _, m := range mustBeActive {
+		if reason, ok := got[m]; ok {
+			t.Errorf("expected active model %q NOT to be parsed as deprecated (falsely matched: %q)", m, reason)
+		}
+	}
+}
+
+func fetchBoundedMarkdownDoc(client *http.Client, docURL string) (string, error) {
+	const maxDocBytes = 4 << 20 // 4 MB bound
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
+		}
+		req, err := http.NewRequest(http.MethodGet, docURL, nil)
+		if err != nil {
+			return "", err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxDocBytes+1))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		if len(body) > maxDocBytes {
+			return "", fmt.Errorf("document %s exceeded %d bytes", docURL, maxDocBytes)
+		}
+		if resp.StatusCode >= 500 {
+			lastErr = fmt.Errorf("upstream HTTP %d from %s", resp.StatusCode, docURL)
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("unexpected HTTP %d from %s", resp.StatusCode, docURL)
+		}
+		text := string(body)
+		if !strings.Contains(strings.ToLower(text), "gemini") {
+			return "", fmt.Errorf("response from %s does not appear to be valid Gemini documentation", docURL)
+		}
+		return text, nil
+	}
+	return "", lastErr
+}
+
+func verifyDefaultConfigAgainstDocs(client *http.Client, deprecationsURL, modelsURL string) ([]string, error) {
+	var cfg AppConfig
+	if err := json.Unmarshal([]byte(DefaultConfigJSON), &cfg); err != nil {
+		return nil, fmt.Errorf("failed to parse DefaultConfigJSON: %w", err)
+	}
+
+	depDoc, err := fetchBoundedMarkdownDoc(client, deprecationsURL)
+	if err != nil {
+		return nil, err
+	}
+	deprecatedInDocs := ParseDeprecatedModelsFromDoc(depDoc)
+
+	if modelsURL != "" {
+		if modelsDoc, mErr := fetchBoundedMarkdownDoc(client, modelsURL); mErr == nil {
+			for k, v := range ParseDeprecatedModelsFromDoc(modelsDoc) {
+				if _, exists := deprecatedInDocs[k]; !exists {
+					deprecatedInDocs[k] = v
+				}
+			}
+		}
+	}
+
+	seen := make(map[string]bool)
+	var offending []string
+	for _, prof := range cfg.Profiles {
+		for mName := range prof.Models {
+			norm := NormalizeModelID(mName)
+			if seen[norm] {
+				continue
+			}
+			seen[norm] = true
+			if reason, isDep := deprecatedInDocs[norm]; isDep {
+				offending = append(offending, fmt.Sprintf("%s (%s)", norm, reason))
+			}
+		}
+	}
+	return offending, nil
+}
+
+func TestDefaultConfigLivePublicDocsHermeticServer(t *testing.T) {
+	activeDoc := `# Deprecations
+* ` + "`gemini-4-hydrogen`" + `
+  * Release date: October 2026
+  * Shutdown date: No shutdown date announced
+* ` + "`gemini-4-neon`" + `
+  * Release date: October 2026
+  * Shutdown date: No shutdown date announced
+* ` + "`gemini-4-carbon`" + `
+  * Release date: October 2026
+  * Shutdown date: No shutdown date announced
+* ` + "`gemini-4-argon`" + `
+  * Release date: October 2026
+  * Shutdown date: March 31, 2027
+`
+	var mode int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		switch mode {
+		case 0:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(activeDoc))
+		case 1:
+			// Simulate gemini-4-neon becoming deprecated in live docs.
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(activeDoc + "\n`gemini-4-neon` is deprecated.\n"))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("empty captive portal"))
+		}
+	}))
+	defer srv.Close()
+
+	client := &http.Client{Timeout: 3 * time.Second}
+
+	// 1. Active defaults pass cleanly.
+	offending, err := verifyDefaultConfigAgainstDocs(client, srv.URL+"/deprecations.md.txt", "")
+	if err != nil || len(offending) != 0 {
+		t.Fatalf("expected active defaults to pass live-doc check; err=%v offending=%v", err, offending)
+	}
+
+	// 2. Newly deprecated default model is caught.
+	mode = 1
+	offending, err = verifyDefaultConfigAgainstDocs(client, srv.URL+"/deprecations.md.txt", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(offending) != 1 || !strings.Contains(offending[0], "gemini-4-neon") {
+		t.Fatalf("expected gemini-4-neon deprecation to be flagged, got %v", offending)
+	}
+
+	// 3. Invalid/non-Gemini response fails closed rather than silently passing.
+	mode = 2
+	if _, err := verifyDefaultConfigAgainstDocs(client, srv.URL+"/deprecations.md.txt", ""); err == nil {
+		t.Fatalf("expected non-Gemini response body to fail validation")
+	}
+}
+
+func TestDefaultConfigLivePublicDocs(t *testing.T) {
+	if os.Getenv("GEMTOP_VERIFY_LIVE_DOCS") != "1" {
+		t.Skip("skipping live public Gemini docs check (set GEMTOP_VERIFY_LIVE_DOCS=1 to enable)")
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	offending, err := verifyDefaultConfigAgainstDocs(client, URLGeminiDeprecationsDoc, URLGeminiModelsDoc)
+	if err != nil {
+		t.Fatalf("live public Gemini docs verification failed (%s): %v", URLGeminiDeprecationsDoc, err)
+	}
+	if len(offending) > 0 {
+		t.Fatalf("DefaultConfigJSON contains model(s) marked deprecated in %s: %v", URLGeminiDeprecationsDoc, offending)
 	}
 }

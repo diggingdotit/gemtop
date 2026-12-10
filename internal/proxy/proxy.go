@@ -18,7 +18,9 @@ import (
 	"sync"
 	"time"
 
+	"gemtop/internal/config"
 	"gemtop/internal/stats"
+	"gemtop/internal/terminal"
 )
 
 // GeminiResponse represents a minimal Gemini API response payload containing usage metadata.
@@ -37,7 +39,21 @@ const (
 	CORSAllowHeaders = "Content-Type, Authorization, x-goog-api-key, x-goog-api-client, x-goog-user-project"
 )
 
-var keySanitizer = regexp.MustCompile(`([?&]key=)[^&]+`)
+var keySanitizer = regexp.MustCompile(`(?i)([?&](?:key|api_key|apikey|access_token)=)[^&\s#]*`)
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
+}
 
 // NewGatewayReverseProxy constructs a configured httputil.ReverseProxy using the Go 1.22+ Rewrite hook.
 func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *stats.GatewayState, keyProvider ...func(profile string) string) *httputil.ReverseProxy {
@@ -89,11 +105,8 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *st
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, _ error) {
 			state.Lock()
 			state.Total5xx++
-			sanitizedURL := SanitizeURL(req.URL.String())
-			errMsg := fmt.Sprintf("502 Bad Gateway (Upstream error for %s)", sanitizedURL)
-			if len(errMsg) > 60 {
-				errMsg = errMsg[:57] + "..."
-			}
+			sanitizedURL := terminal.SanitizeTerminalString(SanitizeURL(req.URL.String()))
+			errMsg := truncateRunes(fmt.Sprintf("502 Bad Gateway (Upstream error for %s)", sanitizedURL), 60)
 			state.LastClientError = errMsg
 			state.LastClientTime = time.Now()
 			state.Unlock()
@@ -165,9 +178,13 @@ func (r *inspectingReadCloser) TailBufferLen() int {
 
 func (r *inspectingReadCloser) Read(p []byte) (int, error) {
 	n, err := r.ReadCloser.Read(p)
+	if n > len(p) {
+		n = len(p)
+	}
 	if n > 0 {
+		chunk := p[:n]
 		r.mu.Lock()
-		r.tailBuf = append(r.tailBuf, p[:n]...)
+		r.tailBuf = append(r.tailBuf, chunk...)
 		if len(r.tailBuf) > maxTailBuf {
 			// In-place buffer copy eliminates continuous heap allocation churn on multi-megabyte streams.
 			copy(r.tailBuf, r.tailBuf[len(r.tailBuf)-maxTailBuf:])
@@ -208,46 +225,106 @@ func (r *inspectingReadCloser) Close() error {
 	return r.ReadCloser.Close()
 }
 
-// ExtractUsageMetadata searches buffer for Gemini usageMetadata JSON.
+func isJSONSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+// ExtractUsageMetadata searches buffer from the end for an unescaped Gemini usageMetadata JSON object,
+// tracking JSON string literals and escape sequences so model prose mentioning "usageMetadata" cannot spoof metrics.
 func ExtractUsageMetadata(data []byte) (stats.UsageMetadata, bool) {
 	key := []byte(`"usageMetadata"`)
-	idx := bytes.LastIndex(data, key)
-	if idx == -1 {
-		return stats.UsageMetadata{}, false
-	}
-	braceOffset := bytes.IndexByte(data[idx:], '{')
-	if braceOffset == -1 {
-		return stats.UsageMetadata{}, false
-	}
-	start := idx + braceOffset
-	depth := 0
-	end := -1
-scanLoop:
-	for i := start; i < len(data); i++ {
-		switch data[i] {
-		case '{':
-			depth++
-		case '}':
-			depth--
-			if depth == 0 {
-				end = i + 1
-				break scanLoop
+	searchUpper := len(data)
+
+	for searchUpper >= len(key) {
+		idx := bytes.LastIndex(data[:searchUpper], key)
+		if idx == -1 {
+			return stats.UsageMetadata{}, false
+		}
+		searchUpper = idx
+
+		// Reject escaped quotes (\"usageMetadata\") appearing inside JSON string values.
+		backslashes := 0
+		for b := idx - 1; b >= 0 && data[b] == '\\'; b-- {
+			backslashes++
+		}
+		if backslashes%2 == 1 {
+			continue
+		}
+
+		// Require ": {" (with optional JSON whitespace) immediately following "usageMetadata".
+		pos := idx + len(key)
+		for pos < len(data) && isJSONSpace(data[pos]) {
+			pos++
+		}
+		if pos >= len(data) || data[pos] != ':' {
+			continue
+		}
+		pos++
+		for pos < len(data) && isJSONSpace(data[pos]) {
+			pos++
+		}
+		if pos >= len(data) || data[pos] != '{' {
+			continue
+		}
+
+		start := pos
+		depth := 0
+		inString := false
+		escaped := false
+		end := -1
+
+	scanLoop:
+		for i := start; i < len(data); i++ {
+			c := data[i]
+			if inString {
+				if escaped {
+					escaped = false
+					continue
+				}
+				if c == '\\' {
+					escaped = true
+					continue
+				}
+				if c == '"' {
+					inString = false
+				}
+				continue
+			}
+			switch c {
+			case '"':
+				inString = true
+			case '{':
+				depth++
+			case '}':
+				depth--
+				if depth == 0 {
+					end = i + 1
+					break scanLoop
+				}
+			}
+		}
+
+		if end == -1 {
+			continue
+		}
+
+		var meta stats.UsageMetadata
+		if err := json.Unmarshal(data[start:end], &meta); err == nil {
+			if meta.TotalTokenCount > 0 ||
+				meta.PromptTokenCount > 0 ||
+				meta.CandidatesTokenCount > 0 ||
+				meta.ThoughtsTokenCount > 0 ||
+				meta.ToolUsePromptTokenCount > 0 ||
+				meta.CachedContentTokenCount > 0 {
+				return meta, true
 			}
 		}
 	}
-	if end == -1 {
-		return stats.UsageMetadata{}, false
-	}
-	var meta stats.UsageMetadata
-	if err := json.Unmarshal(data[start:end], &meta); err == nil {
-		if meta.TotalTokenCount > 0 || meta.PromptTokenCount > 0 || meta.CandidatesTokenCount > 0 {
-			return meta, true
-		}
-	}
+
 	return stats.UsageMetadata{}, false
 }
 
-// ExtractErrorMessage retrieves diagnostic error messages from upstream 4xx/5xx responses.
+// ExtractErrorMessage retrieves sanitized, rune-bounded diagnostic error messages from upstream 4xx/5xx responses.
 func ExtractErrorMessage(data []byte, statusCode int) string {
 	type ErrorResponse struct {
 		Error struct {
@@ -257,27 +334,27 @@ func ExtractErrorMessage(data []byte, statusCode int) string {
 	}
 	var errResp ErrorResponse
 	if err := json.Unmarshal(data, &errResp); err == nil && errResp.Error.Message != "" {
-		msg := errResp.Error.Message
-		if len(msg) > 55 {
-			msg = msg[:52] + "..."
-		}
+		msg := terminal.SanitizeTerminalString(SanitizeURL(errResp.Error.Message))
+		msg = truncateRunes(msg, 55)
 		return fmt.Sprintf("%d %s (%s)", statusCode, http.StatusText(statusCode), msg)
 	}
 	return fmt.Sprintf("%d %s", statusCode, http.StatusText(statusCode))
 }
 
-var modelPathRegex = regexp.MustCompile(`/models/([a-zA-Z0-9.\-_]+)`)
+var modelPathRegex = regexp.MustCompile(`(?i)/(?:models|tunedmodels)/([a-z0-9][a-z0-9.\-_]*)(?:$|[/:#?])`)
 
-// ResolveModelName parses the canonical model name from incoming URL path.
+// ResolveModelName parses and normalizes the canonical model name from an incoming URL path,
+// supporting both /models/<id> and /tunedModels/<id> with a leading-alphanumeric guard and 128-byte cap.
 func ResolveModelName(urlPath string) string {
-	cleanPath := urlPath
-	if idx := strings.Index(cleanPath, ":"); idx != -1 {
-		cleanPath = cleanPath[:idx]
-	}
-
-	m := modelPathRegex.FindStringSubmatch(cleanPath)
+	m := modelPathRegex.FindStringSubmatch(urlPath)
 	if len(m) >= 2 {
-		return m[1]
+		name := strings.ToLower(m[1])
+		if len(name) > config.MaxModelIDLen {
+			name = name[:config.MaxModelIDLen]
+		}
+		if config.IsValidModelID(name) {
+			return name
+		}
 	}
 	return "system-or-meta"
 }

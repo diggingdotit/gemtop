@@ -1,11 +1,16 @@
 package stats
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestSlidingWindowAndChurn(t *testing.T) {
@@ -315,5 +320,184 @@ func TestGatewayStateSnapshot(t *testing.T) {
 	}
 	if neon.RPM != 1 || neon.TPM != 150 || neon.RPD != 1 || neon.TotalReqs != 1 || neon.TotalTokens != 150 {
 		t.Errorf("unexpected neon snapshot: %+v", neon)
+	}
+}
+
+func TestRecordCompletionThinkingAndToolUseTokens(t *testing.T) {
+	state := NewGatewayState("paid", "tokens", false, nil, 4)
+
+	// 1. Thinking + tool-use prompt tokens with explicit TotalTokenCount.
+	state.RecordCompletion("gemini-5.2-pro-thinking", 200, UsageMetadata{
+		PromptTokenCount:        100,
+		ToolUsePromptTokenCount: 25,
+		CandidatesTokenCount:    75,
+		ThoughtsTokenCount:      300,
+		CachedContentTokenCount: 40,
+		TotalTokenCount:         500,
+	}, true, 0, "")
+
+	m := state.Models["gemini-5.2-pro-thinking"]
+	if m == nil {
+		t.Fatalf("expected gemini-5.2-pro-thinking to be recorded")
+	}
+	if m.PromptTokens != 125 || m.ToolUsePromptTokens != 25 {
+		t.Errorf("expected PromptTokens=125 (100+25), ToolUsePromptTokens=25; got prompt=%d tool=%d", m.PromptTokens, m.ToolUsePromptTokens)
+	}
+	if m.OutputTokens != 375 || m.ThoughtsTokens != 300 {
+		t.Errorf("expected OutputTokens=375 (75+300), ThoughtsTokens=300; got out=%d thoughts=%d", m.OutputTokens, m.ThoughtsTokens)
+	}
+	if m.TotalTokens != 500 || m.CachedTokens != 40 {
+		t.Errorf("expected TotalTokens=500, CachedTokens=40; got total=%d cached=%d", m.TotalTokens, m.CachedTokens)
+	}
+
+	// 2. Fallback total calculation when TotalTokenCount is omitted (0) + negative guard.
+	state.RecordCompletion("gemini-5.2-pro-thinking", 200, UsageMetadata{
+		PromptTokenCount:        20,
+		ToolUsePromptTokenCount: 10,
+		CandidatesTokenCount:    15,
+		ThoughtsTokenCount:      55,
+		CachedContentTokenCount: -5,
+		TotalTokenCount:         0,
+	}, true, 0, "")
+
+	if m.TotalTokens != 600 || m.ThoughtsTokens != 355 || m.CachedTokens != 40 {
+		t.Errorf("unexpected cumulative counts after fallback total: %+v", m)
+	}
+
+	snap := state.Snapshot(time.Now(), "0.8.6", 8080)
+	if snap.ThoughtsTokens != 355 || snap.Models["gemini-5.2-pro-thinking"].ThoughtsTokens != 355 {
+		t.Errorf("expected Snapshot to report ThoughtsTokens=355, got agg=%d model=%d",
+			snap.ThoughtsTokens, snap.Models["gemini-5.2-pro-thinking"].ThoughtsTokens)
+	}
+}
+
+func TestLiveTrafficDeprecationAndReset(t *testing.T) {
+	// 1. Zero-config mode: starts clean, Gemini 5+ stays clean, deprecated traffic flags warning, Reset() clears it.
+	zeroCfgState := NewGatewayState("paid", "tokens", false, nil, 4)
+	zeroCfgState.RecordCompletion("gemini-5-ultra", 200, UsageMetadata{TotalTokenCount: 50}, true, 0, "")
+	if zeroCfgState.HasDeprecatedModels || len(zeroCfgState.DeprecatedModels) != 0 {
+		t.Fatalf("expected gemini-5-ultra NOT to flag deprecation: has=%v models=%v",
+			zeroCfgState.HasDeprecatedModels, zeroCfgState.DeprecatedModels)
+	}
+
+	zeroCfgState.RecordCompletion("models/GEMINI-4-ARGON", 200, UsageMetadata{TotalTokenCount: 30}, true, 0, "")
+	zeroCfgState.RecordCompletion("gemini-pro", 200, UsageMetadata{TotalTokenCount: 20}, true, 0, "")
+	if !zeroCfgState.HasDeprecatedModels {
+		t.Fatalf("expected live traffic to gemini-4-argon and gemini-pro to flag HasDeprecatedModels=true")
+	}
+	wantLive := []string{"gemini-4-argon", "gemini-pro"}
+	if !reflect.DeepEqual(zeroCfgState.DeprecatedModels, wantLive) {
+		t.Errorf("DeprecatedModels = %v; want %v", zeroCfgState.DeprecatedModels, wantLive)
+	}
+
+	snap := zeroCfgState.Snapshot(time.Now(), "0.8.6", 8080)
+	if !snap.HasDeprecatedModels || !reflect.DeepEqual(snap.DeprecatedModels, wantLive) {
+		t.Errorf("Snapshot deprecation = (%v, %v); want (true, %v)", snap.HasDeprecatedModels, snap.DeprecatedModels, wantLive)
+	}
+
+	zeroCfgState.Reset()
+	if zeroCfgState.HasDeprecatedModels || len(zeroCfgState.DeprecatedModels) != 0 {
+		t.Errorf("expected Reset() in zero-config mode to clear live deprecation flags, got has=%v models=%v",
+			zeroCfgState.HasDeprecatedModels, zeroCfgState.DeprecatedModels)
+	}
+
+	// 2. Config-drift mode: Reset() clears live-traffic deprecated models while preserving config-level drift models.
+	cfgState := NewGatewayState("paid", "tokens", true, []string{"gemini-1.5-flash"}, 4)
+	cfgState.RecordCompletion("gemini-4-argon", 200, UsageMetadata{TotalTokenCount: 10}, true, 0, "")
+	wantCombined := []string{"gemini-1.5-flash", "gemini-4-argon"}
+	if !reflect.DeepEqual(cfgState.DeprecatedModels, wantCombined) {
+		t.Errorf("combined DeprecatedModels = %v; want %v", cfgState.DeprecatedModels, wantCombined)
+	}
+	cfgState.Reset()
+	wantPreserved := []string{"gemini-1.5-flash"}
+	if !cfgState.HasDeprecatedModels || !reflect.DeepEqual(cfgState.DeprecatedModels, wantPreserved) {
+		t.Errorf("after Reset(), expected config drift %v preserved, got has=%v models=%v",
+			wantPreserved, cfgState.HasDeprecatedModels, cfgState.DeprecatedModels)
+	}
+
+	// 3. LastClientError sanitization and UTF-8 rune-safe truncation in RecordCompletion.
+	zeroCfgState.RecordCompletion("gemini-4-neon", 400, UsageMetadata{}, false, 0,
+		"400 Bad Request \x1b[31m\u202e"+strings.Repeat("あ", 100))
+	if strings.ContainsRune(zeroCfgState.LastClientError, '\x1b') || strings.ContainsRune(zeroCfgState.LastClientError, '\u202e') {
+		t.Errorf("expected terminal controls stripped from LastClientError, got %q", zeroCfgState.LastClientError)
+	}
+	if !utf8.ValidString(zeroCfgState.LastClientError) || len([]rune(zeroCfgState.LastClientError)) > maxClientErrorRunes {
+		t.Errorf("expected valid UTF-8 rune-bounded LastClientError, got len=%d %q",
+			len([]rune(zeroCfgState.LastClientError)), zeroCfgState.LastClientError)
+	}
+}
+
+func TestLoadDiskStateBoundsNormalizationAndSanitization(t *testing.T) {
+	tmpDir := t.TempDir()
+	loc := time.UTC
+	today := time.Now().In(loc).Format("2006-01-02")
+
+	// 1. Oversized (> 1 MB) state file is safely rejected.
+	hugeFile := filepath.Join(tmpDir, "huge-state.json")
+	hugePayload := append([]byte(`{"date":"`+today+`","pad":"`), bytes.Repeat([]byte("x"), maxDiskStateBytes+1024)...)
+	hugePayload = append(hugePayload, []byte(`"}`)...)
+	if err := os.WriteFile(hugeFile, hugePayload, 0600); err != nil {
+		t.Fatalf("failed to write huge state file: %v", err)
+	}
+	hugeState := NewGatewayState("paid", "tokens", false, nil, 4)
+	LoadDiskState(hugeState, hugeFile, loc)
+	if len(hugeState.Models) != 0 {
+		t.Errorf("expected oversized state file to be ignored, got %d models", len(hugeState.Models))
+	}
+
+	// 2. Sanitization, case normalization/merging, 64-model cardinality cap, and same-day deprecated flagging.
+	normFile := filepath.Join(tmpDir, "norm-state.json")
+	disk := DiskState{
+		Date:      today,
+		RPDCounts: make(map[string]int),
+		TotalReqs: make(map[string]int),
+		Tokens:    make(map[string]int),
+		Total2xx:  -10, // negative tampered value must clamp to 0
+	}
+	disk.RPDCounts["GEMINI-4-NEON"] = 5
+	disk.Tokens["GEMINI-4-NEON"] = 500
+	disk.RPDCounts["gemini-4-neon"] = 7
+	disk.Tokens["gemini-4-neon"] = 700
+	disk.RPDCounts["gemini-4-argon"] = 3
+	disk.Tokens["gemini-4-argon"] = 100000
+	disk.RPDCounts[".."] = 10
+	disk.RPDCounts["-bad"] = 10
+	disk.RPDCounts["bad\x1b[31mmodel"] = 10
+
+	for i := 0; i < 80; i++ {
+		mName := fmt.Sprintf("gemini-5-variant-%02d", i)
+		disk.RPDCounts[mName] = 1
+		disk.Tokens[mName] = i + 1
+	}
+
+	raw, err := json.Marshal(disk)
+	if err != nil {
+		t.Fatalf("failed to marshal disk state: %v", err)
+	}
+	if err := os.WriteFile(normFile, raw, 0600); err != nil {
+		t.Fatalf("failed to write norm state file: %v", err)
+	}
+
+	loaded := NewGatewayState("paid", "tokens", false, nil, 4)
+	LoadDiskState(loaded, normFile, loc)
+
+	if len(loaded.Models) != maxTrackedModels {
+		t.Errorf("expected loaded models capped to %d, got %d", maxTrackedModels, len(loaded.Models))
+	}
+	if loaded.Total2xx != 0 {
+		t.Errorf("expected negative Total2xx clamped to 0, got %d", loaded.Total2xx)
+	}
+	for _, invalid := range []string{"..", "-bad", "bad\x1b[31mmodel", "bad?[31mmodel"} {
+		if _, exists := loaded.Models[invalid]; exists {
+			t.Errorf("invalid/injected model key %q should have been rejected", invalid)
+		}
+	}
+	neon := loaded.Models["gemini-4-neon"]
+	if neon == nil || neon.RPD != 12 || neon.TotalTokens != 1200 {
+		t.Errorf("expected merged gemini-4-neon (RPD=12, Tokens=1200), got %+v", neon)
+	}
+	if !loaded.HasDeprecatedModels || !reflect.DeepEqual(loaded.DeprecatedModels, []string{"gemini-4-argon"}) {
+		t.Errorf("expected restored active gemini-4-argon to flag deprecation, got has=%v models=%v",
+			loaded.HasDeprecatedModels, loaded.DeprecatedModels)
 	}
 }

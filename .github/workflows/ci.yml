@@ -50,31 +50,9 @@ jobs:
 
       - name: Check Deprecated Models (Live Public Docs)
         if: matrix.os == 'ubuntu-latest'
-        run: |
-          tmp="$(mktemp)"
-          trap 'rm -f "$tmp"' EXIT
-          curl -fsSL --retry 3 --retry-delay 2 https://ai.google.dev/gemini-api/docs/deprecations.md.txt -o "$tmp"
-          models="$(sed -n '/const DefaultConfigJSON/,/^}`/p' internal/config/config.go | grep -oE '"gemini-[^"]+"' | tr -d '"' | sort -u)"
-          failed=0
-          while IFS= read -r m; do
-            [ -z "$m" ] && continue
-            if awk -v m="$m" '
-              $0 ~ "`" m "` is deprecated" { found=1 }
-              $0 ~ "^[[:space:]]*\\* `" m "`$" {
-                getline rel; getline shut;
-                if (shut !~ /No shutdown date announced/) found=1
-              }
-              END { exit !found }
-            ' "$tmp"; then
-              echo "::error::DefaultConfigJSON contains deprecated model: $m"
-              failed=1
-            else
-              echo "OK (active): $m"
-            fi
-          done <<EOF
-          $models
-          EOF
-          exit "$failed"
+        env:
+          GEMTOP_VERIFY_LIVE_DOCS: "1"
+        run: go test -v -run TestDefaultConfigLivePublicDocs ./internal/config
 
       - name: Run Tests
         run: go test -v -race -count=1 ./...
