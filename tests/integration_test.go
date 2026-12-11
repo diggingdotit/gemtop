@@ -19,6 +19,22 @@ import (
 	"gemtop/internal/tui"
 )
 
+// waitForCompletedRequests waits briefly for the asynchronous ReverseProxy server goroutine
+// to finish its final EOF Read / Close hook (RecordCompletion) after the HTTP client receives the body.
+func waitForCompletedRequests(t *testing.T, state *stats.GatewayState, want int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		state.RLock()
+		got := state.Total2xx + state.Total4xx + state.Total5xx
+		state.RUnlock()
+		if got >= want {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 // TestE2EProxyPipeline tests the full reverse proxy pipeline with a mock upstream server:
 // - Gzip stripping (Accept-Encoding removed by Director)
 // - Non-blocking streaming and 64 KB tail tap for REST and SSE
@@ -139,18 +155,28 @@ func TestE2EProxyPipeline(t *testing.T) {
 	mu.Unlock()
 
 	// Verify model stats for gemini-3.8-flash
+	waitForCompletedRequests(t, state, 1)
 	state.RLock()
 	mFlash := state.Models["gemini-3.8-flash"]
+	var flashReqs, flashRPD, flashTotal, flashPrompt, flashOut, flashCached int
+	if mFlash != nil {
+		flashReqs = mFlash.TotalReqs
+		flashRPD = mFlash.RPD
+		flashTotal = mFlash.TotalTokens
+		flashPrompt = mFlash.PromptTokens
+		flashOut = mFlash.OutputTokens
+		flashCached = mFlash.CachedTokens
+	}
+	state.RUnlock()
 	if mFlash == nil {
 		t.Fatalf("expected gemini-3.8-flash to be recorded in state")
 	}
-	if mFlash.TotalReqs != 1 || mFlash.RPD != 1 {
-		t.Errorf("expected 1 req and 1 RPD, got reqs=%d rpd=%d", mFlash.TotalReqs, mFlash.RPD)
+	if flashReqs != 1 || flashRPD != 1 {
+		t.Errorf("expected 1 req and 1 RPD, got reqs=%d rpd=%d", flashReqs, flashRPD)
 	}
-	if mFlash.TotalTokens != 200 || mFlash.PromptTokens != 150 || mFlash.OutputTokens != 50 || mFlash.CachedTokens != 25 {
-		t.Errorf("token accounting mismatch: %+v", mFlash)
+	if flashTotal != 200 || flashPrompt != 150 || flashOut != 50 || flashCached != 25 {
+		t.Errorf("token accounting mismatch: total=%d prompt=%d out=%d cached=%d", flashTotal, flashPrompt, flashOut, flashCached)
 	}
-	state.RUnlock()
 
 	// 2. Test SSE streaming streamGenerateContent with active model gemini-3.1-pro-preview
 	req2, _ := http.NewRequest("POST", proxyServer.URL+"/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse", bytes.NewBufferString("{}"))
@@ -166,15 +192,23 @@ func TestE2EProxyPipeline(t *testing.T) {
 	}
 
 	// Verify model stats for gemini-3.1-pro-preview
+	waitForCompletedRequests(t, state, 2)
 	state.RLock()
 	mPro := state.Models["gemini-3.1-pro-preview"]
+	var proReqs, proTotal, proPrompt, proOut int
+	if mPro != nil {
+		proReqs = mPro.TotalReqs
+		proTotal = mPro.TotalTokens
+		proPrompt = mPro.PromptTokens
+		proOut = mPro.OutputTokens
+	}
+	state.RUnlock()
 	if mPro == nil {
 		t.Fatalf("expected gemini-3.1-pro-preview to be recorded in state")
 	}
-	if mPro.TotalReqs != 1 || mPro.TotalTokens != 400 || mPro.PromptTokens != 300 || mPro.OutputTokens != 100 {
-		t.Errorf("pro token accounting mismatch: %+v", mPro)
+	if proReqs != 1 || proTotal != 400 || proPrompt != 300 || proOut != 100 {
+		t.Errorf("pro token accounting mismatch: reqs=%d total=%d prompt=%d out=%d", proReqs, proTotal, proPrompt, proOut)
 	}
-	state.RUnlock()
 
 	// 3. Test decoupled accounting with active model gemini-3.5-flash-lite (countTokens: increments requests, 0 tokens)
 	req3, _ := http.NewRequest("POST", proxyServer.URL+"/v1beta/models/gemini-3.5-flash-lite:countTokens", bytes.NewBufferString("{}"))
@@ -182,17 +216,24 @@ func TestE2EProxyPipeline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("req3 failed: %v", err)
 	}
+	_, _ = io.Copy(io.Discard, resp3.Body)
 	_ = resp3.Body.Close()
 
+	waitForCompletedRequests(t, state, 3)
 	state.RLock()
 	m2Flash := state.Models["gemini-3.5-flash-lite"]
+	var liteReqs, liteTotal int
+	if m2Flash != nil {
+		liteReqs = m2Flash.TotalReqs
+		liteTotal = m2Flash.TotalTokens
+	}
+	state.RUnlock()
 	if m2Flash == nil {
 		t.Fatalf("expected gemini-3.5-flash-lite to be recorded")
 	}
-	if m2Flash.TotalReqs != 1 || m2Flash.TotalTokens != 0 {
-		t.Errorf("decoupled accounting rule violated: TotalReqs=%d, TotalTokens=%d", m2Flash.TotalReqs, m2Flash.TotalTokens)
+	if liteReqs != 1 || liteTotal != 0 {
+		t.Errorf("decoupled accounting rule violated: TotalReqs=%d, TotalTokens=%d", liteReqs, liteTotal)
 	}
-	state.RUnlock()
 
 	// 4. Test 429 Throttle & Retry-After
 	req4, _ := http.NewRequest("POST", proxyServer.URL+"/v1beta/models/gemini-3.8-flash:throttle", bytes.NewBufferString("{}"))
@@ -203,6 +244,7 @@ func TestE2EProxyPipeline(t *testing.T) {
 	_, _ = io.Copy(io.Discard, resp4.Body)
 	_ = resp4.Body.Close()
 
+	waitForCompletedRequests(t, state, 4)
 	state.RLock()
 	if state.Total429 != 1 {
 		t.Errorf("expected Total429=1, got %d", state.Total429)
@@ -221,6 +263,7 @@ func TestE2EProxyPipeline(t *testing.T) {
 	_, _ = io.Copy(io.Discard, resp5.Body)
 	_ = resp5.Body.Close()
 
+	waitForCompletedRequests(t, state, 5)
 	state.RLock()
 	if state.Total4xx < 2 {
 		t.Errorf("expected Total4xx >= 2, got %d", state.Total4xx)
@@ -238,6 +281,8 @@ func TestE2EProxyPipeline(t *testing.T) {
 	}
 	_, _ = io.Copy(io.Discard, resp6.Body)
 	_ = resp6.Body.Close()
+
+	waitForCompletedRequests(t, state, 6)
 
 	state.RLock()
 	mMeta := state.Models["system-or-meta"]
@@ -414,7 +459,7 @@ func TestPlainScreenReaderMode(t *testing.T) {
 	tui.FprintPlainLog(&out, state, "gemini-3.8-flash", 200)
 	outputStr := out.String()
 
-	// Verify format matches Section 6.5: [12:15:00] gemini-3.8-flash: 12/15 RPM (80%), ... Status: WARN.
+	// Verify accessible -plain log output format: [12:15:00] gemini-3.8-flash: 12/15 RPM (80%), ... Status: WARN.
 	if !strings.Contains(outputStr, "gemini-3.8-flash") || !strings.Contains(outputStr, "RPM") || !strings.Contains(outputStr, "TPM") || !strings.Contains(outputStr, "RPD") {
 		t.Errorf("plain log output did not match expected screen reader format: %s", outputStr)
 	}

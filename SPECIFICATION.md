@@ -1,4 +1,4 @@
-# gemtop — Specification v0.8.7 (POSIX Unix, Multi-Instance Isolation & Version-Agnostic Model Lifecycle)
+# gemtop — Specification v0.9.0 (POSIX Unix, Multi-Instance Isolation, Antigravity Watcher & Version-Agnostic Model Lifecycle)
 
 A zero-install, real-time terminal capacity monitor, local gateway, and quota governance proxy for the Google Gemini API.
 
@@ -15,7 +15,8 @@ A zero-install, real-time terminal capacity monitor, local gateway, and quota go
 * **Distribution Mechanics:** Source compilation (`go build -ldflags="-s -w" -o gemtop ./cmd/gemtop`) and pre-compiled standalone Go binary releases accompanied by SHA256 integrity checksums (`checksums.txt`).
 * **Standard Go Project Layout (`cmd/`, `internal/`, `tests/`):**
   * `cmd/gemtop/`: Composition root and main application entrypoint (`main.go`, `main_test.go`).
-  * `internal/config/`: Configuration models, embedded defaults, user overlay (`~/.gemtop.json`), drift detector, and permission checks (`0600`).
+  * `internal/antigravity/`: Passive, read-only `os.DirFS` byte-offset polling watcher for local Antigravity JSONL transcripts (`watcher.go`, `watcher_test.go`).
+  * `internal/config/`: Configuration models, embedded defaults, user overlay (`~/.gemtop.json`), drift/deprecation detector, and permission checks (`0600`).
   * `internal/proxy/`: Reverse proxy engine (`httputil.ReverseProxy.Rewrite`), bounded 64 KB tail stream tap, host/origin security guards.
   * `internal/stats/`: In-memory metrics engine, rolling 60s windows, 5m churn tracking, atomic disk persistence with `fsync`, and Pacific midnight rollover.
   * `internal/terminal/`: POSIX terminal control, dimensions (`TIOCGWINSZ`), raw mode, restore hooks, and terminal string sanitization.
@@ -66,16 +67,17 @@ Local reverse proxies binding to loopback addresses (`localhost`) face distinct 
                                                                                [generativelanguage.googleapis.com]
                                                                                           │
                                                                                           ▼
-                                                                               [Streaming SSE Chunk Tap]
-                                                                               (Bounded 64 KB Circular Tail Buffer)
-                                                                                          │
-                                                                                          ▼
-                                                                               [In-Memory Metric Engine]
-                                                                               (sync.RWMutex, Bounded Cardinality)
-                                                                                          │
-                                                                                          ▼
-                                                                               [Precision TUI / Plaintext Engine]
-                                                                               (Viewport Scroll & Injection Shield)
+                                                                               [Streaming SSE Chunk Tap]   [Passive Antigravity Watcher]
+                                                                               (Bounded 64 KB Tail Buffer) (-watch-antigravity JSONL)
+                                                                                          │                              │
+                                                                                          └──────────────┬───────────────┘
+                                                                                                         ▼
+                                                                                              [In-Memory Metric Engine]
+                                                                                              (sync.RWMutex, Bounded Cardinality)
+                                                                                                         │
+                                                                                                         ▼
+                                                                                              [Precision TUI / Plaintext Engine]
+                                                                                              (Viewport Scroll & Injection Shield)
 ```
 
 ---
@@ -110,13 +112,15 @@ type RequestSample struct {
 
 // ModelStats holds real-time telemetry, sliding-window rates, and cumulative quotas for a model.
 type ModelStats struct {
-	Name         string
-	LastSeen     time.Time
-	TotalReqs    int
-	TotalTokens  int
-	PromptTokens int
-	OutputTokens int
-	CachedTokens int
+	Name                string
+	LastSeen            time.Time
+	TotalReqs           int
+	TotalTokens         int
+	PromptTokens        int
+	OutputTokens        int
+	ThoughtsTokens      int
+	ToolUsePromptTokens int
+	CachedTokens        int
 
 	// Rolling 60-second window.
 	WindowHistory []RequestSample
@@ -150,6 +154,7 @@ type GatewayState struct {
 	ShowQuotas           bool   // [l] Quota Discovery overlay
 	ScrollOffset         int    // Active models viewport scroll offset ([↑/↓], [j/k])
 	CurrentProfile       string
+	Sources              []string
 	HasDeprecatedModels  bool
 	DeprecatedModels     []string
 	BaselineMajorVersion int
@@ -171,17 +176,18 @@ type DiskState struct {
 
 // ModelSnapshot represents a JSON-serializable telemetry snapshot for a single model.
 type ModelSnapshot struct {
-	Name         string    `json:"name"`
-	LastSeen     time.Time `json:"last_seen,omitempty"`
-	TotalReqs    int       `json:"total_reqs"`
-	TotalTokens  int       `json:"total_tokens"`
-	PromptTokens int       `json:"prompt_tokens"`
-	OutputTokens int       `json:"output_tokens"`
-	CachedTokens int       `json:"cached_tokens"`
-	RPM          int       `json:"rpm"`
-	TPM          int       `json:"tpm"`
-	RPD          int       `json:"rpd"`
-	ChurnPercent float64   `json:"churn_percent"`
+	Name           string    `json:"name"`
+	LastSeen       time.Time `json:"last_seen,omitempty"`
+	TotalReqs      int       `json:"total_reqs"`
+	TotalTokens    int       `json:"total_tokens"`
+	PromptTokens   int       `json:"prompt_tokens"`
+	OutputTokens   int       `json:"output_tokens"`
+	ThoughtsTokens int       `json:"thoughts_tokens,omitempty"`
+	CachedTokens   int       `json:"cached_tokens"`
+	RPM            int       `json:"rpm"`
+	TPM            int       `json:"tpm"`
+	RPD            int       `json:"rpd"`
+	ChurnPercent   float64   `json:"churn_percent"`
 }
 
 // StatusCounters groups aggregate HTTP status counts across all proxied traffic.
@@ -194,23 +200,25 @@ type StatusCounters struct {
 
 // StatusSnapshot represents a live JSON-serializable telemetry snapshot of GatewayState.
 type StatusSnapshot struct {
-	Version        string                   `json:"version"`
-	Port           int                      `json:"port"`
-	Profile        string                   `json:"profile"`
-	UptimeSeconds  int64                    `json:"uptime_seconds"`
-	TotalRequests  int                      `json:"total_requests"`
-	TotalTokens    int                      `json:"total_tokens"`
-	PromptTokens   int                      `json:"prompt_tokens"`
-	OutputTokens   int                      `json:"output_tokens"`
-	CachedTokens   int                      `json:"cached_tokens"`
-	StatusCounts   StatusCounters           `json:"status_counts"`
-	Models         map[string]ModelSnapshot `json:"models"`
-	LastClientErr  string                   `json:"last_client_error,omitempty"`
-	Last429RetryIn int64                    `json:"last_429_retry_seconds,omitempty"`
+	Version             string                   `json:"version"`
+	Port                int                      `json:"port"`
+	Profile             string                   `json:"profile"`
+	Sources             []string                 `json:"sources,omitempty"`
+	UptimeSeconds       int64                    `json:"uptime_seconds"`
+	TotalRequests       int                      `json:"total_requests"`
+	TotalTokens         int                      `json:"total_tokens"`
+	PromptTokens        int                      `json:"prompt_tokens"`
+	OutputTokens        int                      `json:"output_tokens"`
+	ThoughtsTokens      int                      `json:"thoughts_tokens,omitempty"`
+	CachedTokens        int                      `json:"cached_tokens"`
+	StatusCounts        StatusCounters           `json:"status_counts"`
+	Models              map[string]ModelSnapshot `json:"models"`
+	HasDeprecatedModels bool                     `json:"has_deprecated_models,omitempty"`
+	DeprecatedModels    []string                 `json:"deprecated_models,omitempty"`
+	LastClientErr       string                   `json:"last_client_error,omitempty"`
+	Last429RetryIn      int64                    `json:"last_429_retry_seconds,omitempty"`
 }
 ```
-
-*(Note: `GeminiResponse` lives in `internal/proxy` alongside response stream inspection.)*
 
 ### 2.2 Configuration Models (`internal/config`)
 
@@ -240,6 +248,7 @@ type AppConfig struct {
 	DefaultProfile    string             `json:"default_profile,omitempty"`
 	DefaultSortBy     string             `json:"default_sort_by,omitempty"`
 	TimeoutSeconds    int                `json:"timeout_seconds,omitempty"`
+	WatchAntigravity  bool               `json:"watch_antigravity,omitempty"`
 	AllowedHosts      []string           `json:"allowed_hosts,omitempty"`
 	Profiles          map[string]Profile `json:"profiles,omitempty"`
 }
@@ -311,12 +320,12 @@ type AppConfig struct {
 * Both endpoints return `Content-Type: application/json`, `Cache-Control: no-store`, and echoed `Access-Control-Allow-Origin` + `Vary: Origin` for verified loopback browser origins.
 * **`GET /__gemtop/health`** response schema:
   ```json
-  { "status": "ok", "version": "0.8.7", "port": 8080, "uptime_seconds": 142 }
+  { "status": "ok", "version": "0.9.0", "port": 8080, "uptime_seconds": 142 }
   ```
 * **`GET /__gemtop/status`** response schema (`stats.StatusSnapshot`):
   ```json
   {
-    "version": "0.8.7",
+    "version": "0.9.0",
     "port": 8080,
     "profile": "paid",
     "sources": ["Proxy", "Antigravity"],
@@ -347,6 +356,9 @@ type AppConfig struct {
 
 ### 5.4 Terminal Injection Shield
 * Rejects C0 controls, 8-bit C1 controls (`0x80`–`0x9F`), and Unicode Bidi overrides (`\u202A`–`\u202E`).
+
+### 5.5 HTTP Server Timeout Hardening
+* Enforces `ReadHeaderTimeout: 5s`, `IdleTimeout: 60s`, and `MaxHeaderBytes: 1 MB` on the loopback `http.Server` to prevent slow-header or connection-starvation abuse.
 
 ---
 
@@ -386,14 +398,15 @@ type AppConfig struct {
 ## Section 9: Verification & E2E Testing
 
 * **Domain Unit Tests:** Decomposed 1-to-1 into focused domain test suites:
-  * `config_test.go`: Hybrid defaults, user overlay, profile overrides, model drift detection, secure file permissions (`0600`), timeout configuration, port-namespaced state paths, and profile API keys.
+  * `antigravity/watcher_test.go`: Startup seek-to-end with `lastModel` tail seeding, incremental JSONL appends, partial-line safety, `PLANNER_RESPONSE` + `CHECKPOINT` additive token accounting, `USER_SETTINGS_CHANGE` & Claude/Gemini normalization, oversized line bounds (`256 KB`), truncation rewind, and `-race` context cancellation.
+  * `config_test.go` & `doc_parser_test.go`: Hybrid defaults, user overlay & malformed JSON error surfacing, profile overrides, generation-agnostic model drift/deprecation detection, public-docs Markdown validation, secure file permissions (`0600`), timeout configuration, port-namespaced state paths, and profile/top-level API keys.
   * `proxy_test.go`: Model route extraction, usage metadata streaming parser, error message extraction, loopback/origin security, URL redaction, Go 1.22 `Rewrite` pipeline, and normalized loopback CORS headers (including `502` error responses).
   * `stats_test.go`: 60s sliding window rates, 5m churn tracking, atomic disk persistence with `fsync`, previous-day slate pruning, `Reset()`, and live `Snapshot()` generation.
   * `terminal_test.go`: C0/C1/Bidi injection shielding, `TIOCGWINSZ` terminal sizing, alternate screen restoration, panic hooks, `SIGWINCH` delivery.
   * `tui_test.go`: WCAG 2.1 status badge formatting, Unicode sparklines, box visual geometry (76 columns across empty/help/quota/active views), responsive 24/30-line layouts, viewport scroll clamping & rendering, ANSI CSI/SS3 keypress & `Ctrl+L` decoding, and concurrent render/scroll/plain-log race safety.
   * `main_test.go`: Server error context cancellation, CLI flag defaults, loopback CORS `OPTIONS` preflights, `/__gemtop/health` & `/__gemtop/status` endpoints, and concurrent endpoint/traffic race stress.
 * **Integration Tests (`tests/integration_test.go`):** Executes full in-process proxy pipelines against live loopback HTTP/SSE mock servers using `proxy.NewGatewayReverseProxy` with complete host/origin guards matching `main.go`.
-* **End-to-End Binary Tests (`tests/e2e_test.go`):** Compiles `./cmd/gemtop` and executes the real binary as an isolated subprocess to verify `-v`, loopback proxying, real `main.go` Host/Origin/Fetch-Metadata security guards, loopback CORS preflights & proxied response headers, `/__gemtop/health` & `/__gemtop/status` endpoints, `-port` collision / `-auto-port` fallback, `-reset-state`, `-plain` stdout logging, and graceful `SIGINT` state persistence.
+* **End-to-End Binary Tests (`tests/e2e_test.go`):** Compiles `./cmd/gemtop` and executes the real binary as an isolated subprocess to verify `-v`, loopback proxying (including `gemini-5-*` future models), `-watch-antigravity` passive transcript tailing, real `main.go` Host/Origin/Fetch-Metadata security guards, loopback CORS preflights & proxied response headers, `/__gemtop/health` & `/__gemtop/status` endpoints, `-port` collision / `-auto-port` fallback, `-reset-state`, `-plain` stdout logging, and graceful `SIGINT` state persistence.
 
 ---
 
@@ -411,8 +424,8 @@ type AppConfig struct {
 * [x] **Active Models Only:** Gemini 4 Hydrogen, Neon, Carbon.
 * [x] **Multi-Instance Isolation:** Port-namespaced state files.
 * [x] **POSIX Multi-Platform:** macOS and Linux support.
-* [x] **Domain Modularization:** Cohesive split into domain modules (`config`, `proxy`, `stats`, `terminal`, `tui`, and `main`).
+* [x] **Domain Modularization:** Cohesive split into domain modules (`antigravity`, `config`, `proxy`, `stats`, `terminal`, `tui`, and `main`).
 * [x] **Go 1.22 Proxy Modernization:** Modern `ProxyRequest.Rewrite` reverse proxy architecture.
 * [x] **Modular Test Suite:** 1-to-1 domain unit test suites, multi-package integration suite (`tests/integration_test.go`), and compiled-binary E2E suite (`tests/e2e_test.go`).
 * [x] **Standard Go Project Layout:** Segregated into `cmd/`, `internal/`, and `tests/`.
-* [x] **Semantic Versioning:** Unified `v0.8.7` across binary, CLI flags (`-v`, `-version`), and documentation.
+* [x] **Semantic Versioning:** Unified `v0.9.0` across binary, CLI flags (`-v`, `-version`), and documentation.

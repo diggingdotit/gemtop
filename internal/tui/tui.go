@@ -445,15 +445,16 @@ func RenderHelpOverlay() string {
 	writeLine(&b, MakeBoxRow("429: Provider Throttled (Rate limit ceiling reached)"))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("KEYBINDINGS:"))
-	writeLine(&b, MakeBoxRow("[Space] Pause/Resume screen refresh (background counters keep running)"))
-	writeLine(&b, MakeBoxRow("[c]     Clear current session counters"))
-	writeLine(&b, MakeBoxRow("[p]     Cycle active quota profile (Paid ➔ Free ➔ Custom)"))
-	writeLine(&b, MakeBoxRow("[s]     Toggle sorting metric (Tokens vs Requests)"))
-	writeLine(&b, MakeBoxRow("[↑/↓]   Scroll active models (or [j]/[k])"))
-	writeLine(&b, MakeBoxRow("[l]     View Google Gemini Quota Portals & Limit discovery links"))
-	writeLine(&b, MakeBoxRow("[q]     Clean shutdown"))
+	writeLine(&b, MakeBoxRow("[Space]  Pause/Resume screen refresh (background counters keep running)"))
+	writeLine(&b, MakeBoxRow("[c]      Clear current session counters"))
+	writeLine(&b, MakeBoxRow("[p]      Cycle active quota profile (Paid ➔ Free ➔ Custom)"))
+	writeLine(&b, MakeBoxRow("[s]      Toggle sorting metric (Tokens vs Requests)"))
+	writeLine(&b, MakeBoxRow("[↑/↓]    Scroll active models (or [j]/[k])"))
+	writeLine(&b, MakeBoxRow("[l]      View Google Gemini Quota Portals & Limit discovery links"))
+	writeLine(&b, MakeBoxRow("[Ctrl+L] Force immediate screen redraw"))
+	writeLine(&b, MakeBoxRow("[q]      Clean shutdown"))
 	writeLine(&b, MakeBoxRow(""))
-	writeLine(&b, MakeBoxRow("Press [Esc] or [h] to close this help screen."))
+	writeLine(&b, MakeBoxRow("Press [Esc] or [h/?] to close this help screen."))
 	writeLine(&b, MakeBoxBottom())
 	return b.String()
 }
@@ -601,7 +602,7 @@ func RenderTopModelsSection(buf *strings.Builder, ordered []modelOrder, pName st
 		end = len(ordered)
 	}
 
-	leftHeader := fmt.Sprintf(" TOP %d ACTIVE MODELS (Last 15m)", topLimit)
+	leftHeader := fmt.Sprintf(" TOP %d ACTIVE MODELS (Active Today)", topLimit)
 	if len(ordered) > topLimit {
 		navHint := "↑/↓"
 		if offset == 0 {

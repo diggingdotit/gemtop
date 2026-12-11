@@ -98,11 +98,11 @@ func TestBoxAlignmentAndWidths(t *testing.T) {
 }
 
 func TestVersionBanner(t *testing.T) {
-	if config.AppVersion != "0.8.7" {
-		t.Errorf("expected config.AppVersion '0.8.7', got: %s", config.AppVersion)
+	if config.AppVersion != "0.9.0" {
+		t.Errorf("expected config.AppVersion '0.9.0', got: %s", config.AppVersion)
 	}
-	if config.AppVersionBanner != "v0.8.7-local" {
-		t.Errorf("expected config.AppVersionBanner 'v0.8.7-local', got: %s", config.AppVersionBanner)
+	if config.AppVersionBanner != "v0.9.0-local" {
+		t.Errorf("expected config.AppVersionBanner 'v0.9.0-local', got: %s", config.AppVersionBanner)
 	}
 
 	state := &stats.GatewayState{

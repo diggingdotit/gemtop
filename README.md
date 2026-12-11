@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-emerald.svg)](LICENSE)
 
 > **Zero-install, real-time terminal capacity monitor, quota tracker, and local reverse proxy gateway for the Google Gemini API.**  
-> Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v0.8.7 specification.  
+> Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v0.9.0 specification.  
 > **Repository:** [https://github.com/diggingdotit/gemtop](https://github.com/diggingdotit/gemtop)
 
 ## Contents
@@ -38,7 +38,7 @@
 Standalone binaries (`darwin-arm64`, `darwin-amd64`, `linux-amd64`, `linux-arm64`) and SHA256 checksum manifests are published on [GitHub Releases](https://github.com/diggingdotit/gemtop/releases):
 
 ```bash
-VERSION="v0.8.7"
+VERSION="v0.9.0"
 PLATFORM="darwin-arm64" # Options: darwin-arm64, darwin-amd64, linux-amd64, linux-arm64
 
 # 1. Download binary and checksum manifest
@@ -180,6 +180,7 @@ Direct client traffic from your favorite AI coding extensions and SDKs through `
 
 | Extension / Tool | Configuration File | Setting / Variable |
 | :--- | :--- | :--- |
+| **Google Antigravity** *(CLI, App, IDE, Subagents)* | Zero client changes (passive JSONL watcher) | Launch `./gemtop -watch-antigravity` (or `"watch_antigravity": true` in `~/.gemtop.json`) |
 | **VS Code / Cursor / Windsurf** | Project `.env` | `GEMINI_API_ENDPOINT=http://localhost:8080` |
 | **Continue.dev** | `~/.continue/config.json` | `"apiBase": "http://localhost:8080"` |
 | **Cline / Roo Code** | Extension Settings | Provider: **Gemini**, Base URL: `http://localhost:8080` |
@@ -244,7 +245,7 @@ Query live gateway state directly from shell scripts, `tmux`, SketchyBar, or loc
 ```bash
 # Lightweight readiness probe
 curl -s http://localhost:8080/__gemtop/health
-# {"status":"ok","version":"0.8.7","port":8080,"uptime_seconds":142}
+# {"status":"ok","version":"0.9.0","port":8080,"uptime_seconds":142}
 
 # Live JSON snapshot (per-model RPM/TPM/RPD, token totals, HTTP status counts)
 curl -s http://localhost:8080/__gemtop/status | jq '{reqs: .total_requests, tokens: .total_tokens, neon_rpm: .models["gemini-4-neon"].rpm}'
@@ -259,6 +260,7 @@ curl -s http://localhost:8080/__gemtop/status | jq '{reqs: .total_requests, toke
   "port": 8080,
   "default_profile": "custom",
   "timeout_seconds": 60,
+  "watch_antigravity": true,
   "allowed_hosts": ["localhost", "127.0.0.1", "::1"],
   "profiles": {
     "custom": {
@@ -318,5 +320,6 @@ Inside `gemtop`, simply press `[l]` at any time to view these URLs directly in y
 * **Local Telemetry Endpoints:** Exposes `/__gemtop/health` and `/__gemtop/status` behind the same loopback security guards for scripts, `tmux`, SketchyBar, and editor status bars without proxying upstream or mutating usage counters.
 * **Credential Masking:** Query string API keys (`?key=...`) are sanitized in logs, error outputs, and TUI metrics (`key=[REDACTED]`).
 * **Terminal Injection Shield:** Strips control characters (C0/C1), Unicode Bidi Overrides, and unsafe line breaks from model output streams.
+* **Passive Read-Only Antigravity Watcher:** When `-watch-antigravity` is enabled, transcripts (`~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl`) are opened strictly read-only via `os.DirFS` with a `256 KB` bounded line reader—extracting only model IDs and numeric token counts while never storing, logging, or exposing prompt text or filesystem paths.
 * **Atomic State Flushing:** Atomic POSIX `0600` owner-only file writes for `~/.gemtop-state.json` and `~/.gemtop.json`.
 * **Automated CI Security Gates:** Every push/PR and weekly schedule runs `govulncheck` (Go stdlib CVE reachability), `gosec` (Go SAST), and `gitleaks` (full-history secret scanning) with 40-char SHA-pinned GitHub Actions.

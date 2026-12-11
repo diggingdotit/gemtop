@@ -82,18 +82,18 @@ func writeLocalJSON(rw http.ResponseWriter, req *http.Request, origin string, pa
 // internal gateway health/status endpoints.
 func newGatewayHandler(proxyHandler http.Handler, allowedHosts []string, state *stats.GatewayState, port int) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-		// Section 5.2: Host header validation (DNS rebinding guard).
+		// Section 5.1: Host header validation (DNS rebinding guard).
 		if !proxy.IsAllowedHost(req.Host, allowedHosts) {
 			http.Error(rw, "Forbidden: Invalid Host Header (gemtop loopback guard)", http.StatusForbidden)
 			return
 		}
-		// Section 5.3: Origin validation (Anti-CSRF / Drive-by cross-site attack guard).
+		// Section 5.2: Origin validation (Anti-CSRF / Drive-by cross-site attack guard).
 		origin := req.Header.Get("Origin")
 		if origin != "" && !proxy.IsAllowedOrigin(origin) {
 			http.Error(rw, "Forbidden: Cross-origin request blocked by gemtop security policy", http.StatusForbidden)
 			return
 		}
-		// Section 5.3: Fetch metadata cross-site guard.
+		// Section 5.2: Fetch metadata cross-site guard.
 		if fetchSite := req.Header.Get("Sec-Fetch-Site"); fetchSite == "cross-site" {
 			http.Error(rw, "Forbidden: Cross-site request blocked by gemtop security policy", http.StatusForbidden)
 			return
@@ -174,12 +174,12 @@ func main() {
 		return
 	}
 
-	// Section 6.3: NO_COLOR Compliance.
+	// Section 6: NO_COLOR Compliance.
 	if os.Getenv("NO_COLOR") != "" || *flagNoColor {
 		tui.SetColorEnabled(false)
 	}
 
-	// Section 4.3: America/Los_Angeles Pacific Time location for midnight rollover.
+	// Section 4.2: America/Los_Angeles Pacific Time location for midnight rollover.
 	pacificLoc, err := time.LoadLocation("America/Los_Angeles")
 	if err != nil {
 		pacificLoc = time.FixedZone("PST", -8*3600)
@@ -223,7 +223,7 @@ func main() {
 		}
 	}
 	if err != nil {
-		// Section 6.8: Port collision handling.
+		// Section 10: Port collision handling.
 		if strings.Contains(err.Error(), "address already in use") || errors.Is(err, syscall.EADDRINUSE) {
 			fmt.Fprintf(os.Stderr, "❌ Error: Port %d is in use. Run with -port=%d or use -auto-port\n", port, port+1)
 			os.Exit(1)
@@ -303,7 +303,7 @@ func main() {
 
 	handler := newGatewayHandler(proxyHandler, cfg.AllowedHosts, gatewayState, port)
 
-	// Section 5.7: HTTP server timeout hardening against slow connection starvation.
+	// Section 5.5: HTTP server timeout hardening against slow connection starvation.
 	server := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -327,7 +327,7 @@ func main() {
 		}
 	}()
 
-	// Section 6.1: Terminal raw mode guard.
+	// Section 6 & 7: Terminal raw mode guard.
 	fi, err := os.Stdin.Stat()
 	isTerminal := err == nil && (fi.Mode()&os.ModeCharDevice) != 0
 
@@ -355,7 +355,7 @@ func main() {
 
 	triggerRender := make(chan struct{}, 1)
 
-	// Section 6.1: Instant responsive window resize via POSIX SIGWINCH signal.
+	// Section 6 & 7: Instant responsive window resize via POSIX SIGWINCH signal.
 	winchChan := make(chan os.Signal, 1)
 	signal.Notify(winchChan, syscall.SIGWINCH)
 	defer signal.Stop(winchChan)
