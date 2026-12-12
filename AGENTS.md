@@ -31,3 +31,19 @@ Zero-dependency Go terminal capacity monitor and local loopback gateway for the 
 - **Docs & SVG sync:** On proxy, security, endpoint, watcher, CLI flag, or TUI changes — and before releases — sync `docs/architecture.svg` (self-contained XML `<g id="...">` nodes, zero external assets), `README.md` (top `Contents` index + flags), and `SPECIFICATION.md` (keep `SPECIFICATION.md` strictly as a living architecture & contract spec — no per-release changelogs; release history belongs in GitHub Releases, git tags, and the developer diary).
 - **Release SemVer:** Keep SemVer unified across `internal/config/config.go` (`AppVersion`, `AppVersionBanner`), tests, `README.md`, and `SPECIFICATION.md` (`release.yml` enforces `gemtop -v` == signed `v*` tag).
 - **Branches & hygiene:** Do all work on `development` with linear history (`--ff-only` into `main`) and signed Conventional Commits. Never stage or commit local `CHECKPOINT.md`.
+
+## Security Domain Configuration
+- **Active Skills:** `~/VSCODE/ai_toolkit/skills/go-security.md`
+- **Allowed Native Tools:** `~/VSCODE/ai_toolkit/tools/go-local-audit.sh`
+
+### Automation Routing Rules
+1. Whenever the user requests code generation, refactoring, or a pre-push
+   review for this Go package, you must prioritize the instructions outlined
+   in the `~/VSCODE/ai_toolkit/skills/go-security.md` skill layout.
+2. Before declaring any task finished, invoke the machine's native execution
+   pipeline by running the local command:
+   `~/VSCODE/ai_toolkit/tools/go-local-audit.sh`.
+3. Read the local terminal output buffer directly. If any vulnerabilities,
+   lint issues, or data races are exposed, fail the operation and use
+   Gemini 4 Carbon to formulate code-level patches before prompting the user.
+
