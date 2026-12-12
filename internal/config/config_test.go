@@ -1043,3 +1043,34 @@ func TestDefaultConfigLivePublicDocs(t *testing.T) {
 		t.Fatalf("DefaultConfigJSON contains model(s) marked deprecated in %s: %v", URLGeminiDeprecationsDoc, offending)
 	}
 }
+
+func TestLoadAppConfigRejectsOversizedAndNonRegularFiles(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// 1. Directory path must be rejected as non-regular file.
+	if _, err := LoadAppConfig(tmpDir); err == nil {
+		t.Errorf("expected LoadAppConfig to reject directory path %s", tmpDir)
+	}
+
+	// 2. Oversized config (> maxConfigFileBytes) must be rejected before JSON parsing.
+	oversizedPath := filepath.Join(tmpDir, "oversized.json")
+	payload := make([]byte, maxConfigFileBytes+1)
+	for i := range payload {
+		payload[i] = ' '
+	}
+	if err := os.WriteFile(oversizedPath, payload, 0600); err != nil {
+		t.Fatalf("failed to write oversized config: %v", err)
+	}
+	if _, err := LoadAppConfig(oversizedPath); err == nil {
+		t.Errorf("expected LoadAppConfig to reject file exceeding %d bytes", maxConfigFileBytes)
+	}
+
+	// 3. LoadCustomProfiles must skip oversized files cleanly without mutating existing profiles.
+	InitProfiles()
+	before := GetSortedProfileNames()
+	LoadCustomProfiles(oversizedPath)
+	after := GetSortedProfileNames()
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("LoadCustomProfiles mutated profiles on oversized file: before=%v after=%v", before, after)
+	}
+}

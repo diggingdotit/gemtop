@@ -4,7 +4,9 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -23,6 +25,9 @@ const (
 
 // MaxModelIDLen bounds normalized model identifiers to prevent unbounded map keys and layout abuse.
 const MaxModelIDLen = 128
+
+// maxConfigFileBytes bounds config and custom profile JSON file reads to 1 MB to prevent memory exhaustion.
+const maxConfigFileBytes = 1 << 20
 
 // External service and documentation URLs.
 const (
@@ -411,6 +416,34 @@ func GetDriftStatus() (detected bool, legacyModels []string, baselineMajor int) 
 	return driftDetected, cp, driftBaselineMajor
 }
 
+func readBoundedConfigFile(resolvedPath string) ([]byte, error) {
+	if resolvedPath == "" {
+		return nil, os.ErrNotExist
+	}
+	clean := filepath.Clean(resolvedPath)
+	info, err := os.Stat(clean)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("path %s is not a regular file", clean)
+	}
+	f, err := os.DirFS(filepath.Dir(clean)).Open(filepath.Base(clean))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxConfigFileBytes {
+		return nil, fmt.Errorf("file %s exceeds %d byte limit", clean, maxConfigFileBytes)
+	}
+	return data, nil
+}
+
 // LoadAppConfig loads unified settings from embedded JSON defaults and optional ~/.gemtop.json.
 func LoadAppConfig(configPath string) (*AppConfig, error) {
 	var cfg AppConfig
@@ -420,8 +453,11 @@ func LoadAppConfig(configPath string) (*AppConfig, error) {
 	cfg.Profiles = cloneProfilesMap(cfg.Profiles)
 
 	resolvedPath := ExpandHome(configPath)
-	// #nosec G304 -- configPath is explicitly provided by the local CLI operator.
-	if data, err := os.ReadFile(resolvedPath); err == nil {
+	data, readErr := readBoundedConfigFile(resolvedPath)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("failed to read %s: %w", resolvedPath, readErr)
+	}
+	if readErr == nil {
 		var userCfg AppConfig
 		if err := json.Unmarshal(data, &userCfg); err != nil {
 			return nil, fmt.Errorf("invalid JSON in %s: %w", resolvedPath, err)
@@ -613,9 +649,11 @@ func InitProfiles() {
 // and refreshes drift detection state.
 func LoadCustomProfiles(filePath string) {
 	resolved := ExpandHome(filePath)
-	// #nosec G304 -- filePath is explicitly provided by the local CLI operator.
-	data, err := os.ReadFile(resolved)
+	data, err := readBoundedConfigFile(resolved)
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("Warning: skipping custom profiles file %s: %v", resolved, err)
+		}
 		return // Custom profiles file is optional.
 	}
 

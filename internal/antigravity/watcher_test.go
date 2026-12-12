@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -254,5 +255,47 @@ func TestWatcherRunContextCancellationRace(t *testing.T) {
 	defer mu.Unlock()
 	if got < 1 {
 		t.Errorf("expected at least 1 emitted event, got %d", got)
+	}
+}
+
+func TestWatcherSkipsNonRegularFiles(t *testing.T) {
+	dir := t.TempDir()
+	fifoPath := filepath.Join(dir, "fifo.jsonl")
+	if err := syscall.Mkfifo(fifoPath, 0600); err != nil {
+		t.Skipf("mkfifo unsupported in this environment: %v", err)
+	}
+
+	regularPath := filepath.Join(dir, "regular.jsonl")
+	if err := os.WriteFile(regularPath, nil, 0600); err != nil {
+		t.Fatalf("write regular file failed: %v", err)
+	}
+
+	var events []recordedEvent
+	w := NewWatcher(func(model string, usage stats.UsageMetadata) {
+		events = append(events, recordedEvent{model: model, usage: usage})
+	}, WithPatterns(filepath.Join(dir, "*.jsonl")))
+
+	// Initial poll must skip the FIFO without blocking and index only the regular file.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.PollOnce()
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatalf("PollOnce blocked on non-regular FIFO file")
+	}
+
+	line := `{"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon","input_tokens":100,"cache_read_tokens":50,"output_tokens":25}` + "\n"
+	if err := os.WriteFile(regularPath, []byte(line), 0600); err != nil {
+		t.Fatalf("append regular file failed: %v", err)
+	}
+
+	if emitted := w.PollOnce(); emitted != 1 {
+		t.Fatalf("expected 1 emitted event from regular file, got %d", emitted)
+	}
+	if len(events) != 1 || events[0].model != "gemini-4-neon" || events[0].usage.TotalTokenCount != 175 {
+		t.Errorf("unexpected events: %+v", events)
 	}
 }

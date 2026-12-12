@@ -189,7 +189,7 @@ func (w *Watcher) discoverFiles() []discoveredFile {
 				continue
 			}
 			info, err := os.Stat(clean)
-			if err != nil || info.IsDir() {
+			if err != nil || !info.Mode().IsRegular() {
 				continue
 			}
 			seen[clean] = true
