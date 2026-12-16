@@ -5,6 +5,7 @@ package stats
 import (
 	"encoding/json"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -84,6 +85,7 @@ type GatewayState struct {
 	ShowQuotas           bool
 	ScrollOffset         int
 	CurrentProfile       string
+	TargetHost           string
 	Sources              []string
 	HasDeprecatedModels  bool
 	DeprecatedModels     []string
@@ -111,18 +113,19 @@ type DiskState struct {
 
 // ModelSnapshot represents a JSON-serializable telemetry snapshot for a single model.
 type ModelSnapshot struct {
-	Name           string    `json:"name"`
-	LastSeen       time.Time `json:"last_seen,omitempty"`
-	TotalReqs      int       `json:"total_reqs"`
-	TotalTokens    int       `json:"total_tokens"`
-	PromptTokens   int       `json:"prompt_tokens"`
-	OutputTokens   int       `json:"output_tokens"`
-	ThoughtsTokens int       `json:"thoughts_tokens,omitempty"`
-	CachedTokens   int       `json:"cached_tokens"`
-	RPM            int       `json:"rpm"`
-	TPM            int       `json:"tpm"`
-	RPD            int       `json:"rpd"`
-	ChurnPercent   float64   `json:"churn_percent"`
+	Name                string    `json:"name"`
+	LastSeen            time.Time `json:"last_seen,omitempty"`
+	TotalReqs           int       `json:"total_reqs"`
+	TotalTokens         int       `json:"total_tokens"`
+	PromptTokens        int       `json:"prompt_tokens"`
+	OutputTokens        int       `json:"output_tokens"`
+	ThoughtsTokens      int       `json:"thoughts_tokens,omitempty"`
+	ToolUsePromptTokens int       `json:"tool_use_prompt_tokens,omitempty"`
+	CachedTokens        int       `json:"cached_tokens"`
+	RPM                 int       `json:"rpm"`
+	TPM                 int       `json:"tpm"`
+	RPD                 int       `json:"rpd"`
+	ChurnPercent        float64   `json:"churn_percent"`
 }
 
 // StatusCounters groups aggregate HTTP status counts across all proxied traffic.
@@ -145,6 +148,7 @@ type StatusSnapshot struct {
 	PromptTokens        int                      `json:"prompt_tokens"`
 	OutputTokens        int                      `json:"output_tokens"`
 	ThoughtsTokens      int                      `json:"thoughts_tokens,omitempty"`
+	ToolUsePromptTokens int                      `json:"tool_use_prompt_tokens,omitempty"`
 	CachedTokens        int                      `json:"cached_tokens"`
 	StatusCounts        StatusCounters           `json:"status_counts"`
 	Models              map[string]ModelSnapshot `json:"models"`
@@ -743,6 +747,17 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 		sourcesCopy = append([]string(nil), s.Sources...)
 	}
 
+	var retryRemainingSec int64
+	if s.Last429RetryIn > 0 && !s.Last429Time.IsZero() {
+		elapsed := now.Sub(s.Last429Time)
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		if remaining := s.Last429RetryIn - elapsed; remaining > 0 {
+			retryRemainingSec = int64(math.Ceil(remaining.Seconds()))
+		}
+	}
+
 	snap := StatusSnapshot{
 		Version:       version,
 		Port:          port,
@@ -759,7 +774,7 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 		HasDeprecatedModels: s.HasDeprecatedModels,
 		DeprecatedModels:    depCopy,
 		LastClientErr:       s.LastClientError,
-		Last429RetryIn:      int64(s.Last429RetryIn.Seconds()),
+		Last429RetryIn:      retryRemainingSec,
 	}
 
 	for name, m := range s.Models {
@@ -768,21 +783,23 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 		snap.PromptTokens += m.PromptTokens
 		snap.OutputTokens += m.OutputTokens
 		snap.ThoughtsTokens += m.ThoughtsTokens
+		snap.ToolUsePromptTokens += m.ToolUsePromptTokens
 		snap.CachedTokens += m.CachedTokens
 
 		snap.Models[name] = ModelSnapshot{
-			Name:           m.Name,
-			LastSeen:       m.LastSeen,
-			TotalReqs:      m.TotalReqs,
-			TotalTokens:    m.TotalTokens,
-			PromptTokens:   m.PromptTokens,
-			OutputTokens:   m.OutputTokens,
-			ThoughtsTokens: m.ThoughtsTokens,
-			CachedTokens:   m.CachedTokens,
-			RPM:            m.RPM,
-			TPM:            m.TPM,
-			RPD:            m.RPD,
-			ChurnPercent:   m.ChurnPercent,
+			Name:                m.Name,
+			LastSeen:            m.LastSeen,
+			TotalReqs:           m.TotalReqs,
+			TotalTokens:         m.TotalTokens,
+			PromptTokens:        m.PromptTokens,
+			OutputTokens:        m.OutputTokens,
+			ThoughtsTokens:      m.ThoughtsTokens,
+			ToolUsePromptTokens: m.ToolUsePromptTokens,
+			CachedTokens:        m.CachedTokens,
+			RPM:                 m.RPM,
+			TPM:                 m.TPM,
+			RPD:                 m.RPD,
+			ChurnPercent:        m.ChurnPercent,
 		}
 	}
 

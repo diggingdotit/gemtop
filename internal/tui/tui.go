@@ -314,6 +314,9 @@ func FormatScreen(raw string) string {
 
 // RenderSparkline generates a 10-bucket Unicode sparkline depicting 5-minute activity trends.
 func RenderSparkline(samples []stats.RequestSample, totalBuckets int) string {
+	if totalBuckets <= 0 {
+		return ""
+	}
 	runes := []rune{' ', ' ', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
 	buckets := make([]int, totalBuckets)
 	now := time.Now()
@@ -378,11 +381,22 @@ func formatDeprecatedModelsSummary(models []string) string {
 	return strings.Join(parts, ", ")
 }
 
+const defaultTargetHost = "generativelanguage.googleapis.com"
+
+func formatTargetHost(raw string) string {
+	clean := strings.TrimSpace(terminal.SanitizeTerminalString(raw))
+	if clean == "" {
+		return defaultTargetHost
+	}
+	return clean
+}
+
 // RenderEmptyState formats the initial empty state layout when no traffic has been received,
 // fitting strictly within an 80x24 terminal budget (<= 24 lines, <= 76 columns).
 func RenderEmptyState(state *stats.GatewayState, port int) string {
 	state.RLock()
 	pName := terminal.SanitizeTerminalString(state.CurrentProfile)
+	targetHost := formatTargetHost(state.TargetHost)
 	hasDeprecated := state.HasDeprecatedModels
 	var depModels []string
 	if len(state.DeprecatedModels) > 0 {
@@ -397,7 +411,7 @@ func RenderEmptyState(state *stats.GatewayState, port int) string {
 	if sourcesLabel != "" {
 		writeLine(&buf, MakeBoxRowSplit(fmt.Sprintf("Proxy:   http://localhost:%d", port), "Sources: "+sourcesLabel))
 	} else {
-		writeLine(&buf, MakeBoxRow(fmt.Sprintf("Proxy:   http://localhost:%d ➔ generativelanguage.googleapis.com", port)))
+		writeLine(&buf, MakeBoxRow(fmt.Sprintf("Proxy:   http://localhost:%d ➔ %s", port, targetHost)))
 	}
 	writeLine(&buf, MakeBoxRowSplit(fmt.Sprintf("Profile: [ %s ]", pName), "Status: ● READY & LISTENING"))
 	writeLine(&buf, MakeBoxBottom())
@@ -510,9 +524,9 @@ func formatSourcesLabel(sources []string) string {
 }
 
 // RenderDashboardHeader formats the top proxy status header box.
-func RenderDashboardHeader(buf *strings.Builder, pName string, activeModelsCount int, uptimeStr string, statusLabel string, port int, sources ...string) {
+func RenderDashboardHeader(buf *strings.Builder, pName string, activeModelsCount int, uptimeStr string, statusLabel string, port int, targetHost string, sources ...string) {
 	writeLine(buf, MakeBoxTop("gemtop ────────────────────────────────── [ "+config.AppVersionBanner+" ]"))
-	writeLine(buf, MakeBoxRow(fmt.Sprintf("Proxy:   http://localhost:%d ➔ generativelanguage.googleapis.com", port)))
+	writeLine(buf, MakeBoxRow(fmt.Sprintf("Proxy:   http://localhost:%d ➔ %s", port, formatTargetHost(targetHost))))
 	writeLine(buf, MakeBoxRowSplit(fmt.Sprintf("Profile: [ %s ]", pName), fmt.Sprintf("Active Models: %-2d   Uptime: %s", activeModelsCount, uptimeStr)))
 	rightMeta := "Host Filter: ACTIVE (Dual-Stack)"
 	if srcLabel := formatSourcesLabel(sources); srcLabel != "" {
@@ -816,7 +830,7 @@ func RenderActiveDashboard(state *stats.GatewayState, port int, termHeight ...in
 		statusLabel = ansi("\033[1;31m") + "🛑 THROTTLED" + ansi("\033[0m")
 	}
 
-	RenderDashboardHeader(&buf, pName, activeModelsCount, uptimeStr, statusLabel, port, state.Sources...)
+	RenderDashboardHeader(&buf, pName, activeModelsCount, uptimeStr, statusLabel, port, state.TargetHost, state.Sources...)
 
 	totRPM, totTPM, totTodayReqs, totTodayTokens := 0, 0, 0, 0
 	totPromptTokens, totOutputTokens, totCachedTokens := 0, 0, 0

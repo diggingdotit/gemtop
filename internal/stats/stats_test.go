@@ -284,7 +284,7 @@ func TestGatewayStateSnapshot(t *testing.T) {
 	}
 
 	// Empty snapshot should encode models as empty non-nil map.
-	emptySnap := state.Snapshot(now, "0.10.0", 8080)
+	emptySnap := state.Snapshot(now, "0.10.1", 8080)
 	if emptySnap.Models == nil || len(emptySnap.Models) != 0 {
 		t.Fatalf("expected non-nil empty Models map, got %#v", emptySnap.Models)
 	}
@@ -301,8 +301,8 @@ func TestGatewayStateSnapshot(t *testing.T) {
 	}, true, 0, "")
 	state.RecordCompletion("gemini-4-carbon", 429, UsageMetadata{}, false, 15*time.Second, "429 Too Many Requests")
 
-	snap := state.Snapshot(time.Now(), "0.10.0", 8081)
-	if snap.Version != "0.10.0" || snap.Port != 8081 || snap.Profile != "paid" {
+	snap := state.Snapshot(time.Now(), "0.10.1", 8081)
+	if snap.Version != "0.10.1" || snap.Port != 8081 || snap.Profile != "paid" {
 		t.Errorf("unexpected snapshot metadata: %+v", snap)
 	}
 	if snap.TotalRequests != 2 || snap.TotalTokens != 150 || snap.PromptTokens != 100 || snap.OutputTokens != 50 || snap.CachedTokens != 20 {
@@ -499,5 +499,48 @@ func TestLoadDiskStateBoundsNormalizationAndSanitization(t *testing.T) {
 	if !loaded.HasDeprecatedModels || !reflect.DeepEqual(loaded.DeprecatedModels, []string{"gemini-4-argon"}) {
 		t.Errorf("expected restored active gemini-4-argon to flag deprecation, got has=%v models=%v",
 			loaded.HasDeprecatedModels, loaded.DeprecatedModels)
+	}
+}
+
+func TestSnapshotRetryDecayAndToolUseTokens(t *testing.T) {
+	state := NewGatewayState("paid", "tokens", false, nil, 4)
+
+	state.RecordCompletion("gemini-4-carbon", 200, UsageMetadata{
+		PromptTokenCount:        100,
+		ToolUsePromptTokenCount: 45,
+		CandidatesTokenCount:    30,
+		ThoughtsTokenCount:      20,
+		TotalTokenCount:         195,
+	}, true, 0, "")
+	state.RecordCompletion("gemini-4-neon", 429, UsageMetadata{}, false, 15*time.Second, "429 Too Many Requests")
+
+	state.RLock()
+	t429 := state.Last429Time
+	state.RUnlock()
+
+	snapMid := state.Snapshot(t429.Add(5*time.Second), "0.10.1", 8080)
+	if snapMid.Last429RetryIn != 10 {
+		t.Errorf("Last429RetryIn at +5s = %d; want 10", snapMid.Last429RetryIn)
+	}
+	if snapMid.ToolUsePromptTokens != 45 {
+		t.Errorf("aggregate ToolUsePromptTokens = %d; want 45", snapMid.ToolUsePromptTokens)
+	}
+	if carbon := snapMid.Models["gemini-4-carbon"]; carbon.ToolUsePromptTokens != 45 {
+		t.Errorf("model ToolUsePromptTokens = %d; want 45", carbon.ToolUsePromptTokens)
+	}
+
+	snapFrac := state.Snapshot(t429.Add(14*time.Second+200*time.Millisecond), "0.10.1", 8080)
+	if snapFrac.Last429RetryIn != 1 {
+		t.Errorf("Last429RetryIn at +14.2s = %d; want 1", snapFrac.Last429RetryIn)
+	}
+
+	snapExpired := state.Snapshot(t429.Add(15*time.Second), "0.10.1", 8080)
+	if snapExpired.Last429RetryIn != 0 {
+		t.Errorf("Last429RetryIn at +15s = %d; want 0", snapExpired.Last429RetryIn)
+	}
+
+	snapLongAfter := state.Snapshot(t429.Add(2*time.Minute), "0.10.1", 8080)
+	if snapLongAfter.Last429RetryIn != 0 {
+		t.Errorf("Last429RetryIn at +2m = %d; want 0", snapLongAfter.Last429RetryIn)
 	}
 }

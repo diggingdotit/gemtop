@@ -1,4 +1,4 @@
-# gemtop — Specification v0.10.0 (POSIX Unix, Multi-Instance Isolation, Antigravity Watcher & Version-Agnostic Model Lifecycle)
+# gemtop — Specification v0.10.1 (POSIX Unix, Multi-Instance Isolation, Antigravity Watcher & Version-Agnostic Model Lifecycle)
 
 A zero-install, real-time terminal capacity monitor, local gateway, and quota governance proxy for the Google Gemini API.
 
@@ -8,7 +8,7 @@ A zero-install, real-time terminal capacity monitor, local gateway, and quota go
 
 * **Binary Name:** `gemtop`
 * **Repository:** [https://github.com/diggingdotit/gemtop](https://github.com/diggingdotit/gemtop)
-* **Implementation Language:** Go 1.22+
+* **Implementation Language:** Go 1.26+
 * **Dependencies:** Strictly 100% Go standard library (`go.mod` has zero external dependencies; compiles with `CGO_ENABLED=0`).
 * **Target Platforms:** POSIX Unix systems — macOS Apple Silicon (`darwin-arm64`), macOS Intel (`darwin-amd64`), Linux (`linux-amd64`, `linux-arm64`).
 * **License:** Apache License 2.0 (`LICENSE`).
@@ -181,9 +181,10 @@ type ModelSnapshot struct {
 	TotalReqs      int       `json:"total_reqs"`
 	TotalTokens    int       `json:"total_tokens"`
 	PromptTokens   int       `json:"prompt_tokens"`
-	OutputTokens   int       `json:"output_tokens"`
-	ThoughtsTokens int       `json:"thoughts_tokens,omitempty"`
-	CachedTokens   int       `json:"cached_tokens"`
+	OutputTokens        int       `json:"output_tokens"`
+	ThoughtsTokens      int       `json:"thoughts_tokens,omitempty"`
+	ToolUsePromptTokens int       `json:"tool_use_prompt_tokens,omitempty"`
+	CachedTokens        int       `json:"cached_tokens"`
 	RPM            int       `json:"rpm"`
 	TPM            int       `json:"tpm"`
 	RPD            int       `json:"rpd"`
@@ -210,6 +211,7 @@ type StatusSnapshot struct {
 	PromptTokens        int                      `json:"prompt_tokens"`
 	OutputTokens        int                      `json:"output_tokens"`
 	ThoughtsTokens      int                      `json:"thoughts_tokens,omitempty"`
+	ToolUsePromptTokens int                      `json:"tool_use_prompt_tokens,omitempty"`
 	CachedTokens        int                      `json:"cached_tokens"`
 	StatusCounts        StatusCounters           `json:"status_counts"`
 	Models              map[string]ModelSnapshot `json:"models"`
@@ -343,12 +345,12 @@ type AppConfig struct {
 * Both endpoints return `Content-Type: application/json`, `Cache-Control: no-store`, and echoed `Access-Control-Allow-Origin` + `Vary: Origin` for verified loopback browser origins.
 * **`GET /__gemtop/health`** response schema:
   ```json
-  { "status": "ok", "version": "0.10.0", "port": 8080, "uptime_seconds": 142 }
+  { "status": "ok", "version": "0.10.1", "port": 8080, "uptime_seconds": 142 }
   ```
 * **`GET /__gemtop/status`** response schema (`stats.StatusSnapshot`):
   ```json
   {
-    "version": "0.10.0",
+    "version": "0.10.1",
     "port": 8080,
     "profile": "paid",
     "sources": ["Proxy", "Antigravity"],
@@ -451,4 +453,4 @@ type AppConfig struct {
 * [x] **Go 1.22 Proxy Modernization:** Modern `ProxyRequest.Rewrite` reverse proxy architecture.
 * [x] **Modular Test Suite:** 1-to-1 domain unit test suites, multi-package integration suite (`tests/integration_test.go`), and compiled-binary E2E suite (`tests/e2e_test.go`).
 * [x] **Standard Go Project Layout:** Segregated into `cmd/`, `internal/`, and `tests/`.
-* [x] **Semantic Versioning:** Unified `v0.10.0` across binary, CLI flags (`-v`, `--version`), and documentation.
+* [x] **Semantic Versioning:** Unified `v0.10.1` across binary, CLI flags (`-v`, `--version`), and documentation.

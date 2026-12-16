@@ -637,3 +637,38 @@ func TestCLIFlagAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateTargetURL(t *testing.T) {
+	valid := []struct {
+		raw      string
+		wantHost string
+	}{
+		{"https://generativelanguage.googleapis.com", "generativelanguage.googleapis.com"},
+		{"http://127.0.0.1:9999", "127.0.0.1:9999"},
+		{"https://proxy.internal:8443/v1beta", "proxy.internal:8443"},
+	}
+	for _, tc := range valid {
+		u, err := validateTargetURL(tc.raw)
+		if err != nil {
+			t.Errorf("validateTargetURL(%q) unexpected error: %v", tc.raw, err)
+			continue
+		}
+		if u.Host != tc.wantHost {
+			t.Errorf("validateTargetURL(%q).Host = %q; want %q", tc.raw, u.Host, tc.wantHost)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"ftp://example.com",
+		"https://",
+		"http://",
+		"https:///v1beta",
+		"http://   ",
+	}
+	for _, raw := range invalid {
+		if u, err := validateTargetURL(raw); err == nil {
+			t.Errorf("validateTargetURL(%q) = %v; want error", raw, u)
+		}
+	}
+}

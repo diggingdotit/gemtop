@@ -98,11 +98,11 @@ func TestBoxAlignmentAndWidths(t *testing.T) {
 }
 
 func TestVersionBanner(t *testing.T) {
-	if config.AppVersion != "0.10.0" {
-		t.Errorf("expected config.AppVersion '0.10.0', got: %s", config.AppVersion)
+	if config.AppVersion != "0.10.1" {
+		t.Errorf("expected config.AppVersion '0.10.1', got: %s", config.AppVersion)
 	}
-	if config.AppVersionBanner != "v0.10.0-local" {
-		t.Errorf("expected config.AppVersionBanner 'v0.10.0-local', got: %s", config.AppVersionBanner)
+	if config.AppVersionBanner != "v0.10.1-local" {
+		t.Errorf("expected config.AppVersionBanner 'v0.10.1-local', got: %s", config.AppVersionBanner)
 	}
 
 	state := &stats.GatewayState{
@@ -758,4 +758,45 @@ func TestDashboardConcurrentRenderAndScrollRace(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	close(stop)
 	wg.Wait()
+}
+
+func TestRenderSparklineNonPositiveBuckets(t *testing.T) {
+	samples := []stats.RequestSample{{Timestamp: time.Now(), Tokens: 500}}
+	if got := RenderSparkline(samples, 0); got != "" {
+		t.Errorf("RenderSparkline(samples, 0) = %q; want empty string", got)
+	}
+	if got := RenderSparkline(samples, -5); got != "" {
+		t.Errorf("RenderSparkline(samples, -5) = %q; want empty string", got)
+	}
+}
+
+func TestRenderConfiguredTargetHost(t *testing.T) {
+	state := stats.NewGatewayState("paid", "tokens", false, nil, 4)
+	state.TargetHost = "proxy.internal:8443"
+
+	empty := RenderEmptyState(state, 8080)
+	if !strings.Contains(empty, "http://localhost:8080 ➔ proxy.internal:8443") {
+		t.Errorf("expected custom TargetHost in empty state, got:\n%s", empty)
+	}
+	for i, line := range strings.Split(empty, "\n") {
+		if vw := VisibleWidth(line); vw > 76 {
+			t.Errorf("empty state line %d exceeds 76 cols (width=%d): %q", i+1, vw, line)
+		}
+	}
+
+	state.RecordCompletion("gemini-4-neon", 200, stats.UsageMetadata{PromptTokenCount: 10, CandidatesTokenCount: 5, TotalTokenCount: 15}, true, 0, "")
+	active := RenderActiveDashboard(state, 8080, 24)
+	if !strings.Contains(active, "http://localhost:8080 ➔ proxy.internal:8443") {
+		t.Errorf("expected custom TargetHost in active dashboard, got:\n%s", active)
+	}
+	if lines := strings.Split(active, "\n"); len(lines) > 24 {
+		t.Errorf("compact active dashboard exceeded 24 lines: %d", len(lines))
+	}
+
+	// Control characters in TargetHost must be sanitized.
+	state.TargetHost = "evil\x1b[31m.example.com"
+	sanitized := RenderActiveDashboard(state, 8080, 24)
+	if strings.Contains(sanitized, "\x1b[31m.example.com") {
+		t.Errorf("expected ANSI sequence in TargetHost to be sanitized")
+	}
 }

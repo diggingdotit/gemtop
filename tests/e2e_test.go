@@ -2,6 +2,7 @@ package tests
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1070,6 +1071,20 @@ func TestBinaryE2E(t *testing.T) {
 		}
 		if a, ok := seenSources["antigravity"]; !ok || a.Model != "gemini-4-carbon-medium" || a.TotalTokens != 175 || a.Profile != "free" {
 			t.Errorf("unexpected antigravity usage log entry: ok=%v %+v", ok, a)
+		}
+	})
+
+	t.Run("rejects_empty_target_host", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, binPath, "-port", strconv.Itoa(findFreeLocalPort(t)), "-target", "https://", "-plain")
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected non-zero exit for empty target host, got nil (output: %s)", string(out))
+		}
+		if !strings.Contains(string(out), "host must not be empty") {
+			t.Errorf("expected empty-host error message, got:\n%s", string(out))
 		}
 	})
 }

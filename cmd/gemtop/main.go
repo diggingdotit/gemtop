@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -289,6 +290,21 @@ func newGatewayHandler(proxyHandler http.Handler, allowedHosts []string, state *
 	})
 }
 
+// validateTargetURL validates that raw is an http/https URL with a non-empty host.
+func validateTargetURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid target URL: %w", err)
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return nil, fmt.Errorf("invalid target URL scheme: %s (must be http or https)", u.Scheme)
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return nil, fmt.Errorf("invalid target URL %q: host must not be empty", raw)
+	}
+	return u, nil
+}
+
 // main initializes the gateway, starts the HTTP reverse proxy, and runs the TUI loop.
 func main() {
 	flag.Parse()
@@ -412,13 +428,11 @@ func main() {
 		}
 	}
 
-	targetURL, err := url.Parse(targetStr)
+	targetURL, err := validateTargetURL(targetStr)
 	if err != nil {
-		log.Fatalf("Invalid target URL: %v", err)
+		log.Fatalf("%v", err)
 	}
-	if targetURL.Scheme != "https" && targetURL.Scheme != "http" {
-		log.Fatalf("Invalid target URL scheme: %s (must be http or https)", targetURL.Scheme)
-	}
+	gatewayState.TargetHost = targetURL.Host
 
 	usageLogRaw := cfg.UsageLog
 	if *flagUsageLog != "" {
@@ -458,11 +472,16 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
+	var watcherWG sync.WaitGroup
 	if watchAntigravity {
 		watcher := antigravity.NewWatcher(func(model string, usage stats.UsageMetadata) {
 			gatewayState.RecordCompletionWithSource("antigravity", model, http.StatusOK, usage, true, 0, "")
 		})
-		go watcher.Run(ctx)
+		watcherWG.Add(1)
+		go func() {
+			defer watcherWG.Done()
+			watcher.Run(ctx)
+		}()
 	}
 
 	go func() {
@@ -539,7 +558,7 @@ func main() {
 	flushTicker := time.NewTicker(30 * time.Second)
 	defer flushTicker.Stop()
 
-	lastPacificDate := ""
+	lastPacificDate := time.Now().In(pacificLoc).Format("2006-01-02")
 	firstRender := true
 
 	if !*flagPlain {
@@ -583,6 +602,7 @@ func main() {
 			shutdownCtx, sCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = server.Shutdown(shutdownCtx)
 			sCancel()
+			watcherWG.Wait()
 			if usageLogger != nil {
 				_ = usageLogger.Close()
 			}
