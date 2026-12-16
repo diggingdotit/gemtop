@@ -349,6 +349,36 @@ func main() {
 		port = 8080
 	}
 
+	// Section 6 & 7: Terminal raw mode guard and early signal trap before opening the TCP listener
+	// so SIGINT/SIGTERM arriving immediately after port bind always triggers clean shutdown.
+	fi, statErr := os.Stdin.Stat()
+	isTerminal := statErr == nil && (fi.Mode()&os.ModeCharDevice) != 0
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sigChan := make(chan os.Signal, 2)
+	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	defer signal.Stop(sigChan)
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sigChan:
+			cancel()
+		}
+		// If a second termination signal arrives while shutting down, force terminal restoration and terminate immediately.
+		select {
+		case <-ctx.Done():
+			return
+		case <-sigChan:
+			if isTerminal && !*flagPlain {
+				terminal.RestoreTerminal()
+			}
+			os.Exit(130)
+		}
+	}()
+
 	// Section 3.1 & 5.1: Dual-Stack loopback binding strictly to localhost with auto-port support.
 	addr := "localhost:" + strconv.Itoa(port)
 	listener, err := net.Listen("tcp", addr)
@@ -470,8 +500,6 @@ func main() {
 		MaxHeaderBytes:    1 << 20, // 1 MB limit
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-
 	var watcherWG sync.WaitGroup
 	if watchAntigravity {
 		watcher := antigravity.NewWatcher(func(model string, usage stats.UsageMetadata) {
@@ -488,32 +516,6 @@ func main() {
 		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Printf("Proxy error: %v", err)
 			cancel()
-		}
-	}()
-
-	// Section 6 & 7: Terminal raw mode guard.
-	fi, err := os.Stdin.Stat()
-	isTerminal := err == nil && (fi.Mode()&os.ModeCharDevice) != 0
-
-	sigChan := make(chan os.Signal, 2)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
-	defer signal.Stop(sigChan)
-	go func() {
-		select {
-		case <-ctx.Done():
-			return
-		case <-sigChan:
-			cancel()
-		}
-		// If a second termination signal arrives while shutting down, force terminal restoration and terminate immediately.
-		select {
-		case <-ctx.Done():
-			return
-		case <-sigChan:
-			if isTerminal && !*flagPlain {
-				terminal.RestoreTerminal()
-			}
-			os.Exit(130)
 		}
 	}()
 
