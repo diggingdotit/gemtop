@@ -4,6 +4,7 @@ package proxy
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -81,6 +82,9 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *st
 				KeepAlive: 30 * time.Second,
 			}).DialContext,
 			TLSHandshakeTimeout: 10 * time.Second,
+			TLSClientConfig: &tls.Config{
+				MinVersion: tls.VersionTLS12,
+			},
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, _ error) {
 			sanitizedURL := terminal.SanitizeTerminalString(SanitizeURL(req.URL.String()))
@@ -98,10 +102,14 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *st
 				if origin := res.Request.Header.Get("Origin"); origin != "" && IsAllowedOrigin(origin) && res.Request.Header.Get("Sec-Fetch-Site") != "cross-site" {
 					res.Header.Set("Access-Control-Allow-Origin", origin)
 					addVaryHeader(res.Header, "Origin")
+				} else {
+					res.Header.Del("Access-Control-Allow-Origin")
 				}
 				if res.Request.URL != nil {
 					modelName = ResolveModelName(res.Request.URL.Path)
 				}
+			} else {
+				res.Header.Del("Access-Control-Allow-Origin")
 			}
 			res.Body = NewInspectingReadCloser(res.Body, res.StatusCode, modelName, res.Header, state)
 			return nil

@@ -540,6 +540,7 @@ func TestCLIFlagAliases(t *testing.T) {
 				"-s", "/tmp/state.json",
 				"-t", "http://localhost:9999",
 				"-T", "15",
+				"-u", "/tmp/usage.jsonl",
 				"-v",
 				"-w",
 			},
@@ -548,7 +549,7 @@ func TestCLIFlagAliases(t *testing.T) {
 					!opts.help || !opts.plain || !opts.noColor || opts.override != "gemini-4-neon:rpm=10" ||
 					opts.port != 9091 || opts.profile != "free" || !opts.resetState ||
 					opts.stateFile != "/tmp/state.json" || opts.target != "http://localhost:9999" ||
-					opts.timeout != 15 || !opts.version || !opts.watchAntigravity {
+					opts.timeout != 15 || opts.usageLog != "/tmp/usage.jsonl" || !opts.version || !opts.watchAntigravity {
 					t.Errorf("unexpected parsed short flags: %+v", opts)
 				}
 			},
@@ -569,6 +570,7 @@ func TestCLIFlagAliases(t *testing.T) {
 				"--state-file=/tmp/state2.json",
 				"--target=https://example.test",
 				"--timeout=30",
+				"--usage-log=/tmp/usage2.jsonl",
 				"--version",
 				"--watch-antigravity",
 			},
@@ -577,7 +579,7 @@ func TestCLIFlagAliases(t *testing.T) {
 					!opts.help || !opts.plain || !opts.noColor || opts.override != "gemini-4-carbon:rpd=50" ||
 					opts.port != 9092 || opts.profile != "paid" || !opts.resetState ||
 					opts.stateFile != "/tmp/state2.json" || opts.target != "https://example.test" ||
-					opts.timeout != 30 || !opts.version || !opts.watchAntigravity {
+					opts.timeout != 30 || opts.usageLog != "/tmp/usage2.jsonl" || !opts.version || !opts.watchAntigravity {
 					t.Errorf("unexpected parsed long flags: %+v", opts)
 				}
 			},
@@ -625,6 +627,7 @@ func TestCLIFlagAliases(t *testing.T) {
 		"-s, --state-file string",
 		"-t, --target string",
 		"-T, --timeout int",
+		"-u, --usage-log string",
 		"-v, --version",
 		"-w, --watch-antigravity",
 	}

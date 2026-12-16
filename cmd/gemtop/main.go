@@ -45,6 +45,7 @@ type cliFlags struct {
 	stateFile        string
 	resetState       bool
 	autoPort         bool
+	usageLog         string
 	watchAntigravity bool
 	version          bool
 	help             bool
@@ -66,6 +67,7 @@ var (
 	flagStateFile        = &defaultFlags.stateFile
 	flagResetState       = &defaultFlags.resetState
 	flagAutoPort         = &defaultFlags.autoPort
+	flagUsageLog         = &defaultFlags.usageLog
 	flagWatchAntigravity = &defaultFlags.watchAntigravity
 	flagVersion          = &defaultFlags.version
 	flagV                = &defaultFlags.version
@@ -117,6 +119,9 @@ func registerFlags(fs *flag.FlagSet, opts *cliFlags) {
 	fs.IntVar(&opts.timeout, "timeout", 0, "Upstream response header timeout in seconds (default 60)")
 	fs.IntVar(&opts.timeout, "T", 0, "Shorthand for --timeout")
 
+	fs.StringVar(&opts.usageLog, "usage-log", "", "Append-only 0600 JSONL path for numeric completion telemetry")
+	fs.StringVar(&opts.usageLog, "u", "", "Shorthand for --usage-log")
+
 	fs.BoolVar(&opts.version, "version", false, "Print gemtop version and exit")
 	fs.BoolVar(&opts.version, "v", false, "Shorthand for --version")
 
@@ -159,6 +164,8 @@ func printUsage(w io.Writer) {
         Target upstream URL (default "https://generativelanguage.googleapis.com")
   -T, --timeout int
         Upstream response header timeout in seconds (default 60)
+  -u, --usage-log string
+        Append-only 0600 JSONL path for numeric completion telemetry
   -v, --version
         Print gemtop version and exit
   -w, --watch-antigravity
@@ -413,6 +420,22 @@ func main() {
 		log.Fatalf("Invalid target URL scheme: %s (must be http or https)", targetURL.Scheme)
 	}
 
+	usageLogRaw := cfg.UsageLog
+	if *flagUsageLog != "" {
+		usageLogRaw = *flagUsageLog
+	}
+	var usageLogger *stats.UsageLogger
+	if usageLogRaw != "" {
+		var ulErr error
+		usageLogger, ulErr = stats.NewUsageLogger(config.ExpandHome(usageLogRaw))
+		if ulErr != nil {
+			log.Fatalf("Invalid usage log path: %v", ulErr)
+		}
+		gatewayState.OnUsageLog = func(entry stats.UsageLogEntry) {
+			_ = usageLogger.Write(entry)
+		}
+	}
+
 	timeoutSec := 60
 	if cfg.TimeoutSeconds > 0 {
 		timeoutSec = cfg.TimeoutSeconds
@@ -437,7 +460,7 @@ func main() {
 
 	if watchAntigravity {
 		watcher := antigravity.NewWatcher(func(model string, usage stats.UsageMetadata) {
-			gatewayState.RecordCompletion(model, http.StatusOK, usage, true, 0, "")
+			gatewayState.RecordCompletionWithSource("antigravity", model, http.StatusOK, usage, true, 0, "")
 		})
 		go watcher.Run(ctx)
 	}
@@ -560,6 +583,9 @@ func main() {
 			shutdownCtx, sCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = server.Shutdown(shutdownCtx)
 			sCancel()
+			if usageLogger != nil {
+				_ = usageLogger.Close()
+			}
 			_ = stats.SaveDiskState(gatewayState, stateFilePath, pacificLoc)
 			if err := config.EnsureSecureConfigPermissions(*flagConfigFile); err != nil {
 				log.Printf("warning: secure config permissions check: %v", err)

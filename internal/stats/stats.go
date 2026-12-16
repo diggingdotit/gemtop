@@ -89,6 +89,7 @@ type GatewayState struct {
 	DeprecatedModels     []string
 	BaselineMajorVersion int
 	OnCompletion         func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
+	OnUsageLog           func(entry UsageLogEntry)
 	OnClear              func()
 
 	configDeprecated []string
@@ -340,9 +341,29 @@ func LoadDiskState(state *GatewayState, stateFile string, loc *time.Location) {
 		loc = time.UTC
 	}
 
-	// #nosec G304 -- stateFile is resolved from the local CLI operator's flag or home directory.
-	f, err := os.Open(stateFile)
+	clean := filepath.Clean(stateFile)
+	dir := filepath.Dir(clean)
+	base := filepath.Base(clean)
+	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
+		return
+	}
+
+	root, err := os.OpenRoot(dir)
 	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+
+	if info, statErr := root.Lstat(base); statErr != nil || !info.Mode().IsRegular() {
+		return
+	}
+	f, err := root.Open(base)
+	if err != nil {
+		return
+	}
+	finfo, statErr := f.Stat()
+	if statErr != nil || !finfo.Mode().IsRegular() {
+		_ = f.Close()
 		return
 	}
 	data, readErr := io.ReadAll(io.LimitReader(f, maxDiskStateBytes+1))
@@ -502,10 +523,21 @@ func (s *GatewayState) RecordUpstreamError(errMsg string) {
 	s.Unlock()
 }
 
-// RecordCompletion atomically updates gateway and model metrics for a finished request.
+// RecordCompletion atomically updates gateway and model metrics for a finished proxy request.
 func (s *GatewayState) RecordCompletion(modelName string, statusCode int, usage UsageMetadata, hasUsage bool, retryIn time.Duration, clientErr string) {
-	var onComplete func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
+	s.RecordCompletionWithSource("proxy", modelName, statusCode, usage, hasUsage, retryIn, clientErr)
+}
 
+// RecordCompletionWithSource atomically updates gateway and model metrics for a finished request
+// attributed to source (e.g. "proxy" or "antigravity") and emits OnCompletion / OnUsageLog hooks outside the mutex.
+func (s *GatewayState) RecordCompletionWithSource(source, modelName string, statusCode int, usage UsageMetadata, hasUsage bool, retryIn time.Duration, clientErr string) {
+	var onComplete func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
+	var onUsageLog func(entry UsageLogEntry)
+
+	cleanSource := terminal.SanitizeTerminalString(source)
+	if cleanSource == "" {
+		cleanSource = "proxy"
+	}
 	cleanModel := config.NormalizeModelID(terminal.SanitizeTerminalString(modelName))
 	if !config.IsValidModelID(cleanModel) {
 		cleanModel = "system-or-meta"
@@ -566,12 +598,13 @@ func (s *GatewayState) RecordCompletion(modelName string, statusCode int, usage 
 	m.TotalReqs++
 	m.RPD++
 
-	tokensAdded := 0
+	var prompt, output, thoughts, toolUsePrompt, cached, tokensAdded int
 	if hasUsage {
-		prompt := max(0, usage.PromptTokenCount) + max(0, usage.ToolUsePromptTokenCount)
-		thoughts := max(0, usage.ThoughtsTokenCount)
-		output := max(0, usage.CandidatesTokenCount) + thoughts
-		cached := max(0, usage.CachedContentTokenCount)
+		toolUsePrompt = max(0, usage.ToolUsePromptTokenCount)
+		prompt = max(0, usage.PromptTokenCount) + toolUsePrompt
+		thoughts = max(0, usage.ThoughtsTokenCount)
+		output = max(0, usage.CandidatesTokenCount) + thoughts
+		cached = max(0, usage.CachedContentTokenCount)
 		total := max(0, usage.TotalTokenCount)
 		if total == 0 {
 			total = prompt + output
@@ -582,7 +615,7 @@ func (s *GatewayState) RecordCompletion(modelName string, statusCode int, usage 
 		m.PromptTokens += prompt
 		m.OutputTokens += output
 		m.ThoughtsTokens += thoughts
-		m.ToolUsePromptTokens += max(0, usage.ToolUsePromptTokenCount)
+		m.ToolUsePromptTokens += toolUsePrompt
 		m.CachedTokens += cached
 	}
 
@@ -608,9 +641,27 @@ func (s *GatewayState) RecordCompletion(modelName string, statusCode int, usage 
 	m.RPM = rpm
 	m.TPM = tpm
 
+	logEntry := UsageLogEntry{
+		Timestamp:           now.UTC().Format(time.RFC3339),
+		Source:              cleanSource,
+		Profile:             s.CurrentProfile,
+		Model:               cleanModel,
+		StatusCode:          statusCode,
+		PromptTokens:        prompt,
+		OutputTokens:        output,
+		ThoughtsTokens:      thoughts,
+		ToolUsePromptTokens: toolUsePrompt,
+		CachedTokens:        cached,
+		TotalTokens:         tokensAdded,
+	}
+
 	onComplete = s.OnCompletion
+	onUsageLog = s.OnUsageLog
 	s.Unlock()
 
+	if onUsageLog != nil {
+		onUsageLog(logEntry)
+	}
 	if onComplete != nil {
 		onComplete(cleanModel, statusCode, usage, hasUsage)
 	}

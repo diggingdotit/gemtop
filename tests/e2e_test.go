@@ -948,4 +948,128 @@ func TestBinaryE2E(t *testing.T) {
 			t.Fatalf("gemtop with short aliases did not exit cleanly: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
 		}
 	})
+
+	t.Run("usage_log_jsonl_export", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"usageMetadata":{"promptTokenCount":80,"candidatesTokenCount":20,"cachedContentTokenCount":30,"totalTokenCount":100}}`))
+		}))
+		defer upstream.Close()
+
+		port := findFreeLocalPort(t)
+		fakeHome := t.TempDir()
+		stateFile := filepath.Join(fakeHome, "state-ulog.json")
+		usageLogPath := filepath.Join(fakeHome, "usage.jsonl")
+		missingConfig := filepath.Join(fakeHome, "missing.json")
+
+		logDir := filepath.Join(fakeHome, ".gemini", "antigravity-cli", "brain", "conv-ulog", ".system_generated", "logs")
+		if err := os.MkdirAll(logDir, 0700); err != nil {
+			t.Fatalf("mkdir logDir failed: %v", err)
+		}
+		transcriptPath := filepath.Join(logDir, "transcript.jsonl")
+		if err := os.WriteFile(transcriptPath, nil, 0600); err != nil {
+			t.Fatalf("create transcript failed: %v", err)
+		}
+
+		cmd := exec.Command(binPath,
+			"-w",
+			"-l",
+			"-n",
+			"-u", usageLogPath,
+			"-p", strconv.Itoa(port),
+			"-P", "free",
+			"-c", missingConfig,
+			"-s", stateFile,
+			"-t", upstream.URL,
+		)
+		cmd.Env = append(os.Environ(), "HOME="+fakeHome, "GEMINI_API_KEY=dummy-secret-usage-key")
+		var stdout, stderr syncBuffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("failed to start gemtop -u: %v", err)
+		}
+		defer func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+		}()
+
+		waitForTCPReady(t, fmt.Sprintf("localhost:%d", port), 5*time.Second, &stdout, &stderr)
+		time.Sleep(250 * time.Millisecond)
+
+		// 1. Proxied Gemini request with synthetic key & prompt text that must never leak into usage.jsonl.
+		client := &http.Client{Timeout: 5 * time.Second}
+		req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("http://localhost:%d/v1beta/models/gemini-4-neon:generateContent?key=dummy-secret-usage-key", port), strings.NewReader(`{"contents":[{"parts":[{"text":"TOP_SECRET_PROMPT_TEXT"}]}]}`))
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("proxy request failed: %v", err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+
+		// 2. Live Antigravity transcript turn.
+		f, err := os.OpenFile(transcriptPath, os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatalf("open transcript failed: %v", err)
+		}
+		_, _ = f.WriteString(`{"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-carbon-medium","input_tokens":100,"cache_read_tokens":50,"output_tokens":25,"content":"SENSITIVE_TRANSCRIPT_BODY"}` + "\n")
+		_ = f.Close()
+
+		// Wait for both entries to be recorded in usage.jsonl.
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if b, readErr := os.ReadFile(usageLogPath); readErr == nil {
+				lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+				if len(lines) >= 2 && lines[0] != "" {
+					break
+				}
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+
+		if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+			t.Fatalf("failed to send SIGINT: %v", err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("gemtop -u did not exit cleanly: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		}
+
+		info, err := os.Stat(usageLogPath)
+		if err != nil {
+			t.Fatalf("Stat usage log failed: %v", err)
+		}
+		if perm := info.Mode().Perm(); perm != 0600 {
+			t.Errorf("usage log permissions = %04o; want 0600", perm)
+		}
+
+		raw, err := os.ReadFile(usageLogPath)
+		if err != nil {
+			t.Fatalf("ReadFile usage log after shutdown failed: %v", err)
+		}
+		content := string(raw)
+		if strings.Contains(content, "dummy-secret-usage-key") || strings.Contains(content, "TOP_SECRET_PROMPT_TEXT") || strings.Contains(content, "SENSITIVE_TRANSCRIPT_BODY") {
+			t.Fatalf("sensitive data leaked into usage.jsonl:\n%s", content)
+		}
+
+		lines := strings.Split(strings.TrimSpace(content), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("expected 2 JSONL entries, got %d:\n%s", len(lines), content)
+		}
+		seenSources := make(map[string]stats.UsageLogEntry)
+		for _, ln := range lines {
+			var entry stats.UsageLogEntry
+			if err := json.Unmarshal([]byte(ln), &entry); err != nil {
+				t.Fatalf("invalid JSONL line %q: %v", ln, err)
+			}
+			seenSources[entry.Source] = entry
+		}
+		if p, ok := seenSources["proxy"]; !ok || p.Model != "gemini-4-neon" || p.TotalTokens != 100 || p.Profile != "free" {
+			t.Errorf("unexpected proxy usage log entry: ok=%v %+v", ok, p)
+		}
+		if a, ok := seenSources["antigravity"]; !ok || a.Model != "gemini-4-carbon-medium" || a.TotalTokens != 175 || a.Profile != "free" {
+			t.Errorf("unexpected antigravity usage log entry: ok=%v %+v", ok, a)
+		}
+	})
 }

@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -284,21 +283,10 @@ func TestAmbientAPIKeyInjection(t *testing.T) {
 	defer backend.Close()
 
 	u, _ := url.Parse(backend.URL)
-	proxy := httputil.NewSingleHostReverseProxy(u)
-	director := proxy.Director
-
 	t.Setenv("GEMINI_API_KEY", "ambient-test-secret-key-12345")
 
-	proxy.Director = func(req *http.Request) {
-		director(req)
-		if req.URL.Query().Get("key") == "" && req.Header.Get("x-goog-api-key") == "" && req.Header.Get("Authorization") == "" {
-			if IsAllowedOrigin(req.Header.Get("Origin")) && req.Header.Get("Sec-Fetch-Site") != "cross-site" {
-				if envKey := os.Getenv("GEMINI_API_KEY"); envKey != "" {
-					req.Header.Set("x-goog-api-key", envKey)
-				}
-			}
-		}
-	}
+	state := stats.NewGatewayState("paid", "tokens", false, nil, 4)
+	proxy := NewGatewayReverseProxy(u, 5*time.Second, state)
 
 	frontend := httptest.NewServer(proxy)
 	defer frontend.Close()

@@ -1,4 +1,4 @@
-# gemtop — Specification v0.9.1 (POSIX Unix, Multi-Instance Isolation, Antigravity Watcher & Version-Agnostic Model Lifecycle)
+# gemtop — Specification v0.10.0 (POSIX Unix, Multi-Instance Isolation, Antigravity Watcher & Version-Agnostic Model Lifecycle)
 
 A zero-install, real-time terminal capacity monitor, local gateway, and quota governance proxy for the Google Gemini API.
 
@@ -307,6 +307,7 @@ type AppConfig struct {
 | `-s` | `--state-file` | `string` | `~/.gemtop-state[-<port>].json` | Custom session state JSON path |
 | `-t` | `--target` | `string` | `https://generativelanguage.googleapis.com` | Target upstream URL |
 | `-T` | `--timeout` | `int` | `60` | Upstream response header timeout (seconds) |
+| `-u` | `--usage-log` | `string` | `""` | Append-only `0600` JSONL completion telemetry log path |
 | `-v` | `--version` | `bool` | `false` | Print version and exit `0` |
 | `-w` | `--watch-antigravity` | `bool` | `false` | Enable passive Antigravity `transcript.jsonl` watcher |
 
@@ -319,7 +320,11 @@ type AppConfig struct {
 ### 4.3 Passive Antigravity Transcript Watcher (`internal/antigravity`)
 * Enabled via `-w` / `--watch-antigravity` or `"watch_antigravity": true` in `~/.gemtop.json`.
 * Passively polls `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` read-only via `os.DirFS` byte-offset cursors (1.5s cadence, bounded `256 KB` line reader, max 64 active files, seeking to EOF on pre-existing transcripts at startup and reading newly created conversations from offset `0`).
-* Ingests `PLANNER_RESPONSE` (`status == "DONE"`) and `CHECKPOINT` (`/compact`, attributed to the conversation's last seen model) using additive token accounting (`PromptTokenCount = input_tokens + cache_read_tokens`), emitting sanitized model IDs and numeric `stats.UsageMetadata` into `GatewayState.RecordCompletion` without retaining or exposing prompt text or filesystem paths.
+* Ingests `PLANNER_RESPONSE` (`status == "DONE"`) and `CHECKPOINT` (`/compact`, attributed to the conversation's last seen model) using additive token accounting (`PromptTokenCount = input_tokens + cache_read_tokens`), emitting sanitized model IDs and numeric `stats.UsageMetadata` into `GatewayState.RecordCompletionWithSource("antigravity", ...)` without retaining or exposing prompt text or filesystem paths.
+
+### 4.4 Append-Only JSONL Usage Telemetry Export (`stats.UsageLogger`)
+* Enabled via `-u` / `--usage-log <path>` or `"usage_log"` in `~/.gemtop.json` (disabled by default).
+* Opens parent directory via stdlib `os.OpenRoot` (`Go 1.26+` security-supported toolchain floor), rejects pre-existing non-regular targets (directories, symlinks, FIFOs), enforces `0700` parent directories and `0600` owner-only file permissions, and appends one compact JSONL object per completion (`ts`, `source`, `profile`, `model`, `status_code`, and numeric token counts only — zero API keys, prompt text, response bodies, or local paths).
 
 ---
 
@@ -338,12 +343,12 @@ type AppConfig struct {
 * Both endpoints return `Content-Type: application/json`, `Cache-Control: no-store`, and echoed `Access-Control-Allow-Origin` + `Vary: Origin` for verified loopback browser origins.
 * **`GET /__gemtop/health`** response schema:
   ```json
-  { "status": "ok", "version": "0.9.1", "port": 8080, "uptime_seconds": 142 }
+  { "status": "ok", "version": "0.10.0", "port": 8080, "uptime_seconds": 142 }
   ```
 * **`GET /__gemtop/status`** response schema (`stats.StatusSnapshot`):
   ```json
   {
-    "version": "0.9.1",
+    "version": "0.10.0",
     "port": 8080,
     "profile": "paid",
     "sources": ["Proxy", "Antigravity"],
@@ -419,7 +424,7 @@ type AppConfig struct {
   * `antigravity/watcher_test.go`: Startup seek-to-end with `lastModel` tail seeding, incremental JSONL appends, partial-line safety, `PLANNER_RESPONSE` + `CHECKPOINT` additive token accounting, `USER_SETTINGS_CHANGE` & Claude/Gemini normalization, oversized line bounds (`256 KB`), truncation rewind, and `-race` context cancellation.
   * `config_test.go` & `doc_parser_test.go`: Hybrid defaults, user overlay & malformed JSON error surfacing, profile overrides, generation-agnostic model drift/deprecation detection, public-docs Markdown validation, secure file permissions (`0600`), timeout configuration, port-namespaced state paths, and profile/top-level API keys.
   * `proxy_test.go`: Model route extraction, usage metadata streaming parser, error message extraction, loopback/origin security, URL redaction, Go 1.22 `Rewrite` pipeline, and normalized loopback CORS headers (including `502` error responses).
-  * `stats_test.go`: 60s sliding window rates, 5m churn tracking, atomic disk persistence with `fsync`, previous-day slate pruning, `Reset()`, and live `Snapshot()` generation.
+  * `stats_test.go` & `usage_log_test.go`: 60s sliding window rates, 5m churn tracking, atomic disk persistence with `fsync`, previous-day slate pruning, `Reset()`, live `Snapshot()` generation, and append-only `0600` `UsageLogger` JSONL export (symlink/directory rejection, permission tightening, and `-race` concurrency).
   * `terminal_test.go`: C0/C1/Bidi injection shielding, `TIOCGWINSZ` terminal sizing, alternate screen restoration, panic hooks, `SIGWINCH` delivery.
   * `tui_test.go`: WCAG 2.1 status badge formatting, Unicode sparklines, box visual geometry (76 columns across empty/help/quota/active views), responsive 24/30-line layouts, viewport scroll clamping & rendering, ANSI CSI/SS3 keypress & `Ctrl+L` decoding, and concurrent render/scroll/plain-log race safety.
   * `main_test.go`: Server error context cancellation, CLI flag defaults, single-letter & double-dash flag alias precedence, grouped usage output, loopback CORS `OPTIONS` preflights, `/__gemtop/health` & `/__gemtop/status` endpoints, and concurrent endpoint/traffic race stress.
@@ -446,4 +451,4 @@ type AppConfig struct {
 * [x] **Go 1.22 Proxy Modernization:** Modern `ProxyRequest.Rewrite` reverse proxy architecture.
 * [x] **Modular Test Suite:** 1-to-1 domain unit test suites, multi-package integration suite (`tests/integration_test.go`), and compiled-binary E2E suite (`tests/e2e_test.go`).
 * [x] **Standard Go Project Layout:** Segregated into `cmd/`, `internal/`, and `tests/`.
-* [x] **Semantic Versioning:** Unified `v0.9.1` across binary, CLI flags (`-v`, `--version`), and documentation.
+* [x] **Semantic Versioning:** Unified `v0.10.0` across binary, CLI flags (`-v`, `--version`), and documentation.

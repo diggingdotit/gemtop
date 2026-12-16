@@ -19,8 +19,8 @@ import (
 
 // Application version metadata.
 const (
-	AppVersion       = "0.9.1"
-	AppVersionBanner = "v0.9.1-local"
+	AppVersion       = "0.10.0"
+	AppVersionBanner = "v0.10.0-local"
 )
 
 // MaxModelIDLen bounds normalized model identifiers to prevent unbounded map keys and layout abuse.
@@ -62,6 +62,7 @@ type AppConfig struct {
 	DefaultSortBy     string             `json:"default_sort_by,omitempty"`
 	TimeoutSeconds    int                `json:"timeout_seconds,omitempty"`
 	WatchAntigravity  bool               `json:"watch_antigravity,omitempty"`
+	UsageLog          string             `json:"usage_log,omitempty"`
 	AllowedHosts      []string           `json:"allowed_hosts,omitempty"`
 	Profiles          map[string]Profile `json:"profiles,omitempty"`
 }
@@ -485,6 +486,9 @@ func LoadAppConfig(configPath string) (*AppConfig, error) {
 		}
 		if userCfg.WatchAntigravity {
 			cfg.WatchAntigravity = true
+		}
+		if userCfg.UsageLog != "" {
+			cfg.UsageLog = userCfg.UsageLog
 		}
 		if len(userCfg.AllowedHosts) > 0 {
 			seenHosts := make(map[string]bool, len(cfg.AllowedHosts))

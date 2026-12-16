@@ -284,7 +284,7 @@ func TestGatewayStateSnapshot(t *testing.T) {
 	}
 
 	// Empty snapshot should encode models as empty non-nil map.
-	emptySnap := state.Snapshot(now, "0.9.1", 8080)
+	emptySnap := state.Snapshot(now, "0.10.0", 8080)
 	if emptySnap.Models == nil || len(emptySnap.Models) != 0 {
 		t.Fatalf("expected non-nil empty Models map, got %#v", emptySnap.Models)
 	}
@@ -301,8 +301,8 @@ func TestGatewayStateSnapshot(t *testing.T) {
 	}, true, 0, "")
 	state.RecordCompletion("gemini-4-carbon", 429, UsageMetadata{}, false, 15*time.Second, "429 Too Many Requests")
 
-	snap := state.Snapshot(time.Now(), "0.9.1", 8081)
-	if snap.Version != "0.9.1" || snap.Port != 8081 || snap.Profile != "paid" {
+	snap := state.Snapshot(time.Now(), "0.10.0", 8081)
+	if snap.Version != "0.10.0" || snap.Port != 8081 || snap.Profile != "paid" {
 		t.Errorf("unexpected snapshot metadata: %+v", snap)
 	}
 	if snap.TotalRequests != 2 || snap.TotalTokens != 150 || snap.PromptTokens != 100 || snap.OutputTokens != 50 || snap.CachedTokens != 20 {

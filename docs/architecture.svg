@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 520" width="980" height="520" role="img" aria-labelledby="arch-title arch-desc">
   <title id="arch-title">gemtop — Local Gateway &amp; Capacity Monitor Architecture</title>
-  <desc id="arch-desc">Three-column architecture diagram showing local clients connecting to gemtop on localhost:8080, passing through the loopback security guard, optional local CORS preflight and health/status JSON endpoints, or the unbuffered ReverseProxy with 64 KB tail tap into the Metric Engine and Live ANSI TUI, forwarding over HTTPS to the Google Gemini API, plus an optional passive Antigravity JSONL transcript watcher feeding the Metric Engine.</desc>
+  <desc id="arch-desc">Three-column architecture diagram showing local clients connecting to gemtop on localhost:8080, passing through the loopback security guard, optional local CORS preflight and health/status JSON endpoints, or the unbuffered ReverseProxy with 64 KB tail tap into the Metric Engine (with disk sync and optional append-only JSONL usage log export) and Live ANSI TUI, forwarding over HTTPS to the Google Gemini API, plus an optional passive Antigravity JSONL transcript watcher feeding the Metric Engine.</desc>
 
   <defs>
     <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
@@ -103,7 +103,7 @@
     <g id="metric-engine">
       <rect x="320" y="318" width="340" height="62" rx="9" fill="#161b22" stroke="#334155" stroke-width="1.2"/>
       <text x="490" y="346" text-anchor="middle" class="sans card-title">Metric Engine</text>
-      <text x="490" y="366" text-anchor="middle" class="sans card-sub">RPM · TPM · RPD · Disk Sync</text>
+      <text x="490" y="366" text-anchor="middle" class="sans card-sub">RPM · TPM · RPD · Disk &amp; JSONL</text>
     </g>
 
     <!-- Arrow: Metric Engine -> Live ANSI TUI -->
