@@ -290,7 +290,25 @@ type AppConfig struct {
 ### 4.1 Hybrid Configuration System (`config.LoadAppConfig`)
 * **Embedded Defaults:** `const DefaultConfigJSON` embedded in the binary containing active Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`) and default settings (`port: 8080`, `refresh_interval_ms: 1000`, etc.). Exact per-project quotas from Google AI Studio can be overlaid via `~/.gemtop.json` or `-override`.
 * **User Settings Overlay:** On startup, `config.LoadAppConfig` checks for an optional `~/.gemtop.json` settings file. If present, it unmarshals user settings over the defaults.
-* **CLI Precedence:** Explicit CLI flags (`-port`, `-profile`, `-config`, `-state-file`, `-reset-state`, `-auto-port`, `-target`, `-watch-antigravity`) take precedence over both file settings (`~/.gemtop.json`, including `watch_antigravity`) and embedded defaults.
+* **CLI Precedence:** Explicit CLI flags take precedence over both file settings (`~/.gemtop.json`, including `watch_antigravity`) and embedded defaults. Both single-dash (`-flag`) and double-dash (`--flag`) forms are accepted interchangeably (Go stdlib `flag`; short flags are not clustered):
+
+| Short | Full Flag | Type | Default | Role |
+| :--- | :--- | :--- | :--- | :--- |
+| `-a` | `--auto-port` | `bool` | `false` | Automatic loopback port fallback (`port+1`..`port+10`) |
+| `-c` | `--config` | `string` | `~/.gemtop.json` | Unified configuration JSON path |
+| `-f` | `--profiles-file` | `string` | `~/.gemtop-profiles.json` | Optional legacy custom profiles JSON path |
+| `-h` | `--help` | `bool` | `false` | Print grouped CLI usage and exit `0` |
+| `-l` | `--plain` | `bool` | `false` | Non-interactive accessible plain stream log mode |
+| `-n` | `--no-color` | `bool` | `false` | Strip ANSI colors (monochrome layout) |
+| `-o` | `--override` | `string` | `""` | Ad-hoc model quota override (`model:rpm=...,tpm=...,rpd=...`) |
+| `-p` | `--port` | `int` | `8080` | Local loopback port (`localhost:<port>`) |
+| `-P` | `--profile` | `string` | `paid` | Active quota profile (`paid`, `free`, or custom) |
+| `-r` | `--reset-state` | `bool` | `false` | Start clean and clear persisted session state |
+| `-s` | `--state-file` | `string` | `~/.gemtop-state[-<port>].json` | Custom session state JSON path |
+| `-t` | `--target` | `string` | `https://generativelanguage.googleapis.com` | Target upstream URL |
+| `-T` | `--timeout` | `int` | `60` | Upstream response header timeout (seconds) |
+| `-v` | `--version` | `bool` | `false` | Print version and exit `0` |
+| `-w` | `--watch-antigravity` | `bool` | `false` | Enable passive Antigravity `transcript.jsonl` watcher |
 
 ### 4.2 Telemetry Persistence (`config.ResolveStateFilePath`)
 * Daily session statistics (RPD counts, token totals, HTTP status breakdowns) are persisted atomically to `~/.gemtop-state.json`.
@@ -299,7 +317,7 @@ type AppConfig struct {
 * **Daily Slate Pruning & Manual Reset:** Resets automatically at 00:00 Pacific Time (`PacificLoc`). On startup, `stats.LoadDiskState` starts clean when the persisted state file is from a previous Pacific date and skips zero-RPD ghost models, preventing stale historical models from reappearing with zero traffic. Operators can also start fresh via `-reset-state` or clear and flush immediately via `[c]` (`GatewayState.Reset()` + `OnClear`).
 
 ### 4.3 Passive Antigravity Transcript Watcher (`internal/antigravity`)
-* Enabled via `-watch-antigravity` or `"watch_antigravity": true` in `~/.gemtop.json`.
+* Enabled via `-w` / `--watch-antigravity` or `"watch_antigravity": true` in `~/.gemtop.json`.
 * Passively polls `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` read-only via `os.DirFS` byte-offset cursors (1.5s cadence, bounded `256 KB` line reader, max 64 active files, seeking to EOF on pre-existing transcripts at startup and reading newly created conversations from offset `0`).
 * Ingests `PLANNER_RESPONSE` (`status == "DONE"`) and `CHECKPOINT` (`/compact`, attributed to the conversation's last seen model) using additive token accounting (`PromptTokenCount = input_tokens + cache_read_tokens`), emitting sanitized model IDs and numeric `stats.UsageMetadata` into `GatewayState.RecordCompletion` without retaining or exposing prompt text or filesystem paths.
 
@@ -404,9 +422,9 @@ type AppConfig struct {
   * `stats_test.go`: 60s sliding window rates, 5m churn tracking, atomic disk persistence with `fsync`, previous-day slate pruning, `Reset()`, and live `Snapshot()` generation.
   * `terminal_test.go`: C0/C1/Bidi injection shielding, `TIOCGWINSZ` terminal sizing, alternate screen restoration, panic hooks, `SIGWINCH` delivery.
   * `tui_test.go`: WCAG 2.1 status badge formatting, Unicode sparklines, box visual geometry (76 columns across empty/help/quota/active views), responsive 24/30-line layouts, viewport scroll clamping & rendering, ANSI CSI/SS3 keypress & `Ctrl+L` decoding, and concurrent render/scroll/plain-log race safety.
-  * `main_test.go`: Server error context cancellation, CLI flag defaults, loopback CORS `OPTIONS` preflights, `/__gemtop/health` & `/__gemtop/status` endpoints, and concurrent endpoint/traffic race stress.
+  * `main_test.go`: Server error context cancellation, CLI flag defaults, single-letter & double-dash flag alias precedence, grouped usage output, loopback CORS `OPTIONS` preflights, `/__gemtop/health` & `/__gemtop/status` endpoints, and concurrent endpoint/traffic race stress.
 * **Integration Tests (`tests/integration_test.go`):** Executes full in-process proxy pipelines against live loopback HTTP/SSE mock servers using `proxy.NewGatewayReverseProxy` with complete host/origin guards matching `main.go`.
-* **End-to-End Binary Tests (`tests/e2e_test.go`):** Compiles `./cmd/gemtop` and executes the real binary as an isolated subprocess to verify `-v`, loopback proxying (including `gemini-5-*` future models), `-watch-antigravity` passive transcript tailing, real `main.go` Host/Origin/Fetch-Metadata security guards, loopback CORS preflights & proxied response headers, `/__gemtop/health` & `/__gemtop/status` endpoints, `-port` collision / `-auto-port` fallback, `-reset-state`, `-plain` stdout logging, and graceful `SIGINT` state persistence.
+* **End-to-End Binary Tests (`tests/e2e_test.go`):** Compiles `./cmd/gemtop` and executes the real binary as an isolated subprocess to verify `-v`, `-h`/`--help` (exit `0` + grouped aliases), single-letter CLI aliases (`-w`, `-l`, `-n`, `-r`, `-p`, `-P`, `-c`, `-s`, `-t`, `-T`), loopback proxying (including `gemini-5-*` future models), `-watch-antigravity` passive transcript tailing, real `main.go` Host/Origin/Fetch-Metadata security guards, loopback CORS preflights & proxied response headers, `/__gemtop/health` & `/__gemtop/status` endpoints, `-port` collision / `-auto-port` fallback, `-reset-state`, `-plain` stdout logging, and graceful `SIGINT` state persistence.
 
 ---
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -30,24 +31,140 @@ import (
 	"gemtop/internal/tui"
 )
 
-// Global configuration flags.
+// cliFlags holds parsed CLI flag values shared between canonical long flags and single-letter aliases.
+type cliFlags struct {
+	port             int
+	profile          string
+	configFile       string
+	profilesFile     string
+	override         string
+	target           string
+	timeout          int
+	plain            bool
+	noColor          bool
+	stateFile        string
+	resetState       bool
+	autoPort         bool
+	watchAntigravity bool
+	version          bool
+	help             bool
+}
+
+// Global configuration flags bound to defaultFlags via registerFlags in init.
 var (
-	flagPort             = flag.Int("port", 0, "Local loopback port (localhost:<port>)")
-	flagProfile          = flag.String("profile", "", "Active quota profile (paid, free, or custom profile name)")
-	flagConfigFile       = flag.String("config", "~/.gemtop.json", "Path to unified configuration JSON")
-	flagProfilesFile     = flag.String("profiles-file", "~/.gemtop-profiles.json", "Path to legacy custom profiles JSON (optional)")
-	flagOverride         = flag.String("override", "", "Ad-hoc limit override (e.g. model:rpm=30,rpd=3000)")
-	flagTarget           = flag.String("target", "", "Target upstream URL (e.g. https://generativelanguage.googleapis.com)")
-	flagTimeout          = flag.Int("timeout", 0, "Upstream response header timeout in seconds (default 60)")
-	flagPlain            = flag.Bool("plain", false, "Non-interactive accessible stream mode")
-	flagNoColor          = flag.Bool("no-color", false, "Strips all ANSI colors; activates monochrome layout")
-	flagStateFile        = flag.String("state-file", "", "Custom path to session state JSON file (default ~/.gemtop-state.json or ~/.gemtop-state-<port>.json)")
-	flagResetState       = flag.Bool("reset-state", false, "Start with a clean session state and clear any persisted state file")
-	flagAutoPort         = flag.Bool("auto-port", false, "Automatically bind to the next available loopback port if target port is already in use")
-	flagWatchAntigravity = flag.Bool("watch-antigravity", false, "Passively tail local Antigravity transcript.jsonl files for live token usage")
-	flagVersion          = flag.Bool("version", false, "Print gemtop version and exit")
-	flagV                = flag.Bool("v", false, "Print gemtop version and exit (shorthand)")
+	defaultFlags cliFlags
+
+	flagPort             = &defaultFlags.port
+	flagProfile          = &defaultFlags.profile
+	flagConfigFile       = &defaultFlags.configFile
+	flagProfilesFile     = &defaultFlags.profilesFile
+	flagOverride         = &defaultFlags.override
+	flagTarget           = &defaultFlags.target
+	flagTimeout          = &defaultFlags.timeout
+	flagPlain            = &defaultFlags.plain
+	flagNoColor          = &defaultFlags.noColor
+	flagStateFile        = &defaultFlags.stateFile
+	flagResetState       = &defaultFlags.resetState
+	flagAutoPort         = &defaultFlags.autoPort
+	flagWatchAntigravity = &defaultFlags.watchAntigravity
+	flagVersion          = &defaultFlags.version
+	flagV                = &defaultFlags.version
+	flagHelp             = &defaultFlags.help
 )
+
+func init() {
+	registerFlags(flag.CommandLine, &defaultFlags)
+}
+
+// registerFlags registers all canonical flags and their single-letter POSIX-style aliases on fs.
+func registerFlags(fs *flag.FlagSet, opts *cliFlags) {
+	fs.BoolVar(&opts.autoPort, "auto-port", false, "Automatically bind to the next available loopback port if target port is already in use")
+	fs.BoolVar(&opts.autoPort, "a", false, "Shorthand for --auto-port")
+
+	fs.StringVar(&opts.configFile, "config", "~/.gemtop.json", "Path to unified configuration JSON")
+	fs.StringVar(&opts.configFile, "c", "~/.gemtop.json", "Shorthand for --config")
+
+	fs.StringVar(&opts.profilesFile, "profiles-file", "~/.gemtop-profiles.json", "Path to legacy custom profiles JSON (optional)")
+	fs.StringVar(&opts.profilesFile, "f", "~/.gemtop-profiles.json", "Shorthand for --profiles-file")
+
+	fs.BoolVar(&opts.help, "help", false, "Show this help message and exit")
+	fs.BoolVar(&opts.help, "h", false, "Shorthand for --help")
+
+	fs.BoolVar(&opts.plain, "plain", false, "Non-interactive accessible plain stream log mode")
+	fs.BoolVar(&opts.plain, "l", false, "Shorthand for --plain")
+
+	fs.BoolVar(&opts.noColor, "no-color", false, "Strips all ANSI colors; activates monochrome layout")
+	fs.BoolVar(&opts.noColor, "n", false, "Shorthand for --no-color")
+
+	fs.StringVar(&opts.override, "override", "", "Ad-hoc limit override (e.g. model:rpm=30,rpd=3000)")
+	fs.StringVar(&opts.override, "o", "", "Shorthand for --override")
+
+	fs.IntVar(&opts.port, "port", 0, "Local loopback port (localhost:<port>)")
+	fs.IntVar(&opts.port, "p", 0, "Shorthand for --port")
+
+	fs.StringVar(&opts.profile, "profile", "", "Active quota profile (paid, free, or custom profile name)")
+	fs.StringVar(&opts.profile, "P", "", "Shorthand for --profile")
+
+	fs.BoolVar(&opts.resetState, "reset-state", false, "Start with a clean session state and clear any persisted state file")
+	fs.BoolVar(&opts.resetState, "r", false, "Shorthand for --reset-state")
+
+	fs.StringVar(&opts.stateFile, "state-file", "", "Custom path to session state JSON file (default ~/.gemtop-state.json or ~/.gemtop-state-<port>.json)")
+	fs.StringVar(&opts.stateFile, "s", "", "Shorthand for --state-file")
+
+	fs.StringVar(&opts.target, "target", "", "Target upstream URL (e.g. https://generativelanguage.googleapis.com)")
+	fs.StringVar(&opts.target, "t", "", "Shorthand for --target")
+
+	fs.IntVar(&opts.timeout, "timeout", 0, "Upstream response header timeout in seconds (default 60)")
+	fs.IntVar(&opts.timeout, "T", 0, "Shorthand for --timeout")
+
+	fs.BoolVar(&opts.version, "version", false, "Print gemtop version and exit")
+	fs.BoolVar(&opts.version, "v", false, "Shorthand for --version")
+
+	fs.BoolVar(&opts.watchAntigravity, "watch-antigravity", false, "Passively tail local Antigravity transcript.jsonl files for live token usage")
+	fs.BoolVar(&opts.watchAntigravity, "w", false, "Shorthand for --watch-antigravity")
+
+	fs.Usage = func() {
+		printUsage(fs.Output())
+	}
+}
+
+// printUsage writes grouped POSIX/GNU-style CLI flag documentation to w.
+func printUsage(w io.Writer) {
+	_, _ = fmt.Fprint(w, `Usage: gemtop [options]
+(Both single-dash -flag and double-dash --flag forms are accepted.)
+
+  -a, --auto-port
+        Automatically bind to the next available loopback port if target port is already in use
+  -c, --config string
+        Path to unified configuration JSON (default "~/.gemtop.json")
+  -f, --profiles-file string
+        Path to legacy custom profiles JSON (optional) (default "~/.gemtop-profiles.json")
+  -h, --help
+        Show this help message and exit
+  -l, --plain
+        Non-interactive accessible plain stream log mode
+  -n, --no-color
+        Strips all ANSI colors; activates monochrome layout
+  -o, --override string
+        Ad-hoc limit override (e.g. model:rpm=30,rpd=3000)
+  -p, --port int
+        Local loopback port (localhost:<port>) (default 8080)
+  -P, --profile string
+        Active quota profile: paid, free, or custom (default "paid")
+  -r, --reset-state
+        Start with a clean session state and clear any persisted state file
+  -s, --state-file string
+        Custom path to session state JSON file (default ~/.gemtop-state.json or ~/.gemtop-state-<port>.json)
+  -t, --target string
+        Target upstream URL (default "https://generativelanguage.googleapis.com")
+  -T, --timeout int
+        Upstream response header timeout in seconds (default 60)
+  -v, --version
+        Print gemtop version and exit
+  -w, --watch-antigravity
+        Passively tail local Antigravity transcript.jsonl files for live token usage
+`)
+}
 
 // healthResponse defines the JSON payload returned by GET /__gemtop/health.
 type healthResponse struct {
@@ -168,6 +285,11 @@ func newGatewayHandler(proxyHandler http.Handler, allowedHosts []string, state *
 // main initializes the gateway, starts the HTTP reverse proxy, and runs the TUI loop.
 func main() {
 	flag.Parse()
+
+	if *flagHelp {
+		printUsage(os.Stdout)
+		return
+	}
 
 	if *flagVersion || *flagV {
 		fmt.Printf("gemtop v%s\n", config.AppVersion)

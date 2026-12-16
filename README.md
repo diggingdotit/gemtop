@@ -125,37 +125,25 @@ curl -X POST "http://localhost:8080/v1beta/models/gemini-4-neon:generateContent?
 <a id="cli-flags"></a>
 ## ⚙️ Options & CLI Flags
 
-```text
-Usage of gemtop:
-  -auto-port
-        Automatically bind to the next available loopback port if target port is already in use
-  -config string
-        Path to unified configuration JSON (default "~/.gemtop.json")
-  -no-color
-        Strips all ANSI colors; activates monochrome layout
-  -override string
-        Ad-hoc limit override (e.g. -override="gemini-4-neon:rpm=30")
-  -plain
-        Non-interactive accessible stream log mode (ideal for CI/CD & screen readers)
-  -port int
-        Local loopback port (localhost:<port>) (default 8080)
-  -profile string
-        Active quota profile: paid, free, or custom (default "paid")
-  -profiles-file string
-        Path to legacy custom profiles JSON (optional) (default "~/.gemtop-profiles.json")
-  -reset-state
-        Start with a clean session state and clear any persisted state file
-  -state-file string
-        Custom path to session state JSON file (default ~/.gemtop-state.json or ~/.gemtop-state-<port>.json)
-  -target string
-        Target upstream URL (default "https://generativelanguage.googleapis.com")
-  -timeout int
-        Upstream response header timeout in seconds (default 60)
-  -v, -version
-        Print gemtop version and exit
-  -watch-antigravity
-        Passively tail local Antigravity transcript.jsonl files for live token usage
-```
+Both single-dash (`-flag`) and double-dash (`--flag`) forms are accepted interchangeably at runtime (via Go's stdlib `flag` package; short flags are not clustered, e.g. use `-w -n` rather than `-wn`).
+
+| Short | Full Flag | Type | Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| **`-a`** | `--auto-port` | `bool` | `false` | Automatically bind to the next available loopback port if target port is already in use |
+| **`-c`** | `--config` | `string` | `~/.gemtop.json` | Path to unified configuration JSON |
+| **`-f`** | `--profiles-file` | `string` | `~/.gemtop-profiles.json` | Path to legacy custom profiles JSON (optional) |
+| **`-h`** | `--help` | `bool` | `false` | Show grouped CLI usage help and exit (`0`) |
+| **`-l`** | `--plain` | `bool` | `false` | Non-interactive accessible plain stream log mode (ideal for CI/CD & screen readers) |
+| **`-n`** | `--no-color` | `bool` | `false` | Strips all ANSI colors; activates monochrome layout |
+| **`-o`** | `--override` | `string` | `""` | Ad-hoc limit override (e.g. `-o "gemini-4-neon:rpm=30"`) |
+| **`-p`** | `--port` | `int` | `8080` | Local loopback port (`localhost:<port>`) |
+| **`-P`** | `--profile` | `string` | `paid` | Active quota profile (`paid`, `free`, or custom profile name) |
+| **`-r`** | `--reset-state` | `bool` | `false` | Start with a clean session state and clear any persisted state file |
+| **`-s`** | `--state-file` | `string` | `~/.gemtop-state[-<port>].json` | Custom path to session state JSON file |
+| **`-t`** | `--target` | `string` | `https://generativelanguage.googleapis.com` | Target upstream URL |
+| **`-T`** | `--timeout` | `int` | `60` | Upstream response header timeout in seconds |
+| **`-v`** | `--version` | `bool` | `false` | Print `gemtop` version and exit |
+| **`-w`** | `--watch-antigravity` | `bool` | `false` | Passively tail local Antigravity `transcript.jsonl` files for live token usage |
 
 ---
 
@@ -180,7 +168,7 @@ Direct client traffic from your favorite AI coding extensions and SDKs through `
 
 | Extension / Tool | Configuration File | Setting / Variable |
 | :--- | :--- | :--- |
-| **Google Antigravity** *(CLI, App, IDE, Subagents)* | Zero client changes (passive JSONL watcher) | Launch `./gemtop -watch-antigravity` (or `"watch_antigravity": true` in `~/.gemtop.json`) |
+| **Google Antigravity** *(CLI, App, IDE, Subagents)* | Zero client changes (passive JSONL watcher) | Launch `./gemtop -w` / `./gemtop --watch-antigravity` (or `"watch_antigravity": true` in `~/.gemtop.json`) |
 | **VS Code / Cursor / Windsurf** | Project `.env` | `GEMINI_API_ENDPOINT=http://localhost:8080` |
 | **Continue.dev** | `~/.continue/config.json` | `"apiBase": "http://localhost:8080"` |
 | **Cline / Roo Code** | Extension Settings | Provider: **Gemini**, Base URL: `http://localhost:8080` |

@@ -865,4 +865,87 @@ func TestBinaryE2E(t *testing.T) {
 			t.Fatalf("gemtop did not exit cleanly: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
 		}
 	})
+
+	t.Run("cli_flag_aliases_and_help", func(t *testing.T) {
+		// 1. Verify both -h and --help exit cleanly with code 0 and print grouped flag pairs.
+		for _, helpFlag := range []string{"-h", "--help"} {
+			out, err := exec.Command(binPath, helpFlag).CombinedOutput()
+			if err != nil {
+				t.Fatalf("gemtop %s exited with error: %v\noutput:\n%s", helpFlag, err, string(out))
+			}
+			helpText := string(out)
+			for _, pair := range []string{"-a, --auto-port", "-h, --help", "-p, --port int", "-P, --profile string", "-w, --watch-antigravity"} {
+				if !strings.Contains(helpText, pair) {
+					t.Errorf("gemtop %s output missing %q\noutput:\n%s", helpFlag, pair, helpText)
+				}
+			}
+		}
+
+		// 2. Launch compiled binary using only single-letter short aliases.
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer upstream.Close()
+
+		port := findFreeLocalPort(t)
+		fakeHome := t.TempDir()
+		stateFile := filepath.Join(fakeHome, "state-aliases.json")
+		missingConfig := filepath.Join(fakeHome, "missing.json")
+
+		cmd := exec.Command(binPath,
+			"-w",
+			"-l",
+			"-n",
+			"-r",
+			"-p", strconv.Itoa(port),
+			"-P", "free",
+			"-c", missingConfig,
+			"-s", stateFile,
+			"-t", upstream.URL,
+			"-T", "15",
+		)
+		cmd.Env = append(os.Environ(), "HOME="+fakeHome)
+		var stdout, stderr syncBuffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("failed to start gemtop with short aliases: %v", err)
+		}
+		defer func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+		}()
+
+		waitForTCPReady(t, fmt.Sprintf("localhost:%d", port), 5*time.Second, &stdout, &stderr)
+
+		resp, err := http.Get(fmt.Sprintf("http://localhost:%d/__gemtop/status", port))
+		if err != nil {
+			t.Fatalf("GET /__gemtop/status failed: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status code = %d; want 200", resp.StatusCode)
+		}
+
+		var snap stats.StatusSnapshot
+		if err := json.Unmarshal(body, &snap); err != nil {
+			t.Fatalf("invalid status JSON: %v", err)
+		}
+		if snap.Profile != "free" {
+			t.Errorf("Profile = %q; want \"free\"", snap.Profile)
+		}
+		if len(snap.Sources) != 2 || snap.Sources[0] != "Proxy" || snap.Sources[1] != "Antigravity" {
+			t.Errorf("Sources = %v; want [Proxy Antigravity]", snap.Sources)
+		}
+
+		if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+			t.Fatalf("failed to send SIGINT: %v", err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("gemtop with short aliases did not exit cleanly: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		}
+	})
 }

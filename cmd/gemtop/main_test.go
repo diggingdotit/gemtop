@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -514,4 +516,121 @@ func TestGatewayHandlerConcurrentStatusHealthAndTraffic(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	close(stop)
 	wg.Wait()
+}
+
+func TestCLIFlagAliases(t *testing.T) {
+	tests := []struct {
+		name  string
+		args  []string
+		check func(t *testing.T, opts cliFlags)
+	}{
+		{
+			name: "short_flags",
+			args: []string{
+				"-a",
+				"-c", "/tmp/cfg.json",
+				"-f", "/tmp/prof.json",
+				"-h",
+				"-l",
+				"-n",
+				"-o", "gemini-4-neon:rpm=10",
+				"-p", "9091",
+				"-P", "free",
+				"-r",
+				"-s", "/tmp/state.json",
+				"-t", "http://localhost:9999",
+				"-T", "15",
+				"-v",
+				"-w",
+			},
+			check: func(t *testing.T, opts cliFlags) {
+				if !opts.autoPort || opts.configFile != "/tmp/cfg.json" || opts.profilesFile != "/tmp/prof.json" ||
+					!opts.help || !opts.plain || !opts.noColor || opts.override != "gemini-4-neon:rpm=10" ||
+					opts.port != 9091 || opts.profile != "free" || !opts.resetState ||
+					opts.stateFile != "/tmp/state.json" || opts.target != "http://localhost:9999" ||
+					opts.timeout != 15 || !opts.version || !opts.watchAntigravity {
+					t.Errorf("unexpected parsed short flags: %+v", opts)
+				}
+			},
+		},
+		{
+			name: "long_double_dash_flags",
+			args: []string{
+				"--auto-port",
+				"--config=/tmp/cfg2.json",
+				"--profiles-file=/tmp/prof2.json",
+				"--help",
+				"--plain",
+				"--no-color",
+				"--override=gemini-4-carbon:rpd=50",
+				"--port=9092",
+				"--profile=paid",
+				"--reset-state",
+				"--state-file=/tmp/state2.json",
+				"--target=https://example.test",
+				"--timeout=30",
+				"--version",
+				"--watch-antigravity",
+			},
+			check: func(t *testing.T, opts cliFlags) {
+				if !opts.autoPort || opts.configFile != "/tmp/cfg2.json" || opts.profilesFile != "/tmp/prof2.json" ||
+					!opts.help || !opts.plain || !opts.noColor || opts.override != "gemini-4-carbon:rpd=50" ||
+					opts.port != 9092 || opts.profile != "paid" || !opts.resetState ||
+					opts.stateFile != "/tmp/state2.json" || opts.target != "https://example.test" ||
+					opts.timeout != 30 || !opts.version || !opts.watchAntigravity {
+					t.Errorf("unexpected parsed long flags: %+v", opts)
+				}
+			},
+		},
+		{
+			name: "last_flag_wins_between_long_and_short",
+			args: []string{"--port", "8081", "-p", "8082", "-P", "free", "--profile", "custom"},
+			check: func(t *testing.T, opts cliFlags) {
+				if opts.port != 8082 {
+					t.Errorf("port = %d; want 8082", opts.port)
+				}
+				if opts.profile != "custom" {
+					t.Errorf("profile = %q; want custom", opts.profile)
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := flag.NewFlagSet(tc.name, flag.ContinueOnError)
+			var opts cliFlags
+			registerFlags(fs, &opts)
+			if err := fs.Parse(tc.args); err != nil {
+				t.Fatalf("Parse(%v) failed: %v", tc.args, err)
+			}
+			tc.check(t, opts)
+		})
+	}
+
+	var usageBuf bytes.Buffer
+	printUsage(&usageBuf)
+	usage := usageBuf.String()
+	expectedPairs := []string{
+		"-a, --auto-port",
+		"-c, --config string",
+		"-f, --profiles-file string",
+		"-h, --help",
+		"-l, --plain",
+		"-n, --no-color",
+		"-o, --override string",
+		"-p, --port int",
+		"-P, --profile string",
+		"-r, --reset-state",
+		"-s, --state-file string",
+		"-t, --target string",
+		"-T, --timeout int",
+		"-v, --version",
+		"-w, --watch-antigravity",
+	}
+	for _, pair := range expectedPairs {
+		if !strings.Contains(usage, pair) {
+			t.Errorf("printUsage missing %q\nfull output:\n%s", pair, usage)
+		}
+	}
 }
