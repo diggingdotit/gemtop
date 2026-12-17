@@ -3,11 +3,7 @@
 package stats
 
 import (
-	"encoding/json"
-	"io"
 	"math"
-	"os"
-	"path/filepath"
 	"sort"
 	"sync"
 	"time"
@@ -67,8 +63,10 @@ type ModelStats struct {
 }
 
 // GatewayState maintains global gateway health, HTTP status breakdowns, and model metrics.
+// Synchronization is encapsulated internally via mu; callers read immutable snapshots via
+// Snapshot or DashboardView rather than locking the struct directly.
 type GatewayState struct {
-	sync.RWMutex
+	mu                   sync.RWMutex
 	Models               map[string]*ModelStats
 	Total2xx             int
 	Total4xx             int
@@ -79,11 +77,6 @@ type GatewayState struct {
 	LastClientError      string
 	LastClientTime       time.Time
 	StartTime            time.Time
-	IsPaused             bool
-	SortBy               string // "tokens" or "requests"
-	ShowHelp             bool
-	ShowQuotas           bool
-	ScrollOffset         int
 	CurrentProfile       string
 	TargetHost           string
 	Sources              []string
@@ -94,21 +87,47 @@ type GatewayState struct {
 	OnUsageLog           func(entry UsageLogEntry)
 	OnClear              func()
 
+	nowFn            func() time.Time
 	configDeprecated []string
 	configCaptured   bool
 	liveDeprecated   map[string]bool
 }
 
-// DiskState defines the JSON schema for atomic state persistence in ~/.gemtop-state.json.
-type DiskState struct {
-	Date      string         `json:"date"` // YYYY-MM-DD in Pacific Time.
-	RPDCounts map[string]int `json:"rpdCounts"`
-	TotalReqs map[string]int `json:"totalReqs"`
-	Tokens    map[string]int `json:"tokens"`
-	Total2xx  int            `json:"total2xx"`
-	Total4xx  int            `json:"total4xx"`
-	Total429  int            `json:"total429"`
-	Total5xx  int            `json:"total5xx"`
+// ModelView is an immutable per-model telemetry snapshot used by TUI renderers.
+type ModelView struct {
+	Name                string
+	LastSeen            time.Time
+	TotalReqs           int
+	TotalTokens         int
+	PromptTokens        int
+	OutputTokens        int
+	ThoughtsTokens      int
+	ToolUsePromptTokens int
+	CachedTokens        int
+	RPM                 int
+	TPM                 int
+	RPD                 int
+	ChurnPercent        float64
+	History5m           []RequestSample
+}
+
+// DashboardSnapshot is an immutable, lock-free snapshot of GatewayState for a single render frame.
+type DashboardSnapshot struct {
+	Profile             string
+	TargetHost          string
+	Sources             []string
+	StartTime           time.Time
+	Total2xx            int
+	Total4xx            int
+	Total429            int
+	Total5xx            int
+	Last429Time         time.Time
+	Last429RetryIn      time.Duration
+	LastClientError     string
+	LastClientTime      time.Time
+	HasDeprecatedModels bool
+	DeprecatedModels    []string
+	Models              []ModelView
 }
 
 // ModelSnapshot represents a JSON-serializable telemetry snapshot for a single model.
@@ -196,7 +215,7 @@ func SanitizeClientError(s string, maxRunes int) string {
 }
 
 // NewGatewayState instantiates a fresh GatewayState instance.
-func NewGatewayState(profile, sortBy string, driftDetected bool, driftLegacyModels []string, driftBaselineMajor int) *GatewayState {
+func NewGatewayState(profile string, driftDetected bool, driftLegacyModels []string, driftBaselineMajor int) *GatewayState {
 	cleanDep := sanitizeDeprecatedList(driftLegacyModels)
 	hasDep := driftDetected || len(cleanDep) > 0
 	var cfgDep []string
@@ -206,15 +225,112 @@ func NewGatewayState(profile, sortBy string, driftDetected bool, driftLegacyMode
 	return &GatewayState{
 		Models:               make(map[string]*ModelStats),
 		StartTime:            time.Now(),
-		SortBy:               sortBy,
 		CurrentProfile:       profile,
 		Sources:              []string{"Proxy"},
 		HasDeprecatedModels:  hasDep,
 		DeprecatedModels:     cleanDep,
 		BaselineMajorVersion: driftBaselineMajor,
+		nowFn:                time.Now,
 		configDeprecated:     cfgDep,
 		configCaptured:       true,
 	}
+}
+
+// SetClock overrides the clock used by GatewayState (primarily for deterministic testing).
+func (s *GatewayState) SetClock(fn func() time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if fn == nil {
+		s.nowFn = time.Now
+		return
+	}
+	s.nowFn = fn
+}
+
+func (s *GatewayState) nowLocked() time.Time {
+	if s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
+}
+
+// ActiveProfile returns the currently selected quota profile name.
+func (s *GatewayState) ActiveProfile() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.CurrentProfile
+}
+
+// SetActiveProfile updates the currently selected quota profile name.
+func (s *GatewayState) SetActiveProfile(profile string) {
+	s.mu.Lock()
+	s.CurrentProfile = profile
+	s.mu.Unlock()
+}
+
+// CycleProfile advances CurrentProfile to the next entry in sortedNames and returns the new profile.
+func (s *GatewayState) CycleProfile(sortedNames []string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(sortedNames) == 0 {
+		return s.CurrentProfile
+	}
+	idx := 0
+	for i, k := range sortedNames {
+		if k == s.CurrentProfile {
+			idx = (i + 1) % len(sortedNames)
+			break
+		}
+	}
+	s.CurrentProfile = sortedNames[idx]
+	return s.CurrentProfile
+}
+
+// SetTargetHost updates the configured upstream host shown in TUI headers.
+func (s *GatewayState) SetTargetHost(host string) {
+	s.mu.Lock()
+	s.TargetHost = host
+	s.mu.Unlock()
+}
+
+// SetSources updates the active telemetry source labels (e.g. ["Proxy", "Antigravity"]).
+func (s *GatewayState) SetSources(sources []string) {
+	s.mu.Lock()
+	s.Sources = append([]string(nil), sources...)
+	s.mu.Unlock()
+}
+
+// Uptime returns the elapsed duration since StartTime as of now, clamped to zero.
+func (s *GatewayState) Uptime(now time.Time) time.Duration {
+	s.mu.RLock()
+	start := s.StartTime
+	s.mu.RUnlock()
+	if start.IsZero() || !now.After(start) {
+		return 0
+	}
+	return now.Sub(start)
+}
+
+// ModelCount returns the number of models currently tracked in memory.
+func (s *GatewayState) ModelCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.Models)
+}
+
+// ModelMetrics returns the current RPM, TPM, RPD, and active profile for modelName.
+func (s *GatewayState) ModelMetrics(modelName string) (rpm, tpm, rpd int, profile string, ok bool) {
+	normModel := config.NormalizeModelID(modelName)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	profile = s.CurrentProfile
+	if m := s.Models[normModel]; m != nil {
+		return m.RPM, m.TPM, m.RPD, profile, true
+	}
+	if m := s.Models[modelName]; m != nil {
+		return m.RPM, m.TPM, m.RPD, profile, true
+	}
+	return 0, 0, 0, profile, false
 }
 
 func (s *GatewayState) ensureConfigDeprecatedCapturedLocked() {
@@ -266,216 +382,10 @@ func (s *GatewayState) flagModelIfDeprecatedLocked(modelName string) {
 	s.rebuildDeprecatedModelsLocked()
 }
 
-// SaveDiskState writes gateway metrics to disk atomically with permissions 0600.
-func SaveDiskState(state *GatewayState, stateFile string, loc *time.Location) error {
-	if stateFile == "" {
-		return nil
-	}
-	if loc == nil {
-		loc = time.UTC
-	}
-
-	state.RLock()
-	nowPacific := time.Now().In(loc)
-	todayStr := nowPacific.Format("2006-01-02")
-
-	disk := DiskState{
-		Date:      todayStr,
-		RPDCounts: make(map[string]int),
-		TotalReqs: make(map[string]int),
-		Tokens:    make(map[string]int),
-		Total2xx:  state.Total2xx,
-		Total4xx:  state.Total4xx,
-		Total429:  state.Total429,
-		Total5xx:  state.Total5xx,
-	}
-
-	for name, m := range state.Models {
-		disk.RPDCounts[name] = m.RPD
-		disk.TotalReqs[name] = m.TotalReqs
-		disk.Tokens[name] = m.TotalTokens
-	}
-	state.RUnlock()
-
-	data, err := json.MarshalIndent(disk, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	dir := filepath.Dir(stateFile)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-
-	tmp, err := os.CreateTemp(dir, ".gemtop-state-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer func() {
-		_ = os.Remove(tmpName) // Clean up if rename fails
-	}()
-
-	if err := tmp.Chmod(0600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, stateFile)
-}
-
-// LoadDiskState loads bounded, validated same-day session statistics from ~/.gemtop-state.json.
-// When the persisted file is from a previous Pacific date, it starts with a clean daily slate
-// so stale historical models do not repopulate the dashboard with zero traffic.
-func LoadDiskState(state *GatewayState, stateFile string, loc *time.Location) {
-	if stateFile == "" {
-		return
-	}
-	if loc == nil {
-		loc = time.UTC
-	}
-
-	clean := filepath.Clean(stateFile)
-	dir := filepath.Dir(clean)
-	base := filepath.Base(clean)
-	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
-		return
-	}
-
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return
-	}
-	defer func() { _ = root.Close() }()
-
-	if info, statErr := root.Lstat(base); statErr != nil || !info.Mode().IsRegular() {
-		return
-	}
-	f, err := root.Open(base)
-	if err != nil {
-		return
-	}
-	finfo, statErr := f.Stat()
-	if statErr != nil || !finfo.Mode().IsRegular() {
-		_ = f.Close()
-		return
-	}
-	data, readErr := io.ReadAll(io.LimitReader(f, maxDiskStateBytes+1))
-	_ = f.Close()
-	if readErr != nil || len(data) > maxDiskStateBytes {
-		return
-	}
-
-	var disk DiskState
-	if err := json.Unmarshal(data, &disk); err != nil {
-		return
-	}
-
-	nowPacific := time.Now().In(loc)
-	todayStr := nowPacific.Format("2006-01-02")
-	if disk.Date != todayStr {
-		// Previous Pacific day's state: start fresh instead of reviving stale models.
-		return
-	}
-
-	type restoredModel struct {
-		name   string
-		rpd    int
-		reqs   int
-		tokens int
-	}
-	merged := make(map[string]*restoredModel)
-	for rawName, rpd := range disk.RPDCounts {
-		if rpd <= 0 {
-			continue
-		}
-		if terminal.SanitizeTerminalString(rawName) != rawName {
-			continue
-		}
-		norm := config.NormalizeModelID(rawName)
-		if !config.IsValidModelID(norm) {
-			continue
-		}
-		reqs := max(0, disk.TotalReqs[rawName])
-		toks := max(0, disk.Tokens[rawName])
-		if existing, ok := merged[norm]; ok {
-			existing.rpd += rpd
-			existing.reqs += reqs
-			existing.tokens += toks
-		} else {
-			merged[norm] = &restoredModel{
-				name:   norm,
-				rpd:    rpd,
-				reqs:   reqs,
-				tokens: toks,
-			}
-		}
-	}
-
-	ordered := make([]*restoredModel, 0, len(merged))
-	for _, entry := range merged {
-		ordered = append(ordered, entry)
-	}
-	sort.Slice(ordered, func(i, j int) bool {
-		if ordered[i].tokens != ordered[j].tokens {
-			return ordered[i].tokens > ordered[j].tokens
-		}
-		if ordered[i].rpd != ordered[j].rpd {
-			return ordered[i].rpd > ordered[j].rpd
-		}
-		return ordered[i].name < ordered[j].name
-	})
-	if len(ordered) > maxTrackedModels {
-		ordered = ordered[:maxTrackedModels]
-	}
-
-	state.Lock()
-	defer state.Unlock()
-
-	if state.Models == nil {
-		state.Models = make(map[string]*ModelStats)
-	}
-	state.Total2xx = max(0, disk.Total2xx)
-	state.Total4xx = max(0, disk.Total4xx)
-	state.Total429 = max(0, disk.Total429)
-	state.Total5xx = max(0, disk.Total5xx)
-
-	now := time.Now()
-	for _, entry := range ordered {
-		m, exists := state.Models[entry.name]
-		if !exists {
-			if len(state.Models) >= maxTrackedModels {
-				continue
-			}
-			m = &ModelStats{
-				Name:          entry.name,
-				LastSeen:      now,
-				WindowHistory: make([]RequestSample, 0),
-				History5m:     make([]RequestSample, 0),
-			}
-			state.Models[entry.name] = m
-		}
-		m.RPD = entry.rpd
-		m.TotalReqs = entry.reqs
-		m.TotalTokens = entry.tokens
-		state.flagModelIfDeprecatedLocked(entry.name)
-	}
-}
-
 // Reset clears all tracked models, rolling windows, live-traffic deprecation flags, and gateway
 // status counters (preserving config-level drift warnings), then invokes OnClear outside the mutex.
 func (s *GatewayState) Reset() {
-	s.Lock()
+	s.mu.Lock()
 	s.ensureConfigDeprecatedCapturedLocked()
 	s.Models = make(map[string]*ModelStats)
 	s.Total2xx = 0
@@ -486,45 +396,25 @@ func (s *GatewayState) Reset() {
 	s.Last429RetryIn = 0
 	s.LastClientError = ""
 	s.LastClientTime = time.Time{}
-	s.ScrollOffset = 0
 	s.liveDeprecated = nil
 	s.rebuildDeprecatedModelsLocked()
 	onClear := s.OnClear
-	s.Unlock()
+	s.mu.Unlock()
 
 	if onClear != nil {
 		onClear()
 	}
 }
 
-// CheckPacificMidnightRollover resets daily RPD counters when Pacific date changes.
-func CheckPacificMidnightRollover(state *GatewayState, lastDate *string, loc *time.Location, stateFile string) {
-	if loc == nil {
-		loc = time.UTC
-	}
-	nowPacific := time.Now().In(loc)
-	currentDate := nowPacific.Format("2006-01-02")
-
-	if *lastDate != "" && *lastDate != currentDate {
-		state.Lock()
-		for _, m := range state.Models {
-			m.RPD = 0
-		}
-		state.Unlock()
-		_ = SaveDiskState(state, stateFile, loc)
-	}
-	*lastDate = currentDate
-}
-
 // RecordUpstreamError records a 5xx proxy transport error with sanitized client diagnostic text.
 func (s *GatewayState) RecordUpstreamError(errMsg string) {
-	s.Lock()
+	s.mu.Lock()
 	s.Total5xx++
 	if errMsg != "" {
 		s.LastClientError = SanitizeClientError(errMsg, maxClientErrorRunes)
-		s.LastClientTime = time.Now()
+		s.LastClientTime = s.nowLocked()
 	}
-	s.Unlock()
+	s.mu.Unlock()
 }
 
 // RecordCompletion atomically updates gateway and model metrics for a finished proxy request.
@@ -547,12 +437,12 @@ func (s *GatewayState) RecordCompletionWithSource(source, modelName string, stat
 		cleanModel = "system-or-meta"
 	}
 
-	s.Lock()
+	s.mu.Lock()
 	if s.Models == nil {
 		s.Models = make(map[string]*ModelStats)
 	}
 
-	now := time.Now()
+	now := s.nowLocked()
 
 	switch {
 	case statusCode >= 200 && statusCode < 300:
@@ -661,7 +551,7 @@ func (s *GatewayState) RecordCompletionWithSource(source, modelName string, stat
 
 	onComplete = s.OnCompletion
 	onUsageLog = s.OnUsageLog
-	s.Unlock()
+	s.mu.Unlock()
 
 	if onUsageLog != nil {
 		onUsageLog(logEntry)
@@ -673,8 +563,8 @@ func (s *GatewayState) RecordCompletionWithSource(source, modelName string, stat
 
 // RecalculateWindows refreshes rolling 60-second and 5-minute sliding metrics.
 func (s *GatewayState) RecalculateWindows(now time.Time) {
-	s.Lock()
-	defer s.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.recalculateWindowsLocked(now)
 }
 
@@ -725,11 +615,70 @@ func (s *GatewayState) recalculateWindowsLocked(now time.Time) {
 	}
 }
 
+// DashboardView returns a thread-safe, deep-copied immutable snapshot of GatewayState
+// for lock-free TUI rendering.
+func (s *GatewayState) DashboardView(now time.Time) DashboardSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var depCopy []string
+	if len(s.DeprecatedModels) > 0 {
+		depCopy = append([]string(nil), s.DeprecatedModels...)
+	}
+	var sourcesCopy []string
+	if len(s.Sources) > 0 {
+		sourcesCopy = append([]string(nil), s.Sources...)
+	}
+
+	models := make([]ModelView, 0, len(s.Models))
+	for _, m := range s.Models {
+		var histCopy []RequestSample
+		if len(m.History5m) > 0 {
+			histCopy = append([]RequestSample(nil), m.History5m...)
+		}
+		models = append(models, ModelView{
+			Name:                m.Name,
+			LastSeen:            m.LastSeen,
+			TotalReqs:           m.TotalReqs,
+			TotalTokens:         m.TotalTokens,
+			PromptTokens:        m.PromptTokens,
+			OutputTokens:        m.OutputTokens,
+			ThoughtsTokens:      m.ThoughtsTokens,
+			ToolUsePromptTokens: m.ToolUsePromptTokens,
+			CachedTokens:        m.CachedTokens,
+			RPM:                 m.RPM,
+			TPM:                 m.TPM,
+			RPD:                 m.RPD,
+			ChurnPercent:        m.ChurnPercent,
+			History5m:           histCopy,
+		})
+	}
+
+	_ = now
+	return DashboardSnapshot{
+		Profile:             s.CurrentProfile,
+		TargetHost:          s.TargetHost,
+		Sources:             sourcesCopy,
+		StartTime:           s.StartTime,
+		Total2xx:            s.Total2xx,
+		Total4xx:            s.Total4xx,
+		Total429:            s.Total429,
+		Total5xx:            s.Total5xx,
+		Last429Time:         s.Last429Time,
+		Last429RetryIn:      s.Last429RetryIn,
+		LastClientError:     s.LastClientError,
+		LastClientTime:      s.LastClientTime,
+		HasDeprecatedModels: s.HasDeprecatedModels,
+		DeprecatedModels:    depCopy,
+		Models:              models,
+	}
+}
+
 // Snapshot recalculates rolling windows as of now and returns a thread-safe deep copy
 // of live gateway metrics suitable for JSON serialization.
 func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusSnapshot {
-	s.Lock()
-	defer s.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	s.recalculateWindowsLocked(now)
 

@@ -38,27 +38,33 @@ func TestStatusBadgeFormatting(t *testing.T) {
 }
 
 func TestSparklineGeneration(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	samples := []stats.RequestSample{
-		{Timestamp: time.Now().Add(-10 * time.Second), Tokens: 500},
-		{Timestamp: time.Now().Add(-60 * time.Second), Tokens: 1000},
+		{Timestamp: now.Add(-10 * time.Second), Tokens: 500},
+		{Timestamp: now.Add(-60 * time.Second), Tokens: 1000},
 	}
-	spark := RenderSparkline(samples, 10)
-	if len([]rune(spark)) != 10 {
-		t.Errorf("expected sparkline rune length 10, got %d", len([]rune(spark)))
+	spark := RenderSparklineAt(samples, 10, now)
+	runes := []rune(spark)
+	if len(runes) != 10 {
+		t.Errorf("expected sparkline rune length 10, got %d", len(runes))
+	}
+	// Bucket 9 covers [now-30s, now] (500 tokens); bucket 7 covers [now-90s, now-60s] (1000 tokens -> max '█').
+	if runes[9] == ' ' || runes[7] != '█' {
+		t.Errorf("unexpected deterministic sparkline buckets: %q", spark)
 	}
 }
 
 func TestBoxAlignmentAndWidths(t *testing.T) {
+	now := time.Now()
 	state := &stats.GatewayState{
 		Models:         make(map[string]*stats.ModelStats),
 		CurrentProfile: "free",
-		StartTime:      time.Now().Add(-5 * time.Minute),
-		SortBy:         "tokens",
+		StartTime:      now.Add(-5 * time.Minute),
 	}
 
 	state.Models["gemini-3.8-flash"] = &stats.ModelStats{
 		Name:          "gemini-3.8-flash",
-		LastSeen:      time.Now(),
+		LastSeen:      now,
 		TotalReqs:     42,
 		TotalTokens:   125000,
 		PromptTokens:  100000,
@@ -68,18 +74,20 @@ func TestBoxAlignmentAndWidths(t *testing.T) {
 		TPM:           85000,
 		RPD:           150,
 		ChurnPercent:  12.0,
-		WindowHistory: []stats.RequestSample{{Timestamp: time.Now(), Tokens: 85000}},
-		History5m:     []stats.RequestSample{{Timestamp: time.Now(), Tokens: 85000}},
+		WindowHistory: []stats.RequestSample{{Timestamp: now, Tokens: 85000}},
+		History5m:     []stats.RequestSample{{Timestamp: now, Tokens: 85000}},
 	}
+	snap := state.DashboardView(now)
+	view := NewViewState("tokens").Snapshot()
 
 	screens := []struct {
 		name string
 		text string
 	}{
-		{"EmptyState", RenderEmptyState(state, 8080)},
+		{"EmptyState", RenderEmptyState(snap, 8080)},
 		{"HelpOverlay", RenderHelpOverlay()},
 		{"QuotaOverlay", RenderQuotaOverlay()},
-		{"ActiveDashboard", RenderActiveDashboard(state, 8080)},
+		{"ActiveDashboard", RenderActiveDashboard(snap, view, 8080, 24, now)},
 	}
 
 	for _, sc := range screens {
@@ -105,22 +113,23 @@ func TestVersionBanner(t *testing.T) {
 		t.Errorf("expected config.AppVersionBanner 'v0.10.1-local', got: %s", config.AppVersionBanner)
 	}
 
+	now := time.Now()
 	state := &stats.GatewayState{
 		Models:         make(map[string]*stats.ModelStats),
 		CurrentProfile: "free",
-		StartTime:      time.Now(),
+		StartTime:      now,
 	}
 
-	empty := RenderEmptyState(state, 8080)
+	empty := RenderEmptyState(state.DashboardView(now), 8080)
 	if !strings.Contains(empty, config.AppVersionBanner) {
 		t.Errorf("expected empty state to feature %s banner, got: %s", config.AppVersionBanner, empty)
 	}
 
 	state.Models["gemini-3.8-flash"] = &stats.ModelStats{
 		Name:     "gemini-3.8-flash",
-		LastSeen: time.Now(),
+		LastSeen: now,
 	}
-	active := RenderActiveDashboard(state, 8080)
+	active := RenderActiveDashboard(state.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 24, now)
 	if !strings.Contains(active, config.AppVersionBanner) {
 		t.Errorf("expected active dashboard to feature %s banner, got: %s", config.AppVersionBanner, active)
 	}
@@ -160,8 +169,12 @@ func TestTerminalHeightResponsiveLayout(t *testing.T) {
 		LastSeen:    time.Now(),
 	}
 
+	now := time.Now()
+	snap := state.DashboardView(now)
+	view := NewViewState("tokens").Snapshot()
+
 	// 1. In standard 24-line mode (h = 24):
-	dash24 := RenderActiveDashboard(state, 8080, 24)
+	dash24 := RenderActiveDashboard(snap, view, 8080, 24, now)
 	if !strings.Contains(dash24, "TOP 2 ACTIVE MODELS") {
 		t.Errorf("expected TOP 2 ACTIVE MODELS for h=24, got: %s", dash24)
 	}
@@ -190,7 +203,7 @@ func TestTerminalHeightResponsiveLayout(t *testing.T) {
 	}
 
 	// 2. In expanded mode (h = 30):
-	dash30 := RenderActiveDashboard(state, 8080, 30)
+	dash30 := RenderActiveDashboard(snap, view, 8080, 30, now)
 	if !strings.Contains(dash30, "TOP 3 ACTIVE MODELS") {
 		t.Errorf("expected TOP 3 ACTIVE MODELS for h=30, got: %s", dash30)
 	}
@@ -225,7 +238,8 @@ func TestActiveDashboardLineBudget(t *testing.T) {
 			}
 		}
 
-		out := RenderActiveDashboard(state, 8080, 24)
+		now := time.Now()
+		out := RenderActiveDashboard(state.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 24, now)
 		lines := strings.Split(out, "\n")
 		if len(lines) > 24 {
 			t.Fatalf("with %d models, h=24 produced %d lines (must never exceed 24):\n%s", numModels, len(lines), out)
@@ -297,10 +311,11 @@ func TestPrintPlainLogConcurrentRace(t *testing.T) {
 }
 
 func TestDashboardHeaderTelemetrySources(t *testing.T) {
-	state := stats.NewGatewayState("paid", "tokens", false, nil, 4)
-	state.Sources = []string{"Proxy", "Antigravity"}
+	now := time.Now()
+	state := stats.NewGatewayState("paid", false, nil, 4)
+	state.SetSources([]string{"Proxy", "Antigravity"})
 
-	empty := RenderEmptyState(state, 8080)
+	empty := RenderEmptyState(state.DashboardView(now), 8080)
 	if !strings.Contains(empty, "Sources: Proxy + Antigravity") {
 		t.Errorf("expected Sources: Proxy + Antigravity in empty state:\n%s", empty)
 	}
@@ -312,7 +327,7 @@ func TestDashboardHeaderTelemetrySources(t *testing.T) {
 		PromptTokenCount: 500, CachedContentTokenCount: 250, CandidatesTokenCount: 100, TotalTokenCount: 600,
 	}, true, 0, "")
 
-	dash := RenderActiveDashboard(state, 8080, 24)
+	dash := RenderActiveDashboard(state.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 24, now)
 	if !strings.Contains(dash, "Sources: Proxy + Antigravity") {
 		t.Errorf("expected Sources: Proxy + Antigravity in active dashboard:\n%s", dash)
 	}
@@ -342,14 +357,17 @@ func Test80x24GeometryAndDeprecationWarnings(t *testing.T) {
 		}
 	}
 
+	now := time.Now()
+	view := NewViewState("tokens").Snapshot()
+
 	// 1. Empty state without deprecation.
-	cleanEmpty := stats.NewGatewayState("paid", "tokens", false, nil, 4)
-	outCleanEmpty := RenderEmptyState(cleanEmpty, 8080)
+	cleanEmpty := stats.NewGatewayState("paid", false, nil, 4)
+	outCleanEmpty := RenderEmptyState(cleanEmpty.DashboardView(now), 8080)
 	assertMaxGeometry(t, "EmptyState(clean)", outCleanEmpty, 24, 76)
 
 	// 2. Empty state with single deprecated model + replacement hint.
-	depEmpty := stats.NewGatewayState("paid", "tokens", true, []string{"gemini-4-argon"}, 4)
-	outDepEmpty := RenderEmptyState(depEmpty, 8080)
+	depEmpty := stats.NewGatewayState("paid", true, []string{"gemini-4-argon"}, 4)
+	outDepEmpty := RenderEmptyState(depEmpty.DashboardView(now), 8080)
 	assertMaxGeometry(t, "EmptyState(gemini-4-argon)", outDepEmpty, 24, 76)
 	if !strings.Contains(outDepEmpty, "gemini-4-argon ➔ gemini-4-carbon") {
 		t.Errorf("expected replacement hint 'gemini-4-argon ➔ gemini-4-carbon' in empty state:\n%s", outDepEmpty)
@@ -361,16 +379,15 @@ func Test80x24GeometryAndDeprecationWarnings(t *testing.T) {
 	// 3. Empty state with many deprecated models and oversized profile name.
 	manyDep := stats.NewGatewayState(
 		"enterprise-super-long-custom-profile-identifier-that-exceeds-72-columns-easily",
-		"tokens",
 		true,
 		[]string{"gemini-1.0-pro", "gemini-1.5-flash", "gemini-2.0-flash", "gemini-3.0-flash", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-argon", "gemini-pro"},
 		4,
 	)
-	outManyEmpty := RenderEmptyState(manyDep, 8080)
+	outManyEmpty := RenderEmptyState(manyDep.DashboardView(now), 8080)
 	assertMaxGeometry(t, "EmptyState(manyDep+longProfile)", outManyEmpty, 24, 76)
 
 	// 4. Active dashboard at h=24 and h=30 with live deprecated traffic, Gemini 5+, long model ID, and LastClientError.
-	activeState := stats.NewGatewayState("paid", "tokens", false, nil, 4)
+	activeState := stats.NewGatewayState("paid", false, nil, 4)
 	activeState.RecordCompletion("gemini-4-argon", 200, stats.UsageMetadata{
 		PromptTokenCount: 100, CandidatesTokenCount: 50, TotalTokenCount: 150,
 	}, true, 0, "")
@@ -380,7 +397,8 @@ func Test80x24GeometryAndDeprecationWarnings(t *testing.T) {
 	longModel := "gemini-5-" + strings.Repeat("x", 110)
 	activeState.RecordCompletion(longModel, 404, stats.UsageMetadata{}, false, 0, "404 Not Found (model not found)")
 
-	dash24 := RenderActiveDashboard(activeState, 8080, 24)
+	activeSnap := activeState.DashboardView(now)
+	dash24 := RenderActiveDashboard(activeSnap, view, 8080, 24, now)
 	assertMaxGeometry(t, "ActiveDashboard(h=24,deprecated+long)", dash24, 24, 76)
 	plain24 := StripAnsi(dash24)
 	if !strings.Contains(plain24, "[DEPRECATED]") {
@@ -393,7 +411,7 @@ func Test80x24GeometryAndDeprecationWarnings(t *testing.T) {
 		t.Errorf("expected footer keybindings intact on row <=24 in h=24:\n%s", plain24)
 	}
 
-	dash30 := RenderActiveDashboard(activeState, 8080, 30)
+	dash30 := RenderActiveDashboard(activeSnap, view, 8080, 30, now)
 	assertMaxGeometry(t, "ActiveDashboard(h=30,deprecated+long)", dash30, 0, 76)
 	plain30 := StripAnsi(dash30)
 	if !strings.Contains(plain30, "Model Warning:") || !strings.Contains(plain30, "gemini-4-argon") {
@@ -504,13 +522,12 @@ func TestClampScrollOffset(t *testing.T) {
 }
 
 func TestDashboardViewportScrolling(t *testing.T) {
-	makeState := func(numModels, offset int) *stats.GatewayState {
+	now := time.Now()
+	renderAt := func(numModels, offset, h int) string {
 		st := &stats.GatewayState{
 			Models:         make(map[string]*stats.ModelStats),
 			CurrentProfile: "paid",
-			StartTime:      time.Now().Add(-10 * time.Minute),
-			SortBy:         "tokens",
-			ScrollOffset:   offset,
+			StartTime:      now.Add(-10 * time.Minute),
 		}
 		for i := 1; i <= numModels; i++ {
 			name := "gemini-model-" + strconv.Itoa(i)
@@ -520,14 +537,16 @@ func TestDashboardViewportScrolling(t *testing.T) {
 				RPM:         i,
 				TPM:         i * 1000,
 				RPD:         i * 10,
-				LastSeen:    time.Now(),
+				LastSeen:    now,
 			}
 		}
-		return st
+		vs := NewViewState("tokens")
+		vs.SetScrollOffset(offset)
+		return RenderActiveDashboard(st.DashboardView(now), vs.Snapshot(), 8080, h, now)
 	}
 
 	// 1. Top of list (offset=0, h=24 -> 2 visible out of 5)
-	dashTop := RenderActiveDashboard(makeState(5, 0), 8080, 24)
+	dashTop := renderAt(5, 0, 24)
 	if !strings.Contains(dashTop, "[1-2/5 ↓ j/k]") {
 		t.Errorf("expected top scroll indicator [1-2/5 ↓ j/k], got:\n%s", dashTop)
 	}
@@ -539,7 +558,7 @@ func TestDashboardViewportScrolling(t *testing.T) {
 	}
 
 	// 2. Middle of list (offset=1, h=24 -> #2 and #3)
-	dashMid := RenderActiveDashboard(makeState(5, 1), 8080, 24)
+	dashMid := renderAt(5, 1, 24)
 	if !strings.Contains(dashMid, "[2-3/5 ↑/↓ j/k]") {
 		t.Errorf("expected middle scroll indicator [2-3/5 ↑/↓ j/k], got:\n%s", dashMid)
 	}
@@ -554,7 +573,7 @@ func TestDashboardViewportScrolling(t *testing.T) {
 	}
 
 	// 3. Out-of-bounds offset clamps cleanly to bottom (#4 and #5)
-	dashBottom := RenderActiveDashboard(makeState(5, 99), 8080, 24)
+	dashBottom := renderAt(5, 99, 24)
 	if !strings.Contains(dashBottom, "[4-5/5 ↑ j/k]") {
 		t.Errorf("expected bottom scroll indicator [4-5/5 ↑ j/k], got:\n%s", dashBottom)
 	}
@@ -566,13 +585,13 @@ func TestDashboardViewportScrolling(t *testing.T) {
 	}
 
 	// 4. Negative offset clamps cleanly to top (#1 and #2)
-	dashNeg := RenderActiveDashboard(makeState(5, -3), 8080, 24)
+	dashNeg := renderAt(5, -3, 24)
 	if !strings.Contains(dashNeg, "#1 gemini-model-1") {
 		t.Errorf("expected negative offset to clamp to #1, got:\n%s", dashNeg)
 	}
 
 	// 5. Expanded height h=30 (page size 3) scrolled to bottom (#3, #4, #5)
-	dash30 := RenderActiveDashboard(makeState(5, 2), 8080, 30)
+	dash30 := renderAt(5, 2, 30)
 	if !strings.Contains(dash30, "[3-5/5 ↑ j/k]") {
 		t.Errorf("expected [3-5/5 ↑ j/k] for h=30 at offset 2, got:\n%s", dash30)
 	}
@@ -581,7 +600,7 @@ func TestDashboardViewportScrolling(t *testing.T) {
 	}
 
 	// 6. When all models fit, no scroll indicator is shown
-	dashFit := RenderActiveDashboard(makeState(2, 0), 8080, 24)
+	dashFit := renderAt(2, 0, 24)
 	if strings.Contains(dashFit, "j/k]") {
 		t.Errorf("did not expect scroll indicator when all models fit, got:\n%s", dashFit)
 	}
@@ -591,8 +610,8 @@ func TestHandleKeypressesScrollingAndEscapeSequences(t *testing.T) {
 	state := &stats.GatewayState{
 		Models:         make(map[string]*stats.ModelStats),
 		CurrentProfile: "paid",
-		SortBy:         "tokens",
 	}
+	view := NewViewState("tokens")
 	for i := 1; i <= 5; i++ {
 		name := "model-" + strconv.Itoa(i)
 		state.Models[name] = &stats.ModelStats{Name: name}
@@ -602,74 +621,74 @@ func TestHandleKeypressesScrollingAndEscapeSequences(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		trigger := make(chan struct{}, 16)
-		HandleKeypressesFromReader(bytes.NewReader(input), state, cancel, trigger, func() int { return 2 })
+		HandleKeypressesFromReader(bytes.NewReader(input), state, view, cancel, trigger, func() int { return 2 })
 		_ = ctx
 	}
 
 	// Scroll down twice via j and Down arrow (\x1b[B): 0 -> 1 -> 2
 	runKeys([]byte("j\x1b[B"))
-	if state.ScrollOffset != 2 {
-		t.Fatalf("after j + Down, ScrollOffset = %d; want 2", state.ScrollOffset)
+	if got := view.Snapshot().ScrollOffset; got != 2 {
+		t.Fatalf("after j + Down, ScrollOffset = %d; want 2", got)
 	}
 
 	// Scroll down past max (5 models, pageSize 2 => max offset 3)
 	runKeys([]byte("jjj"))
-	if state.ScrollOffset != 3 {
-		t.Fatalf("after clamping at max, ScrollOffset = %d; want 3", state.ScrollOffset)
+	if got := view.Snapshot().ScrollOffset; got != 3 {
+		t.Fatalf("after clamping at max, ScrollOffset = %d; want 3", got)
 	}
 
 	// Scroll up via Up arrow (\x1b[A) and k: 3 -> 2 -> 1
 	runKeys([]byte("\x1b[Ak"))
-	if state.ScrollOffset != 1 {
-		t.Fatalf("after Up + k, ScrollOffset = %d; want 1", state.ScrollOffset)
+	if got := view.Snapshot().ScrollOffset; got != 1 {
+		t.Fatalf("after Up + k, ScrollOffset = %d; want 1", got)
 	}
 
 	// Right arrow (\x1b[C), Ctrl+Right (\x1b[1;5C), and PageUp (\x1b[5~) must be consumed cleanly and NOT trigger 'c' Clear!
 	runKeys([]byte("\x1b[C\x1b[1;5C\x1b[5~"))
-	if len(state.Models) != 5 {
-		t.Fatalf("non-vertical CSI escape sequences accidentally cleared models: len=%d", len(state.Models))
+	if state.ModelCount() != 5 {
+		t.Fatalf("non-vertical CSI escape sequences accidentally cleared models: len=%d", state.ModelCount())
 	}
 
 	// SS3 application cursor mode (\x1bOB Down, \x1bOA Up): 1 -> 2 -> 1
 	runKeys([]byte("\x1bOB"))
-	if state.ScrollOffset != 2 {
-		t.Fatalf("after SS3 Down (\\x1bOB), ScrollOffset = %d; want 2", state.ScrollOffset)
+	if got := view.Snapshot().ScrollOffset; got != 2 {
+		t.Fatalf("after SS3 Down (\\x1bOB), ScrollOffset = %d; want 2", got)
 	}
 	runKeys([]byte("\x1bOA"))
-	if state.ScrollOffset != 1 {
-		t.Fatalf("after SS3 Up (\\x1bOA), ScrollOffset = %d; want 1", state.ScrollOffset)
+	if got := view.Snapshot().ScrollOffset; got != 1 {
+		t.Fatalf("after SS3 Up (\\x1bOA), ScrollOffset = %d; want 1", got)
 	}
 
 	// Open help overlay ('h'), verify scroll keys do not move offset while overlay is open, then bare Esc closes it.
 	runKeys([]byte("h"))
-	if !state.ShowHelp {
-		t.Fatalf("expected ShowHelp=true after pressing 'h'")
+	if view.Snapshot().ActiveModal != ModalHelp {
+		t.Fatalf("expected ActiveModal=ModalHelp after pressing 'h'")
 	}
 	runKeys([]byte("j"))
-	if state.ScrollOffset != 1 {
-		t.Fatalf("expected ScrollOffset unchanged while Help overlay is open, got %d", state.ScrollOffset)
+	if got := view.Snapshot().ScrollOffset; got != 1 {
+		t.Fatalf("expected ScrollOffset unchanged while Help overlay is open, got %d", got)
 	}
 	runKeys([]byte{27}) // Bare Esc
-	if state.ShowHelp {
+	if view.Snapshot().ActiveModal != ModalNone {
 		t.Fatalf("expected bare Esc to close Help overlay")
 	}
 
 	// Toggle sort ('s') resets scroll offset to 0.
 	runKeys([]byte("s"))
-	if state.SortBy != "requests" || state.ScrollOffset != 0 {
-		t.Fatalf("expected SortBy=requests and ScrollOffset=0 after 's', got sort=%q offset=%d", state.SortBy, state.ScrollOffset)
+	if vs := view.Snapshot(); vs.SortBy != "requests" || vs.ScrollOffset != 0 {
+		t.Fatalf("expected SortBy=requests and ScrollOffset=0 after 's', got sort=%q offset=%d", vs.SortBy, vs.ScrollOffset)
 	}
 
 	// Resizing larger (pageSize 2 -> 3) when scrolled to max offset (3) must move to 1 on the very first Up keypress.
-	state.ScrollOffset = 3
+	view.SetScrollOffset(3)
 	{
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		HandleKeypressesFromReader(bytes.NewReader([]byte("k")), state, cancel, nil, func() int { return 3 })
+		HandleKeypressesFromReader(bytes.NewReader([]byte("k")), state, view, cancel, nil, func() int { return 3 })
 		_ = ctx
 	}
-	if state.ScrollOffset != 1 {
-		t.Fatalf("after resizing pageSize 2->3 and pressing k once from offset 3, ScrollOffset = %d; want 1", state.ScrollOffset)
+	if got := view.Snapshot().ScrollOffset; got != 1 {
+		t.Fatalf("after resizing pageSize 2->3 and pressing k once from offset 3, ScrollOffset = %d; want 1", got)
 	}
 
 	// Ctrl+L (0x0c) triggers an immediate render without mutating state.
@@ -677,7 +696,7 @@ func TestHandleKeypressesScrollingAndEscapeSequences(t *testing.T) {
 	{
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		HandleKeypressesFromReader(bytes.NewReader([]byte{12}), state, cancel, trigger, func() int { return 3 })
+		HandleKeypressesFromReader(bytes.NewReader([]byte{12}), state, view, cancel, trigger, func() int { return 3 })
 		_ = ctx
 	}
 	select {
@@ -689,7 +708,8 @@ func TestHandleKeypressesScrollingAndEscapeSequences(t *testing.T) {
 }
 
 func TestDashboardConcurrentRenderAndScrollRace(t *testing.T) {
-	state := stats.NewGatewayState("paid", "tokens", false, nil, 4)
+	state := stats.NewGatewayState("paid", false, nil, 4)
+	view := NewViewState("tokens")
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 
@@ -727,7 +747,7 @@ func TestDashboardConcurrentRenderAndScrollRace(t *testing.T) {
 			case <-stop:
 				return
 			default:
-				HandleKeypressesFromReader(bytes.NewReader(keys), state, cancel, nil, func() int { return 2 })
+				HandleKeypressesFromReader(bytes.NewReader(keys), state, view, cancel, nil, func() int { return 2 })
 				_ = ctx
 			}
 		}
@@ -746,7 +766,8 @@ func TestDashboardConcurrentRenderAndScrollRace(t *testing.T) {
 				if i%2 == 1 {
 					h = 30
 				}
-				out := RenderActiveDashboard(state, 8080, h)
+				now := time.Now()
+				out := RenderActiveDashboard(state.DashboardView(now), view.Snapshot(), 8080, h, now)
 				if h == 24 && len(strings.Split(out, "\n")) > 24 {
 					t.Errorf("concurrent h=24 render exceeded 24 lines")
 					return
@@ -771,10 +792,12 @@ func TestRenderSparklineNonPositiveBuckets(t *testing.T) {
 }
 
 func TestRenderConfiguredTargetHost(t *testing.T) {
-	state := stats.NewGatewayState("paid", "tokens", false, nil, 4)
-	state.TargetHost = "proxy.internal:8443"
+	now := time.Now()
+	state := stats.NewGatewayState("paid", false, nil, 4)
+	state.SetTargetHost("proxy.internal:8443")
+	view := NewViewState("tokens").Snapshot()
 
-	empty := RenderEmptyState(state, 8080)
+	empty := RenderEmptyState(state.DashboardView(now), 8080)
 	if !strings.Contains(empty, "http://localhost:8080 ➔ proxy.internal:8443") {
 		t.Errorf("expected custom TargetHost in empty state, got:\n%s", empty)
 	}
@@ -785,7 +808,7 @@ func TestRenderConfiguredTargetHost(t *testing.T) {
 	}
 
 	state.RecordCompletion("gemini-4-neon", 200, stats.UsageMetadata{PromptTokenCount: 10, CandidatesTokenCount: 5, TotalTokenCount: 15}, true, 0, "")
-	active := RenderActiveDashboard(state, 8080, 24)
+	active := RenderActiveDashboard(state.DashboardView(now), view, 8080, 24, now)
 	if !strings.Contains(active, "http://localhost:8080 ➔ proxy.internal:8443") {
 		t.Errorf("expected custom TargetHost in active dashboard, got:\n%s", active)
 	}
@@ -794,8 +817,8 @@ func TestRenderConfiguredTargetHost(t *testing.T) {
 	}
 
 	// Control characters in TargetHost must be sanitized.
-	state.TargetHost = "evil\x1b[31m.example.com"
-	sanitized := RenderActiveDashboard(state, 8080, 24)
+	state.SetTargetHost("evil\x1b[31m.example.com")
+	sanitized := RenderActiveDashboard(state.DashboardView(now), view, 8080, 24, now)
 	if strings.Contains(sanitized, "\x1b[31m.example.com") {
 		t.Errorf("expected ANSI sequence in TargetHost to be sanitized")
 	}

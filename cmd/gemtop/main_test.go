@@ -413,7 +413,7 @@ func TestGatewayInternalStatusEndpoint(t *testing.T) {
 }
 
 func TestGatewayHandlerConcurrentStatusHealthAndTraffic(t *testing.T) {
-	state := stats.NewGatewayState("paid", "tokens", false, nil, 4)
+	state := stats.NewGatewayState("paid", false, nil, 4)
 	downstream := http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
 		rw.WriteHeader(http.StatusOK)
 	})

@@ -136,7 +136,7 @@ func TestUsageLoggerConcurrentGatewayState(t *testing.T) {
 	}
 	defer func() { _ = logger.Close() }()
 
-	state := NewGatewayState("paid", "tokens", false, nil, 4)
+	state := NewGatewayState("paid", false, nil, 4)
 	state.OnUsageLog = func(entry UsageLogEntry) {
 		if err := logger.Write(entry); err != nil {
 			t.Errorf("Write failed: %v", err)

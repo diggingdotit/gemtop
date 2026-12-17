@@ -117,11 +117,11 @@ func TestPacificMidnightRollover(t *testing.T) {
 	lastDate := "2026-10-08" // Old date
 	CheckPacificMidnightRollover(state, &lastDate, loc, stateFile)
 
-	state.RLock()
+	state.mu.RLock()
 	if state.Models["gemini-3.8-flash"].RPD != 0 {
 		t.Errorf("expected RPD reset to 0 after rollover, got %d", state.Models["gemini-3.8-flash"].RPD)
 	}
-	state.RUnlock()
+	state.mu.RUnlock()
 }
 
 func TestStorageDurabilityWithSync(t *testing.T) {
@@ -324,7 +324,7 @@ func TestGatewayStateSnapshot(t *testing.T) {
 }
 
 func TestRecordCompletionThinkingAndToolUseTokens(t *testing.T) {
-	state := NewGatewayState("paid", "tokens", false, nil, 4)
+	state := NewGatewayState("paid", false, nil, 4)
 
 	// 1. Thinking + tool-use prompt tokens with explicit TotalTokenCount.
 	state.RecordCompletion("gemini-5.2-pro-thinking", 200, UsageMetadata{
@@ -373,7 +373,7 @@ func TestRecordCompletionThinkingAndToolUseTokens(t *testing.T) {
 
 func TestLiveTrafficDeprecationAndReset(t *testing.T) {
 	// 1. Zero-config mode: starts clean, Gemini 5+ stays clean, deprecated traffic flags warning, Reset() clears it.
-	zeroCfgState := NewGatewayState("paid", "tokens", false, nil, 4)
+	zeroCfgState := NewGatewayState("paid", false, nil, 4)
 	zeroCfgState.RecordCompletion("gemini-5-ultra", 200, UsageMetadata{TotalTokenCount: 50}, true, 0, "")
 	if zeroCfgState.HasDeprecatedModels || len(zeroCfgState.DeprecatedModels) != 0 {
 		t.Fatalf("expected gemini-5-ultra NOT to flag deprecation: has=%v models=%v",
@@ -402,7 +402,7 @@ func TestLiveTrafficDeprecationAndReset(t *testing.T) {
 	}
 
 	// 2. Config-drift mode: Reset() clears live-traffic deprecated models while preserving config-level drift models.
-	cfgState := NewGatewayState("paid", "tokens", true, []string{"gemini-1.5-flash"}, 4)
+	cfgState := NewGatewayState("paid", true, []string{"gemini-1.5-flash"}, 4)
 	cfgState.RecordCompletion("gemini-4-argon", 200, UsageMetadata{TotalTokenCount: 10}, true, 0, "")
 	wantCombined := []string{"gemini-1.5-flash", "gemini-4-argon"}
 	if !reflect.DeepEqual(cfgState.DeprecatedModels, wantCombined) {
@@ -439,7 +439,7 @@ func TestLoadDiskStateBoundsNormalizationAndSanitization(t *testing.T) {
 	if err := os.WriteFile(hugeFile, hugePayload, 0600); err != nil {
 		t.Fatalf("failed to write huge state file: %v", err)
 	}
-	hugeState := NewGatewayState("paid", "tokens", false, nil, 4)
+	hugeState := NewGatewayState("paid", false, nil, 4)
 	LoadDiskState(hugeState, hugeFile, loc)
 	if len(hugeState.Models) != 0 {
 		t.Errorf("expected oversized state file to be ignored, got %d models", len(hugeState.Models))
@@ -478,7 +478,7 @@ func TestLoadDiskStateBoundsNormalizationAndSanitization(t *testing.T) {
 		t.Fatalf("failed to write norm state file: %v", err)
 	}
 
-	loaded := NewGatewayState("paid", "tokens", false, nil, 4)
+	loaded := NewGatewayState("paid", false, nil, 4)
 	LoadDiskState(loaded, normFile, loc)
 
 	if len(loaded.Models) != maxTrackedModels {
@@ -503,7 +503,7 @@ func TestLoadDiskStateBoundsNormalizationAndSanitization(t *testing.T) {
 }
 
 func TestSnapshotRetryDecayAndToolUseTokens(t *testing.T) {
-	state := NewGatewayState("paid", "tokens", false, nil, 4)
+	state := NewGatewayState("paid", false, nil, 4)
 
 	state.RecordCompletion("gemini-4-carbon", 200, UsageMetadata{
 		PromptTokenCount:        100,
@@ -514,9 +514,9 @@ func TestSnapshotRetryDecayAndToolUseTokens(t *testing.T) {
 	}, true, 0, "")
 	state.RecordCompletion("gemini-4-neon", 429, UsageMetadata{}, false, 15*time.Second, "429 Too Many Requests")
 
-	state.RLock()
+	state.mu.RLock()
 	t429 := state.Last429Time
-	state.RUnlock()
+	state.mu.RUnlock()
 
 	snapMid := state.Snapshot(t429.Add(5*time.Second), "0.10.1", 8080)
 	if snapMid.Last429RetryIn != 10 {
@@ -542,5 +542,81 @@ func TestSnapshotRetryDecayAndToolUseTokens(t *testing.T) {
 	snapLongAfter := state.Snapshot(t429.Add(2*time.Minute), "0.10.1", 8080)
 	if snapLongAfter.Last429RetryIn != 0 {
 		t.Errorf("Last429RetryIn at +2m = %d; want 0", snapLongAfter.Last429RetryIn)
+	}
+}
+
+func TestGatewayStateDeterministicClockAndDashboardView(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	state := NewGatewayState("paid", false, nil, 4)
+	state.SetClock(func() time.Time { return now })
+	state.SetTargetHost("proxy.internal:8443")
+	state.SetSources([]string{"Proxy", "Antigravity"})
+
+	state.RecordCompletion("gemini-4-neon", 200, UsageMetadata{
+		PromptTokenCount:     100,
+		CandidatesTokenCount: 50,
+		TotalTokenCount:      150,
+	}, true, 0, "")
+
+	view := state.DashboardView(now)
+	if view.Profile != "paid" || view.TargetHost != "proxy.internal:8443" || len(view.Sources) != 2 {
+		t.Fatalf("unexpected DashboardView metadata: %+v", view)
+	}
+	if len(view.Models) != 1 || view.Models[0].RPM != 1 || view.Models[0].TotalTokens != 150 {
+		t.Fatalf("unexpected DashboardView models: %+v", view.Models)
+	}
+	if !view.Models[0].LastSeen.Equal(now) {
+		t.Errorf("LastSeen = %v; want %v", view.Models[0].LastSeen, now)
+	}
+
+	// Mutating the snapshot slice must not affect GatewayState internals.
+	view.Sources[0] = "MUTATED"
+	view.Models[0].History5m[0].Tokens = 999999
+	view2 := state.DashboardView(now)
+	if view2.Sources[0] != "Proxy" {
+		t.Errorf("DashboardView Sources not deep-copied: got %q", view2.Sources[0])
+	}
+	if view2.Models[0].History5m[0].Tokens != 150 {
+		t.Errorf("DashboardView History5m not deep-copied: got %d", view2.Models[0].History5m[0].Tokens)
+	}
+
+	// Advance deterministic clock past 60s window and verify RPM/TPM decay to 0.
+	now = now.Add(61 * time.Second)
+	state.RecalculateWindows(now)
+	rpm, tpm, rpd, prof, ok := state.ModelMetrics("gemini-4-neon")
+	if !ok || prof != "paid" || rpm != 0 || tpm != 0 || rpd != 1 {
+		t.Errorf("unexpected metrics after 61s: ok=%v prof=%q rpm=%d tpm=%d rpd=%d", ok, prof, rpm, tpm, rpd)
+	}
+}
+
+func TestStateStoreMidnightRolloverDeterministic(t *testing.T) {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		loc = time.FixedZone("PST", -8*3600)
+	}
+	tmpFile := filepath.Join(t.TempDir(), "state.json")
+
+	clock := time.Date(2026, 12, 16, 23, 59, 50, 0, loc)
+	store := NewStateStore(tmpFile, loc)
+	store.SetClock(func() time.Time { return clock })
+
+	state := NewGatewayState("paid", false, nil, 4)
+	state.SetClock(func() time.Time { return clock })
+	state.RecordCompletion("gemini-4-carbon", 200, UsageMetadata{TotalTokenCount: 40}, true, 0, "")
+
+	lastDate := clock.Format("2006-01-02")
+	store.CheckMidnightRollover(state, &lastDate)
+	if _, _, rpd, _, _ := state.ModelMetrics("gemini-4-carbon"); rpd != 1 {
+		t.Fatalf("expected RPD=1 before midnight, got %d", rpd)
+	}
+
+	// Advance 20 seconds across Pacific midnight into 2026-12-17.
+	clock = clock.Add(20 * time.Second)
+	store.CheckMidnightRollover(state, &lastDate)
+	if lastDate != "2026-12-17" {
+		t.Errorf("lastDate = %q; want 2026-12-17", lastDate)
+	}
+	if _, _, rpd, _, _ := state.ModelMetrics("gemini-4-carbon"); rpd != 0 {
+		t.Errorf("expected RPD reset to 0 across midnight, got %d", rpd)
 	}
 }

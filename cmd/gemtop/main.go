@@ -246,14 +246,7 @@ func newGatewayHandler(proxyHandler http.Handler, allowedHosts []string, state *
 			}
 			var uptimeSec int64
 			if state != nil {
-				state.RLock()
-				startTime := state.StartTime
-				state.RUnlock()
-				if !startTime.IsZero() {
-					if elapsed := time.Since(startTime); elapsed > 0 {
-						uptimeSec = int64(elapsed.Seconds())
-					}
-				}
+				uptimeSec = int64(state.Uptime(time.Now()).Seconds())
 			}
 			writeLocalJSON(rw, req, origin, healthResponse{
 				Status:        "ok",
@@ -435,21 +428,23 @@ func main() {
 		sortByMetric = cfg.DefaultSortBy
 	}
 
-	gatewayState := stats.NewGatewayState(activeProfile, sortByMetric, driftDetected, driftLegacyModels, driftBaselineMajor)
+	gatewayState := stats.NewGatewayState(activeProfile, driftDetected, driftLegacyModels, driftBaselineMajor)
+	viewState := tui.NewViewState(sortByMetric)
+	stateStore := stats.NewStateStore(stateFilePath, pacificLoc)
 
 	watchAntigravity := cfg.WatchAntigravity || *flagWatchAntigravity
 	if watchAntigravity {
-		gatewayState.Sources = []string{"Proxy", "Antigravity"}
+		gatewayState.SetSources([]string{"Proxy", "Antigravity"})
 	}
 
 	gatewayState.OnClear = func() {
-		_ = stats.SaveDiskState(gatewayState, stateFilePath, pacificLoc)
+		_ = stateStore.Save(gatewayState)
 	}
 
 	if *flagResetState {
-		_ = stats.SaveDiskState(gatewayState, stateFilePath, pacificLoc)
+		_ = stateStore.Save(gatewayState)
 	} else {
-		stats.LoadDiskState(gatewayState, stateFilePath, pacificLoc)
+		stateStore.Load(gatewayState)
 	}
 
 	if *flagPlain {
@@ -462,7 +457,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("%v", err)
 	}
-	gatewayState.TargetHost = targetURL.Host
+	gatewayState.SetTargetHost(targetURL.Host)
 
 	usageLogRaw := cfg.UsageLog
 	if *flagUsageLog != "" {
@@ -546,7 +541,7 @@ func main() {
 			defer terminal.RestoreTerminal()
 			defer terminal.RecoverWithTerminalRestore("main loop", nil)
 			fmt.Print("\033[?1049h\033[?25l") // Enter alternate screen buffer and hide cursor.
-			go tui.HandleKeypresses(gatewayState, cancel, triggerRender)
+			go tui.HandleKeypresses(gatewayState, viewState, cancel, triggerRender)
 		}
 	}
 
@@ -567,7 +562,7 @@ func main() {
 		fmt.Print("\033[2J\033[H")
 	}
 
-	renderScreen := func() {
+	renderScreen := func(now time.Time) {
 		if *flagPlain {
 			return
 		}
@@ -578,21 +573,20 @@ func main() {
 			return
 		}
 
-		gatewayState.RLock()
-		showHelp := gatewayState.ShowHelp
-		showQuotas := gatewayState.ShowQuotas
-		modelCount := len(gatewayState.Models)
-		gatewayState.RUnlock()
-
+		vs := viewState.Snapshot()
 		var output string
-		if showQuotas {
+		switch vs.ActiveModal {
+		case tui.ModalQuotas:
 			output = tui.RenderQuotaOverlay()
-		} else if showHelp {
+		case tui.ModalHelp:
 			output = tui.RenderHelpOverlay()
-		} else if modelCount == 0 {
-			output = tui.RenderEmptyState(gatewayState, port)
-		} else {
-			output = tui.RenderActiveDashboard(gatewayState, port, h)
+		default:
+			dashSnap := gatewayState.DashboardView(now)
+			if len(dashSnap.Models) == 0 {
+				output = tui.RenderEmptyState(dashSnap, port)
+			} else {
+				output = tui.RenderActiveDashboard(dashSnap, vs, port, h, now)
+			}
 		}
 
 		fmt.Print("\033[H" + tui.FormatScreen(output))
@@ -608,7 +602,7 @@ func main() {
 			if usageLogger != nil {
 				_ = usageLogger.Close()
 			}
-			_ = stats.SaveDiskState(gatewayState, stateFilePath, pacificLoc)
+			_ = stateStore.Save(gatewayState)
 			if err := config.EnsureSecureConfigPermissions(*flagConfigFile); err != nil {
 				log.Printf("warning: secure config permissions check: %v", err)
 			}
@@ -619,24 +613,20 @@ func main() {
 			return
 
 		case <-flushTicker.C:
-			_ = stats.SaveDiskState(gatewayState, stateFilePath, pacificLoc)
+			_ = stateStore.Save(gatewayState)
 
 		case <-triggerRender:
-			renderScreen()
+			renderScreen(time.Now())
 
 		case now := <-ticker.C:
-			stats.CheckPacificMidnightRollover(gatewayState, &lastPacificDate, pacificLoc, stateFilePath)
+			stateStore.CheckMidnightRollover(gatewayState, &lastPacificDate)
 			gatewayState.RecalculateWindows(now)
 
-			gatewayState.RLock()
-			isPaused := gatewayState.IsPaused
-			gatewayState.RUnlock()
-
-			if isPaused && !firstRender {
+			if viewState.Snapshot().IsPaused && !firstRender {
 				continue
 			}
 			firstRender = false
-			renderScreen()
+			renderScreen(now)
 		}
 	}
 }

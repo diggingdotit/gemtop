@@ -1,0 +1,315 @@
+package stats
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"gemtop/internal/config"
+	"gemtop/internal/terminal"
+)
+
+// DiskState defines the JSON schema for atomic state persistence in ~/.gemtop-state.json.
+type DiskState struct {
+	Date      string         `json:"date"` // YYYY-MM-DD in Pacific Time.
+	RPDCounts map[string]int `json:"rpdCounts"`
+	TotalReqs map[string]int `json:"totalReqs"`
+	Tokens    map[string]int `json:"tokens"`
+	Total2xx  int            `json:"total2xx"`
+	Total4xx  int            `json:"total4xx"`
+	Total429  int            `json:"total429"`
+	Total5xx  int            `json:"total5xx"`
+}
+
+// StateStore manages atomic 0600 disk persistence and Pacific midnight rollover for GatewayState.
+type StateStore struct {
+	path  string
+	loc   *time.Location
+	nowFn func() time.Time
+}
+
+// NewStateStore constructs a StateStore writing to path and evaluating daily rollovers in loc.
+func NewStateStore(path string, loc *time.Location) *StateStore {
+	if loc == nil {
+		loc = time.UTC
+	}
+	return &StateStore{
+		path:  path,
+		loc:   loc,
+		nowFn: time.Now,
+	}
+}
+
+// SetClock overrides the clock used by StateStore (primarily for deterministic testing).
+func (st *StateStore) SetClock(fn func() time.Time) {
+	if fn == nil {
+		st.nowFn = time.Now
+		return
+	}
+	st.nowFn = fn
+}
+
+func (st *StateStore) now() time.Time {
+	if st != nil && st.nowFn != nil {
+		return st.nowFn()
+	}
+	return time.Now()
+}
+
+// Save writes gateway metrics to disk atomically with permissions 0600.
+func (st *StateStore) Save(state *GatewayState) error {
+	if st == nil || st.path == "" || state == nil {
+		return nil
+	}
+	loc := st.loc
+	if loc == nil {
+		loc = time.UTC
+	}
+
+	nowPacific := st.now().In(loc)
+	todayStr := nowPacific.Format("2006-01-02")
+
+	state.mu.RLock()
+	disk := DiskState{
+		Date:      todayStr,
+		RPDCounts: make(map[string]int, len(state.Models)),
+		TotalReqs: make(map[string]int, len(state.Models)),
+		Tokens:    make(map[string]int, len(state.Models)),
+		Total2xx:  state.Total2xx,
+		Total4xx:  state.Total4xx,
+		Total429:  state.Total429,
+		Total5xx:  state.Total5xx,
+	}
+	for name, m := range state.Models {
+		disk.RPDCounts[name] = m.RPD
+		disk.TotalReqs[name] = m.TotalReqs
+		disk.Tokens[name] = m.TotalTokens
+	}
+	state.mu.RUnlock()
+
+	data, err := json.MarshalIndent(disk, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	dir := filepath.Dir(st.path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+
+	tmp, err := os.CreateTemp(dir, ".gemtop-state-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		_ = os.Remove(tmpName) // Clean up if rename fails.
+	}()
+
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, st.path)
+}
+
+// Load reads bounded, validated same-day session statistics from disk into state.
+// When the persisted file is from a previous Pacific date, it starts with a clean daily slate
+// so stale historical models do not repopulate the dashboard with zero traffic.
+func (st *StateStore) Load(state *GatewayState) {
+	if st == nil || st.path == "" || state == nil {
+		return
+	}
+	loc := st.loc
+	if loc == nil {
+		loc = time.UTC
+	}
+
+	clean := filepath.Clean(st.path)
+	dir := filepath.Dir(clean)
+	base := filepath.Base(clean)
+	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
+		return
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+
+	if info, statErr := root.Lstat(base); statErr != nil || !info.Mode().IsRegular() {
+		return
+	}
+	f, err := root.Open(base)
+	if err != nil {
+		return
+	}
+	finfo, statErr := f.Stat()
+	if statErr != nil || !finfo.Mode().IsRegular() {
+		_ = f.Close()
+		return
+	}
+	data, readErr := io.ReadAll(io.LimitReader(f, maxDiskStateBytes+1))
+	_ = f.Close()
+	if readErr != nil || len(data) > maxDiskStateBytes {
+		return
+	}
+
+	var disk DiskState
+	if err := json.Unmarshal(data, &disk); err != nil {
+		return
+	}
+
+	now := st.now()
+	todayStr := now.In(loc).Format("2006-01-02")
+	if disk.Date != todayStr {
+		// Previous Pacific day's state: start fresh instead of reviving stale models.
+		return
+	}
+
+	type restoredModel struct {
+		name   string
+		rpd    int
+		reqs   int
+		tokens int
+	}
+	merged := make(map[string]*restoredModel)
+	for rawName, rpd := range disk.RPDCounts {
+		if rpd <= 0 {
+			continue
+		}
+		if terminal.SanitizeTerminalString(rawName) != rawName {
+			continue
+		}
+		norm := config.NormalizeModelID(rawName)
+		if !config.IsValidModelID(norm) {
+			continue
+		}
+		reqs := max(0, disk.TotalReqs[rawName])
+		toks := max(0, disk.Tokens[rawName])
+		if existing, ok := merged[norm]; ok {
+			existing.rpd += rpd
+			existing.reqs += reqs
+			existing.tokens += toks
+		} else {
+			merged[norm] = &restoredModel{
+				name:   norm,
+				rpd:    rpd,
+				reqs:   reqs,
+				tokens: toks,
+			}
+		}
+	}
+
+	ordered := make([]*restoredModel, 0, len(merged))
+	for _, entry := range merged {
+		ordered = append(ordered, entry)
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].tokens != ordered[j].tokens {
+			return ordered[i].tokens > ordered[j].tokens
+		}
+		if ordered[i].rpd != ordered[j].rpd {
+			return ordered[i].rpd > ordered[j].rpd
+		}
+		return ordered[i].name < ordered[j].name
+	})
+	if len(ordered) > maxTrackedModels {
+		ordered = ordered[:maxTrackedModels]
+	}
+
+	state.mu.Lock()
+	defer state.mu.Unlock()
+
+	if state.Models == nil {
+		state.Models = make(map[string]*ModelStats)
+	}
+	state.Total2xx = max(0, disk.Total2xx)
+	state.Total4xx = max(0, disk.Total4xx)
+	state.Total429 = max(0, disk.Total429)
+	state.Total5xx = max(0, disk.Total5xx)
+
+	for _, entry := range ordered {
+		m, exists := state.Models[entry.name]
+		if !exists {
+			if len(state.Models) >= maxTrackedModels {
+				continue
+			}
+			m = &ModelStats{
+				Name:          entry.name,
+				LastSeen:      now,
+				WindowHistory: make([]RequestSample, 0),
+				History5m:     make([]RequestSample, 0),
+			}
+			state.Models[entry.name] = m
+		}
+		m.RPD = entry.rpd
+		m.TotalReqs = entry.reqs
+		m.TotalTokens = entry.tokens
+		state.flagModelIfDeprecatedLocked(entry.name)
+	}
+}
+
+// CheckMidnightRollover resets daily RPD counters and flushes state when the configured timezone date changes.
+func (st *StateStore) CheckMidnightRollover(state *GatewayState, lastDate *string) {
+	if st == nil || state == nil || lastDate == nil {
+		return
+	}
+	loc := st.loc
+	if loc == nil {
+		loc = time.UTC
+	}
+	currentDate := st.now().In(loc).Format("2006-01-02")
+
+	if *lastDate != "" && *lastDate != currentDate {
+		state.mu.Lock()
+		for _, m := range state.Models {
+			m.RPD = 0
+		}
+		state.mu.Unlock()
+		_ = st.Save(state)
+	}
+	*lastDate = currentDate
+}
+
+// SaveDiskState writes gateway metrics to disk atomically with permissions 0600.
+func SaveDiskState(state *GatewayState, stateFile string, loc *time.Location) error {
+	st := NewStateStore(stateFile, loc)
+	if state != nil && state.nowFn != nil {
+		st.SetClock(state.nowFn)
+	}
+	return st.Save(state)
+}
+
+// LoadDiskState loads bounded, validated same-day session statistics from stateFile.
+func LoadDiskState(state *GatewayState, stateFile string, loc *time.Location) {
+	st := NewStateStore(stateFile, loc)
+	if state != nil && state.nowFn != nil {
+		st.SetClock(state.nowFn)
+	}
+	st.Load(state)
+}
+
+// CheckPacificMidnightRollover resets daily RPD counters when Pacific date changes.
+func CheckPacificMidnightRollover(state *GatewayState, lastDate *string, loc *time.Location, stateFile string) {
+	st := NewStateStore(stateFile, loc)
+	if state != nil && state.nowFn != nil {
+		st.SetClock(state.nowFn)
+	}
+	st.CheckMidnightRollover(state, lastDate)
+}

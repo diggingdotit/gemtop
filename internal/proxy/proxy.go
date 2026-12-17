@@ -53,9 +53,7 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *st
 			// inject key from active profile, appConfig, or ambient environment variables ONLY for safe local non-cross-origin requests.
 			if r.In.URL.Query().Get("key") == "" && r.In.Header.Get("x-goog-api-key") == "" && r.In.Header.Get("Authorization") == "" {
 				if IsAllowedOrigin(r.In.Header.Get("Origin")) && r.In.Header.Get("Sec-Fetch-Site") != "cross-site" {
-					state.RLock()
-					activeProfile := state.CurrentProfile
-					state.RUnlock()
+					activeProfile := state.ActiveProfile()
 
 					keyToInject := ""
 					if getKey != nil {

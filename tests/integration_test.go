@@ -25,9 +25,8 @@ func waitForCompletedRequests(t *testing.T, state *stats.GatewayState, want int)
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		state.RLock()
-		got := state.Total2xx + state.Total4xx + state.Total5xx
-		state.RUnlock()
+		snap := state.Snapshot(time.Now(), "test", 8080)
+		got := snap.StatusCounts.Total2xx + snap.StatusCounts.Total4xx + snap.StatusCounts.Total5xx
 		if got >= want {
 			return
 		}
@@ -107,7 +106,6 @@ func TestE2EProxyPipeline(t *testing.T) {
 	state := &stats.GatewayState{
 		Models:         make(map[string]*stats.ModelStats),
 		StartTime:      time.Now(),
-		SortBy:         "tokens",
 		CurrentProfile: "paid",
 	}
 
@@ -156,26 +154,16 @@ func TestE2EProxyPipeline(t *testing.T) {
 
 	// Verify model stats for gemini-3.8-flash
 	waitForCompletedRequests(t, state, 1)
-	state.RLock()
-	mFlash := state.Models["gemini-3.8-flash"]
-	var flashReqs, flashRPD, flashTotal, flashPrompt, flashOut, flashCached int
-	if mFlash != nil {
-		flashReqs = mFlash.TotalReqs
-		flashRPD = mFlash.RPD
-		flashTotal = mFlash.TotalTokens
-		flashPrompt = mFlash.PromptTokens
-		flashOut = mFlash.OutputTokens
-		flashCached = mFlash.CachedTokens
-	}
-	state.RUnlock()
-	if mFlash == nil {
+	snap1 := state.Snapshot(time.Now(), "test", 8080)
+	mFlash, okFlash := snap1.Models["gemini-3.8-flash"]
+	if !okFlash {
 		t.Fatalf("expected gemini-3.8-flash to be recorded in state")
 	}
-	if flashReqs != 1 || flashRPD != 1 {
-		t.Errorf("expected 1 req and 1 RPD, got reqs=%d rpd=%d", flashReqs, flashRPD)
+	if mFlash.TotalReqs != 1 || mFlash.RPD != 1 {
+		t.Errorf("expected 1 req and 1 RPD, got reqs=%d rpd=%d", mFlash.TotalReqs, mFlash.RPD)
 	}
-	if flashTotal != 200 || flashPrompt != 150 || flashOut != 50 || flashCached != 25 {
-		t.Errorf("token accounting mismatch: total=%d prompt=%d out=%d cached=%d", flashTotal, flashPrompt, flashOut, flashCached)
+	if mFlash.TotalTokens != 200 || mFlash.PromptTokens != 150 || mFlash.OutputTokens != 50 || mFlash.CachedTokens != 25 {
+		t.Errorf("token accounting mismatch: total=%d prompt=%d out=%d cached=%d", mFlash.TotalTokens, mFlash.PromptTokens, mFlash.OutputTokens, mFlash.CachedTokens)
 	}
 
 	// 2. Test SSE streaming streamGenerateContent with active model gemini-3.1-pro-preview
@@ -193,21 +181,13 @@ func TestE2EProxyPipeline(t *testing.T) {
 
 	// Verify model stats for gemini-3.1-pro-preview
 	waitForCompletedRequests(t, state, 2)
-	state.RLock()
-	mPro := state.Models["gemini-3.1-pro-preview"]
-	var proReqs, proTotal, proPrompt, proOut int
-	if mPro != nil {
-		proReqs = mPro.TotalReqs
-		proTotal = mPro.TotalTokens
-		proPrompt = mPro.PromptTokens
-		proOut = mPro.OutputTokens
-	}
-	state.RUnlock()
-	if mPro == nil {
+	snap2 := state.Snapshot(time.Now(), "test", 8080)
+	mPro, okPro := snap2.Models["gemini-3.1-pro-preview"]
+	if !okPro {
 		t.Fatalf("expected gemini-3.1-pro-preview to be recorded in state")
 	}
-	if proReqs != 1 || proTotal != 400 || proPrompt != 300 || proOut != 100 {
-		t.Errorf("pro token accounting mismatch: reqs=%d total=%d prompt=%d out=%d", proReqs, proTotal, proPrompt, proOut)
+	if mPro.TotalReqs != 1 || mPro.TotalTokens != 400 || mPro.PromptTokens != 300 || mPro.OutputTokens != 100 {
+		t.Errorf("pro token accounting mismatch: reqs=%d total=%d prompt=%d out=%d", mPro.TotalReqs, mPro.TotalTokens, mPro.PromptTokens, mPro.OutputTokens)
 	}
 
 	// 3. Test decoupled accounting with active model gemini-3.5-flash-lite (countTokens: increments requests, 0 tokens)
@@ -220,19 +200,13 @@ func TestE2EProxyPipeline(t *testing.T) {
 	_ = resp3.Body.Close()
 
 	waitForCompletedRequests(t, state, 3)
-	state.RLock()
-	m2Flash := state.Models["gemini-3.5-flash-lite"]
-	var liteReqs, liteTotal int
-	if m2Flash != nil {
-		liteReqs = m2Flash.TotalReqs
-		liteTotal = m2Flash.TotalTokens
-	}
-	state.RUnlock()
-	if m2Flash == nil {
+	snap3 := state.Snapshot(time.Now(), "test", 8080)
+	m2Flash, okLite := snap3.Models["gemini-3.5-flash-lite"]
+	if !okLite {
 		t.Fatalf("expected gemini-3.5-flash-lite to be recorded")
 	}
-	if liteReqs != 1 || liteTotal != 0 {
-		t.Errorf("decoupled accounting rule violated: TotalReqs=%d, TotalTokens=%d", liteReqs, liteTotal)
+	if m2Flash.TotalReqs != 1 || m2Flash.TotalTokens != 0 {
+		t.Errorf("decoupled accounting rule violated: TotalReqs=%d, TotalTokens=%d", m2Flash.TotalReqs, m2Flash.TotalTokens)
 	}
 
 	// 4. Test 429 Throttle & Retry-After
@@ -245,14 +219,13 @@ func TestE2EProxyPipeline(t *testing.T) {
 	_ = resp4.Body.Close()
 
 	waitForCompletedRequests(t, state, 4)
-	state.RLock()
-	if state.Total429 != 1 {
-		t.Errorf("expected Total429=1, got %d", state.Total429)
+	dash4 := state.DashboardView(time.Now())
+	if dash4.Total429 != 1 {
+		t.Errorf("expected Total429=1, got %d", dash4.Total429)
 	}
-	if state.Last429RetryIn != 15*time.Second {
-		t.Errorf("expected Last429RetryIn=15s, got %v", state.Last429RetryIn)
+	if dash4.Last429RetryIn != 15*time.Second {
+		t.Errorf("expected Last429RetryIn=15s, got %v", dash4.Last429RetryIn)
 	}
-	state.RUnlock()
 
 	// 5. Test 403 Client Error extraction
 	req5, _ := http.NewRequest("GET", proxyServer.URL+"/v1beta/models/gemini-3.1-pro-preview:badkey", nil)
@@ -264,14 +237,13 @@ func TestE2EProxyPipeline(t *testing.T) {
 	_ = resp5.Body.Close()
 
 	waitForCompletedRequests(t, state, 5)
-	state.RLock()
-	if state.Total4xx < 2 {
-		t.Errorf("expected Total4xx >= 2, got %d", state.Total4xx)
+	dash5 := state.DashboardView(time.Now())
+	if dash5.Total4xx < 2 {
+		t.Errorf("expected Total4xx >= 2, got %d", dash5.Total4xx)
 	}
-	if !strings.Contains(state.LastClientError, "403 Forbidden") || !strings.Contains(state.LastClientError, "API key not valid") {
-		t.Errorf("expected last client error to record 403 Forbidden and message, got: %q", state.LastClientError)
+	if !strings.Contains(dash5.LastClientError, "403 Forbidden") || !strings.Contains(dash5.LastClientError, "API key not valid") {
+		t.Errorf("expected last client error to record 403 Forbidden and message, got: %q", dash5.LastClientError)
 	}
-	state.RUnlock()
 
 	// 6. Test system-or-meta path
 	req6, _ := http.NewRequest("GET", proxyServer.URL+"/v1beta/models", nil)
@@ -284,12 +256,10 @@ func TestE2EProxyPipeline(t *testing.T) {
 
 	waitForCompletedRequests(t, state, 6)
 
-	state.RLock()
-	mMeta := state.Models["system-or-meta"]
-	if mMeta == nil || mMeta.TotalReqs != 1 {
+	snap6 := state.Snapshot(time.Now(), "test", 8080)
+	if mMeta, ok := snap6.Models["system-or-meta"]; !ok || mMeta.TotalReqs != 1 {
 		t.Errorf("expected system-or-meta model to be recorded with 1 req")
 	}
-	state.RUnlock()
 }
 
 // TestSecurityHostHeaderGuard tests DNS rebinding and Host header validation.
@@ -373,12 +343,10 @@ func TestLargeTailBufferBoundedSafety(t *testing.T) {
 	}
 
 	// Verify usage was still correctly parsed from the tail
-	state.RLock()
-	m := state.Models["gemini-3.8-flash"]
-	if m == nil || m.TotalTokens != 75 {
+	snapTail := state.Snapshot(time.Now(), "test", 8080)
+	if m, ok := snapTail.Models["gemini-3.8-flash"]; !ok || m.TotalTokens != 75 {
 		t.Errorf("expected usage to be parsed from bounded tail buffer: %+v", m)
 	}
-	state.RUnlock()
 }
 
 // TestCustomProfilesLoading tests loading ~/.gemtop-profiles.json format.
@@ -432,11 +400,9 @@ func TestPacificMidnightRollover(t *testing.T) {
 	// When current date is evaluated, it should detect rollover and reset RPD to 0
 	stats.CheckPacificMidnightRollover(state, &lastDate, loc, "")
 
-	state.RLock()
-	if state.Models["gemini-3.8-flash"].RPD != 0 {
-		t.Errorf("expected RPD to be reset to 0 after Pacific midnight rollover, got: %d", state.Models["gemini-3.8-flash"].RPD)
+	if _, _, rpd, _, _ := state.ModelMetrics("gemini-3.8-flash"); rpd != 0 {
+		t.Errorf("expected RPD to be reset to 0 after Pacific midnight rollover, got: %d", rpd)
 	}
-	state.RUnlock()
 }
 
 // TestPlainScreenReaderMode verifies output format for -plain flag.
@@ -471,11 +437,12 @@ func TestLayoutRendersWithoutCrash(t *testing.T) {
 		Models:         make(map[string]*stats.ModelStats),
 		CurrentProfile: "ai-course-uk",
 		StartTime:      time.Now().Add(-1 * time.Hour),
-		SortBy:         "tokens",
 	}
+	view := tui.NewViewState("tokens").Snapshot()
+	now := time.Now()
 
 	// Empty state
-	empty := tui.RenderEmptyState(state, 8080)
+	empty := tui.RenderEmptyState(state.DashboardView(now), 8080)
 	if !strings.Contains(empty, "gemtop") || !strings.Contains(empty, "Ready for traffic") {
 		t.Errorf("empty state render failure: %s", empty)
 	}
@@ -489,7 +456,7 @@ func TestLayoutRendersWithoutCrash(t *testing.T) {
 	// Active state with models
 	state.Models["gemini-3.8-flash"] = &stats.ModelStats{
 		Name:          "gemini-3.8-flash",
-		LastSeen:      time.Now(),
+		LastSeen:      now,
 		TotalReqs:     1420,
 		TotalTokens:   1100000,
 		PromptTokens:  800000,
@@ -499,11 +466,11 @@ func TestLayoutRendersWithoutCrash(t *testing.T) {
 		TPM:           550000,
 		RPD:           1120,
 		ChurnPercent:  18.0,
-		WindowHistory: []stats.RequestSample{{Timestamp: time.Now(), Tokens: 1000}},
-		History5m:     []stats.RequestSample{{Timestamp: time.Now(), Tokens: 1000}},
+		WindowHistory: []stats.RequestSample{{Timestamp: now, Tokens: 1000}},
+		History5m:     []stats.RequestSample{{Timestamp: now, Tokens: 1000}},
 	}
 
-	active := tui.RenderActiveDashboard(state, 8080)
+	active := tui.RenderActiveDashboard(state.DashboardView(now), view, 8080, 24, now)
 	if (!strings.Contains(active, "TOP 2 ACTIVE MODELS") && !strings.Contains(active, "TOP 3 ACTIVE MODELS")) || !strings.Contains(active, "AGGREGATE TOTALS") {
 		t.Errorf("active dashboard render failure: %s", active)
 	}

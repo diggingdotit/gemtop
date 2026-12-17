@@ -312,14 +312,18 @@ func FormatScreen(raw string) string {
 	return b.String()
 }
 
-// RenderSparkline generates a 10-bucket Unicode sparkline depicting 5-minute activity trends.
+// RenderSparkline generates a Unicode sparkline depicting 5-minute activity trends as of time.Now().
 func RenderSparkline(samples []stats.RequestSample, totalBuckets int) string {
+	return RenderSparklineAt(samples, totalBuckets, time.Now())
+}
+
+// RenderSparklineAt generates a Unicode sparkline depicting 5-minute activity trends as of now.
+func RenderSparklineAt(samples []stats.RequestSample, totalBuckets int, now time.Time) string {
 	if totalBuckets <= 0 {
 		return ""
 	}
 	runes := []rune{' ', ' ', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
 	buckets := make([]int, totalBuckets)
-	now := time.Now()
 	bucketDuration := (5 * time.Minute) / time.Duration(totalBuckets)
 
 	for _, s := range samples {
@@ -393,17 +397,12 @@ func formatTargetHost(raw string) string {
 
 // RenderEmptyState formats the initial empty state layout when no traffic has been received,
 // fitting strictly within an 80x24 terminal budget (<= 24 lines, <= 76 columns).
-func RenderEmptyState(state *stats.GatewayState, port int) string {
-	state.RLock()
-	pName := terminal.SanitizeTerminalString(state.CurrentProfile)
-	targetHost := formatTargetHost(state.TargetHost)
-	hasDeprecated := state.HasDeprecatedModels
-	var depModels []string
-	if len(state.DeprecatedModels) > 0 {
-		depModels = append([]string(nil), state.DeprecatedModels...)
-	}
-	sourcesLabel := formatSourcesLabel(state.Sources)
-	state.RUnlock()
+func RenderEmptyState(snap stats.DashboardSnapshot, port int) string {
+	pName := terminal.SanitizeTerminalString(snap.Profile)
+	targetHost := formatTargetHost(snap.TargetHost)
+	hasDeprecated := snap.HasDeprecatedModels
+	depModels := snap.DeprecatedModels
+	sourcesLabel := formatSourcesLabel(snap.Sources)
 
 	var buf strings.Builder
 
@@ -499,9 +498,9 @@ func RenderQuotaOverlay() string {
 	return b.String()
 }
 
-// modelOrder pairs a model statistics record with its sorting score.
+// modelOrder pairs an immutable model view record with its sorting score.
 type modelOrder struct {
-	m     *stats.ModelStats
+	m     stats.ModelView
 	score int
 }
 
@@ -605,12 +604,8 @@ func ClampScrollOffset(offset, totalItems, pageSize int) int {
 }
 
 // RenderTopModelsSection formats the active models metrics ranking within the current scroll viewport.
-func RenderTopModelsSection(buf *strings.Builder, ordered []modelOrder, pName string, topLimit, h int, scrollOffset ...int) {
-	rawOffset := 0
-	if len(scrollOffset) > 0 {
-		rawOffset = scrollOffset[0]
-	}
-	offset := ClampScrollOffset(rawOffset, len(ordered), topLimit)
+func RenderTopModelsSection(buf *strings.Builder, ordered []modelOrder, pName string, topLimit, h, scrollOffset int, now time.Time) {
+	offset := ClampScrollOffset(scrollOffset, len(ordered), topLimit)
 	end := offset + topLimit
 	if end > len(ordered) {
 		end = len(ordered)
@@ -645,7 +640,10 @@ func RenderTopModelsSection(buf *strings.Builder, ordered []modelOrder, pName st
 			trafficShare = int(float64(ordered[i].score) / float64(totalTrafficScore) * 100)
 		}
 
-		seenAgo := time.Since(m.LastSeen)
+		seenAgo := now.Sub(m.LastSeen)
+		if seenAgo < 0 {
+			seenAgo = 0
+		}
 		seenStr := fmt.Sprintf("%ds", int(seenAgo.Seconds()))
 		if seenAgo.Minutes() >= 1 {
 			seenStr = fmt.Sprintf("%dm", int(seenAgo.Minutes()))
@@ -749,13 +747,16 @@ func RenderTopModelsSection(buf *strings.Builder, ordered []modelOrder, pName st
 }
 
 // RenderGatewayHealthSection formats the gateway status breakdown and diagnostics footer.
-func RenderGatewayHealthSection(buf *strings.Builder, state *stats.GatewayState, h int) {
-	cleanErr := terminal.SanitizeTerminalString(state.LastClientError)
+func RenderGatewayHealthSection(buf *strings.Builder, snap stats.DashboardSnapshot, h int, now time.Time) {
+	cleanErr := terminal.SanitizeTerminalString(snap.LastClientError)
 
 	if h < 28 {
 		lastIssueStr := "None"
 		if cleanErr != "" {
-			ago := time.Since(state.LastClientTime)
+			ago := now.Sub(snap.LastClientTime)
+			if ago < 0 {
+				ago = 0
+			}
 			agoStr := fmt.Sprintf("%ds ago", int(ago.Seconds()))
 			if ago.Minutes() >= 1 {
 				agoStr = fmt.Sprintf("%dm ago", int(ago.Minutes()))
@@ -763,18 +764,18 @@ func RenderGatewayHealthSection(buf *strings.Builder, state *stats.GatewayState,
 			lastIssueStr = fmt.Sprintf("%s (%s)", cleanErr, agoStr)
 		}
 		var healthLine string
-		if state.HasDeprecatedModels {
-			depSummary := formatDeprecatedModelsSummary(state.DeprecatedModels)
+		if snap.HasDeprecatedModels {
+			depSummary := formatDeprecatedModelsSummary(snap.DeprecatedModels)
 			if cleanErr == "" {
 				healthLine = fmt.Sprintf(" Health: %dx 2xx │ %dx 4xx │ %dx 429 │ %dx 5xx │ ⚠️ Deprecated: %s",
-					state.Total2xx, state.Total4xx, state.Total429, state.Total5xx, depSummary)
+					snap.Total2xx, snap.Total4xx, snap.Total429, snap.Total5xx, depSummary)
 			} else {
 				healthLine = fmt.Sprintf(" Health: %dx 2xx│%dx 4xx│%dx 429│%dx 5xx │ ⚠️ Deprec: %s │ %s",
-					state.Total2xx, state.Total4xx, state.Total429, state.Total5xx, depSummary, lastIssueStr)
+					snap.Total2xx, snap.Total4xx, snap.Total429, snap.Total5xx, depSummary, lastIssueStr)
 			}
 		} else {
 			healthLine = fmt.Sprintf(" Health: %dx 2xx │ %dx 4xx │ %dx 429 │ %dx 5xx │ Last Issue: %s",
-				state.Total2xx, state.Total4xx, state.Total429, state.Total5xx, lastIssueStr)
+				snap.Total2xx, snap.Total4xx, snap.Total429, snap.Total5xx, lastIssueStr)
 		}
 		writeLine(buf, TruncateVisible(healthLine, 76))
 		buf.WriteString(" [q] Quit   [Space] Pause   [h/?] Help   [p] Profile   [l] Quotas   [s] Sort")
@@ -782,10 +783,13 @@ func RenderGatewayHealthSection(buf *strings.Builder, state *stats.GatewayState,
 		writeLine(buf, " ───────────────────────────────────────────────────────────────────────────")
 		writeLine(buf, " GATEWAY HEALTH & DIAGNOSTICS")
 		writeLine(buf, TruncateVisible(fmt.Sprintf(" Status Breakdown: %dx 2xx OK │ %dx 4xx Client Error │ %dx 429 Throttle │ %dx 5xx",
-			state.Total2xx, state.Total4xx, state.Total429, state.Total5xx), 76))
+			snap.Total2xx, snap.Total4xx, snap.Total429, snap.Total5xx), 76))
 
 		if cleanErr != "" {
-			ago := time.Since(state.LastClientTime)
+			ago := now.Sub(snap.LastClientTime)
+			if ago < 0 {
+				ago = 0
+			}
 			agoStr := fmt.Sprintf("%ds ago", int(ago.Seconds()))
 			if ago.Minutes() >= 1 {
 				agoStr = fmt.Sprintf("%dm %ds ago", int(ago.Minutes()), int(ago.Seconds())%60)
@@ -795,49 +799,52 @@ func RenderGatewayHealthSection(buf *strings.Builder, state *stats.GatewayState,
 			writeLine(buf, " Last Issue:       None (100% nominal)")
 		}
 
-		if state.Total429 > 0 && time.Since(state.Last429Time) < 5*time.Minute {
+		if snap.Total429 > 0 && !snap.Last429Time.IsZero() && now.Sub(snap.Last429Time) < 5*time.Minute {
 			writeLine(buf, TruncateVisible(" Quota Portal:     "+config.URLCloudQuotas, 76))
 		}
 
-		if state.HasDeprecatedModels {
-			depSummary := formatDeprecatedModelsSummary(state.DeprecatedModels)
+		if snap.HasDeprecatedModels {
+			depSummary := formatDeprecatedModelsSummary(snap.DeprecatedModels)
 			writeLine(buf, TruncateVisible(" Model Warning:    ⚠️ Deprecated/legacy models: "+depSummary, 76))
 		}
 		buf.WriteString("\n [q] Quit   [Space] Pause   [h/?] Help   [p] Profile   [l] Quotas   [s] Sort")
 	}
 }
 
-// RenderActiveDashboard formats the main operational telemetry dashboard.
-func RenderActiveDashboard(state *stats.GatewayState, port int, termHeight ...int) string {
-	state.RLock()
-	defer state.RUnlock()
-
-	h := 24
-	if len(termHeight) > 0 && termHeight[0] > 0 {
-		h = termHeight[0]
+// RenderActiveDashboard formats the main operational telemetry dashboard from immutable snapshots at now.
+func RenderActiveDashboard(snap stats.DashboardSnapshot, view ViewSnapshot, port int, termHeight int, now time.Time) string {
+	h := termHeight
+	if h <= 0 {
+		h = 24
+	}
+	if now.IsZero() {
+		now = time.Now()
 	}
 
 	var buf strings.Builder
-	pName := terminal.SanitizeTerminalString(state.CurrentProfile)
-	activeModelsCount := len(state.Models)
-	uptime := time.Since(state.StartTime)
+	pName := terminal.SanitizeTerminalString(snap.Profile)
+	activeModelsCount := len(snap.Models)
+	uptime := time.Duration(0)
+	if !snap.StartTime.IsZero() && now.After(snap.StartTime) {
+		uptime = now.Sub(snap.StartTime)
+	}
 	uptimeStr := fmt.Sprintf("%02dh %02dm", int(uptime.Hours()), int(uptime.Minutes())%60)
 
 	statusLabel := ansi("\033[32m") + "● NOMINAL" + ansi("\033[0m")
-	if state.IsPaused {
+	if view.IsPaused {
 		statusLabel = ansi("\033[33m") + "⏸ PAUSED" + ansi("\033[0m")
-	} else if state.Total429 > 0 && time.Since(state.Last429Time) < 5*time.Minute {
+	} else if snap.Total429 > 0 && !snap.Last429Time.IsZero() && now.Sub(snap.Last429Time) < 5*time.Minute {
 		statusLabel = ansi("\033[1;31m") + "🛑 THROTTLED" + ansi("\033[0m")
 	}
 
-	RenderDashboardHeader(&buf, pName, activeModelsCount, uptimeStr, statusLabel, port, state.TargetHost, state.Sources...)
+	RenderDashboardHeader(&buf, pName, activeModelsCount, uptimeStr, statusLabel, port, snap.TargetHost, snap.Sources...)
 
 	totRPM, totTPM, totTodayReqs, totTodayTokens := 0, 0, 0, 0
 	totPromptTokens, totOutputTokens, totCachedTokens := 0, 0, 0
 	var all5mSamples []stats.RequestSample
-	var ordered []modelOrder
+	ordered := make([]modelOrder, 0, len(snap.Models))
 
-	for _, m := range state.Models {
+	for _, m := range snap.Models {
 		totRPM += m.RPM
 		totTPM += m.TPM
 		totTodayReqs += m.RPD
@@ -848,7 +855,7 @@ func RenderActiveDashboard(state *stats.GatewayState, port int, termHeight ...in
 		all5mSamples = append(all5mSamples, m.History5m...)
 
 		score := m.TotalTokens
-		if state.SortBy == "requests" {
+		if view.SortBy == "requests" {
 			score = m.TotalReqs
 		}
 		ordered = append(ordered, modelOrder{m: m, score: score})
@@ -862,12 +869,12 @@ func RenderActiveDashboard(state *stats.GatewayState, port int, termHeight ...in
 	})
 
 	aggChurn := 0.0
-	if len(state.Models) > 0 {
+	if len(snap.Models) > 0 {
 		churnSum := 0.0
-		for _, m := range state.Models {
+		for _, m := range snap.Models {
 			churnSum += m.ChurnPercent
 		}
-		aggChurn = churnSum / float64(len(state.Models))
+		aggChurn = churnSum / float64(len(snap.Models))
 	}
 	churnStr := fmt.Sprintf("▲ +%.0f%%", aggChurn)
 	if aggChurn < 0 {
@@ -876,13 +883,13 @@ func RenderActiveDashboard(state *stats.GatewayState, port int, termHeight ...in
 		churnStr = "▬  0%"
 	}
 
-	spark := RenderSparkline(all5mSamples, 10)
+	spark := RenderSparklineAt(all5mSamples, 10, now)
 	RenderAggregateTotalsSection(&buf, totRPM, totTPM, totTodayReqs, totTodayTokens, totPromptTokens, totOutputTokens, totCachedTokens, churnStr, spark)
 
 	topLimit := ActiveModelsPageSize(h)
 
-	RenderTopModelsSection(&buf, ordered, pName, topLimit, h, state.ScrollOffset)
-	RenderGatewayHealthSection(&buf, state, h)
+	RenderTopModelsSection(&buf, ordered, pName, topLimit, h, view.ScrollOffset, now)
+	RenderGatewayHealthSection(&buf, snap, h, now)
 
 	res := buf.String()
 	if h < 28 {
@@ -901,22 +908,7 @@ func PrintPlainLog(state *stats.GatewayState, modelName string, statusCode int) 
 
 // FprintPlainLog logs timestamped metrics to writer w formatted for screen reader accessibility.
 func FprintPlainLog(w io.Writer, state *stats.GatewayState, modelName string, statusCode int) {
-	normModel := config.NormalizeModelID(modelName)
-	state.RLock()
-	profName := state.CurrentProfile
-	rpm := 0
-	tpm := 0
-	rpd := 0
-	if m := state.Models[normModel]; m != nil {
-		rpm = m.RPM
-		tpm = m.TPM
-		rpd = m.RPD
-	} else if m := state.Models[modelName]; m != nil {
-		rpm = m.RPM
-		tpm = m.TPM
-		rpd = m.RPD
-	}
-	state.RUnlock()
+	rpm, tpm, rpd, profName, _ := state.ModelMetrics(modelName)
 
 	limits := config.GetLimitsForModel(profName, modelName)
 	nowStr := time.Now().Format("15:04:05")
@@ -958,30 +950,27 @@ func FprintPlainLog(w io.Writer, state *stats.GatewayState, modelName string, st
 }
 
 // HandleKeypresses processes interactive user keypresses from os.Stdin in cbreak mode.
-func HandleKeypresses(state *stats.GatewayState, cancel context.CancelFunc, triggerRender chan struct{}) {
-	HandleKeypressesFromReader(os.Stdin, state, cancel, triggerRender, func() int {
+func HandleKeypresses(state *stats.GatewayState, view *ViewState, cancel context.CancelFunc, triggerRender chan struct{}) {
+	HandleKeypressesFromReader(os.Stdin, state, view, cancel, triggerRender, func() int {
 		_, h := terminal.GetTerminalSize()
 		return ActiveModelsPageSize(h)
 	})
 }
 
 // HandleKeypressesFromReader processes interactive keypresses and ANSI arrow escape sequences from r.
-func HandleKeypressesFromReader(r io.Reader, state *stats.GatewayState, cancel context.CancelFunc, triggerRender chan struct{}, pageSizeFn func() int) {
+func HandleKeypressesFromReader(r io.Reader, state *stats.GatewayState, view *ViewState, cancel context.CancelFunc, triggerRender chan struct{}, pageSizeFn func() int) {
 	defer terminal.RecoverWithTerminalRestore("keypress handler", func() {
 		cancel()
 	})
 	if pageSizeFn == nil {
 		pageSizeFn = func() int { return 2 }
 	}
+	if view == nil {
+		view = NewViewState("tokens")
+	}
 
 	scrollBy := func(delta int) {
-		pageSize := pageSizeFn()
-		state.Lock()
-		if !state.ShowHelp && !state.ShowQuotas {
-			cur := ClampScrollOffset(state.ScrollOffset, len(state.Models), pageSize)
-			state.ScrollOffset = ClampScrollOffset(cur+delta, len(state.Models), pageSize)
-		}
-		state.Unlock()
+		view.ScrollBy(delta, state.ModelCount(), pageSizeFn())
 	}
 
 	notifyRender := func() {
@@ -1040,10 +1029,7 @@ func HandleKeypressesFromReader(r io.Reader, state *stats.GatewayState, cancel c
 						continue
 					}
 					// Bare Escape closes open overlays.
-					state.Lock()
-					state.ShowHelp = false
-					state.ShowQuotas = false
-					state.Unlock()
+					view.CloseModal()
 					data = data[1:]
 					notifyRender()
 					continue
@@ -1057,48 +1043,22 @@ func HandleKeypressesFromReader(r io.Reader, state *stats.GatewayState, cancel c
 				case 12: // Ctrl+L: force immediate screen redraw.
 					// Handled by notifyRender() below.
 				case ' ':
-					state.Lock()
-					state.IsPaused = !state.IsPaused
-					state.Unlock()
+					view.TogglePause()
 				case 'j', 'J':
 					scrollBy(1)
 				case 'k', 'K':
 					scrollBy(-1)
 				case 'h', 'H', '?':
-					state.Lock()
-					state.ShowHelp = !state.ShowHelp
-					state.ShowQuotas = false
-					state.Unlock()
+					view.ToggleHelp()
 				case 'l', 'L':
-					state.Lock()
-					state.ShowQuotas = !state.ShowQuotas
-					state.ShowHelp = false
-					state.Unlock()
+					view.ToggleQuotas()
 				case 'c', 'C':
 					state.Reset()
+					view.ResetScroll()
 				case 's', 'S':
-					state.Lock()
-					if state.SortBy == "tokens" {
-						state.SortBy = "requests"
-					} else {
-						state.SortBy = "tokens"
-					}
-					state.ScrollOffset = 0
-					state.Unlock()
+					view.ToggleSort()
 				case 'p', 'P':
-					state.Lock()
-					pKeys := config.GetSortedProfileNames()
-					if len(pKeys) > 0 {
-						idx := 0
-						for idxCur, k := range pKeys {
-							if k == state.CurrentProfile {
-								idx = (idxCur + 1) % len(pKeys)
-								break
-							}
-						}
-						state.CurrentProfile = pKeys[idx]
-					}
-					state.Unlock()
+					state.CycleProfile(config.GetSortedProfileNames())
 				}
 				notifyRender()
 			}

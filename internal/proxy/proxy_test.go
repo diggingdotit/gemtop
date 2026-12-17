@@ -285,7 +285,7 @@ func TestAmbientAPIKeyInjection(t *testing.T) {
 	u, _ := url.Parse(backend.URL)
 	t.Setenv("GEMINI_API_KEY", "ambient-test-secret-key-12345")
 
-	state := stats.NewGatewayState("paid", "tokens", false, nil, 4)
+	state := stats.NewGatewayState("paid", false, nil, 4)
 	proxy := NewGatewayReverseProxy(u, 5*time.Second, state)
 
 	frontend := httptest.NewServer(proxy)
@@ -319,17 +319,13 @@ func TestAmbientAPIKeyInjection(t *testing.T) {
 }
 
 func TestProxyErrorHandler(t *testing.T) {
-	state := stats.NewGatewayState("paid", "tokens", false, nil, 3)
+	state := stats.NewGatewayState("paid", false, nil, 3)
 
 	deadBackend, _ := url.Parse("http://127.0.0.1:59999") // closed port
 	proxy := httputil.NewSingleHostReverseProxy(deadBackend)
 	proxy.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, _ error) {
-		state.Lock()
-		state.Total5xx++
 		sanitizedURL := SanitizeURL(req.URL.String())
-		state.LastClientError = "502 Bad Gateway (" + sanitizedURL + ")"
-		state.LastClientTime = time.Now()
-		state.Unlock()
+		state.RecordUpstreamError("502 Bad Gateway (" + sanitizedURL + ")")
 
 		http.Error(rw, "Bad Gateway", http.StatusBadGateway)
 	}
@@ -337,7 +333,7 @@ func TestProxyErrorHandler(t *testing.T) {
 	srv := httptest.NewServer(proxy)
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/v1beta/models/gemini-3.8-flash:generateContent?key=dummy-secret-999")
+	resp, err := http.Get(srv.URL + "/v1beta/models/m?key=dummy-secret-999")
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -373,7 +369,7 @@ func TestNewGatewayReverseProxyRewrite(t *testing.T) {
 	defer backend.Close()
 
 	u, _ := url.Parse(backend.URL)
-	state := stats.NewGatewayState("paid", "tokens", false, nil, 3)
+	state := stats.NewGatewayState("paid", false, nil, 3)
 
 	t.Setenv("GEMINI_API_KEY", "rewrite-test-key-54321")
 
@@ -402,14 +398,10 @@ func TestNewGatewayReverseProxyRewrite(t *testing.T) {
 	}
 
 	// Verify stats accounted properly
-	state.RLock()
-	m, exists := state.Models["gemini-3.8-flash"]
-	total2xx := state.Total2xx
-	var totalTokens int
-	if exists {
-		totalTokens = m.TotalTokens
-	}
-	state.RUnlock()
+	snap := state.Snapshot(time.Now(), "0.10.1", 8080)
+	m, exists := snap.Models["gemini-3.8-flash"]
+	total2xx := snap.StatusCounts.Total2xx
+	totalTokens := m.TotalTokens
 
 	if !exists || totalTokens != 15 || total2xx != 1 {
 		t.Errorf("expected stats to be recorded by ModifyResponse through newGatewayReverseProxy; got exists=%v, tokens=%d, total2xx=%d", exists, totalTokens, total2xx)
@@ -428,7 +420,7 @@ func TestNewGatewayReverseProxyCORSHeaders(t *testing.T) {
 	defer backend.Close()
 
 	u, _ := url.Parse(backend.URL)
-	state := stats.NewGatewayState("paid", "tokens", false, nil, 4)
+	state := stats.NewGatewayState("paid", false, nil, 4)
 
 	p := NewGatewayReverseProxy(u, 10*time.Second, state)
 	frontend := httptest.NewServer(p)
