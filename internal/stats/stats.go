@@ -597,6 +597,14 @@ func (s *GatewayState) recordAntigravityBucketLocked(now time.Time, model string
 	b.Cached += cached
 }
 
+func shouldTrackModelInActiveView(statusCode int) bool {
+	return statusCode < 400 || statusCode >= 500 || statusCode == 429
+}
+
+func isInaccessibleOrRetiredStatus(statusCode int) bool {
+	return statusCode == 401 || statusCode == 403 || statusCode == 404 || statusCode == 410
+}
+
 // RecordCompletionWithSource atomically updates gateway and model metrics for a finished request
 // attributed to source (e.g. "proxy" or "antigravity") and emits OnCompletion / OnUsageLog hooks outside the mutex.
 func (s *GatewayState) RecordCompletionWithSource(source, modelName string, statusCode int, usage UsageMetadata, hasUsage bool, retryIn time.Duration, clientErr string) {
@@ -644,8 +652,6 @@ func (s *GatewayState) RecordCompletionWithSource(source, modelName string, stat
 		s.LastClientTime = now
 	}
 
-	s.flagModelIfDeprecatedLocked(cleanModel)
-
 	var prompt, output, thoughts, toolUsePrompt, cached, tokensAdded int
 	if hasUsage {
 		toolUsePrompt = max(0, usage.ToolUsePromptTokenCount)
@@ -660,12 +666,27 @@ func (s *GatewayState) RecordCompletionWithSource(source, modelName string, stat
 		tokensAdded = total
 	}
 
-	recordModelSampleLocked(s.Models, cleanModel, now, hasUsage, prompt, output, thoughts, toolUsePrompt, cached, tokensAdded)
-	if cleanSource == "antigravity" {
-		recordModelSampleLocked(s.AntigravityModels, cleanModel, now, hasUsage, prompt, output, thoughts, toolUsePrompt, cached, tokensAdded)
-		s.recordAntigravityBucketLocked(now, cleanModel, tokensAdded, prompt, output, cached)
-	} else {
-		recordModelSampleLocked(s.ProxyModels, cleanModel, now, hasUsage, prompt, output, thoughts, toolUsePrompt, cached, tokensAdded)
+	if shouldTrackModelInActiveView(statusCode) {
+		s.flagModelIfDeprecatedLocked(cleanModel)
+		recordModelSampleLocked(s.Models, cleanModel, now, hasUsage, prompt, output, thoughts, toolUsePrompt, cached, tokensAdded)
+		if cleanSource == "antigravity" {
+			recordModelSampleLocked(s.AntigravityModels, cleanModel, now, hasUsage, prompt, output, thoughts, toolUsePrompt, cached, tokensAdded)
+			s.recordAntigravityBucketLocked(now, cleanModel, tokensAdded, prompt, output, cached)
+		} else {
+			recordModelSampleLocked(s.ProxyModels, cleanModel, now, hasUsage, prompt, output, thoughts, toolUsePrompt, cached, tokensAdded)
+		}
+	} else if isInaccessibleOrRetiredStatus(statusCode) {
+		if cleanSource == "antigravity" {
+			delete(s.AntigravityModels, cleanModel)
+			if _, ok := s.ProxyModels[cleanModel]; !ok {
+				delete(s.Models, cleanModel)
+			}
+		} else {
+			delete(s.ProxyModels, cleanModel)
+			if _, ok := s.AntigravityModels[cleanModel]; !ok {
+				delete(s.Models, cleanModel)
+			}
+		}
 	}
 
 	logEntry := UsageLogEntry{

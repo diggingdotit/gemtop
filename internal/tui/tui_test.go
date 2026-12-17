@@ -973,14 +973,19 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 		t.Errorf("expected agy-m-01 to scroll out of view after 'j':\n%s", ovAgyFocus)
 	}
 
-	// 5. Expanded 429 health diagnostics in Detailed (h=38) mode.
+	// 5. Expanded 429 health diagnostics in Detailed (h=38) mode, plus inaccessible 403/404 exclusion.
 	throttledState := stats.NewGatewayState("paid", false, nil, 4)
 	throttledState.SetClock(func() time.Time { return now })
+	throttledState.RecordCompletionWithSource("proxy", "gemini-secret-403", 403, stats.UsageMetadata{}, false, 0, "403 Forbidden")
+	throttledState.RecordCompletionWithSource("proxy", "gemini-retired-404", 404, stats.UsageMetadata{}, false, 0, "404 Not Found")
 	throttledState.RecordCompletionWithSource("proxy", "gemini-4-neon", 429, stats.UsageMetadata{}, false, 30, "429 RESOURCE_EXHAUSTED")
 	out429 := RenderActiveDashboard(throttledState.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 38, now)
 	assertGeometry(t, "Throttled429(h=38)", out429, 38)
 	if !strings.Contains(out429, "429 Quotas:") || !strings.Contains(out429, config.URLCloudQuotas) {
 		t.Errorf("expected expanded 429 quota URL alert at h=38:\n%s", out429)
+	}
+	if strings.Contains(out429, "gemini-secret-403") || strings.Contains(out429, "gemini-retired-404") {
+		t.Errorf("expected 403/404 models to be excluded from TUI table:\n%s", out429)
 	}
 
 	// 6. Quota explainer overlay fits <= 24 lines, 76 cols, and documents separate quotas + 5h/weekly + BYOK.
