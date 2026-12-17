@@ -114,8 +114,8 @@ curl "http://localhost:8080/v1beta/models?key=$GEMINI_API_KEY"
 curl -s http://localhost:8080/__gemtop/health
 curl -s http://localhost:8080/__gemtop/status
 
-# Generative Inference Test (gemini-4-neon)
-curl -X POST "http://localhost:8080/v1beta/models/gemini-4-neon:generateContent?key=$GEMINI_API_KEY" \
+# Generative Inference Test (gemini-4-hydrogen — works on Free & Paid tiers)
+curl -X POST "http://localhost:8080/v1beta/models/gemini-4-hydrogen:generateContent?key=$GEMINI_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"contents":[{"parts":[{"text":"Explain quantum computing in one sentence."}]}]}'
 ```
@@ -237,7 +237,7 @@ curl -s http://localhost:8080/__gemtop/health
 # {"status":"ok","version":"0.11.0","port":8080,"uptime_seconds":142}
 
 # Live JSON snapshot (per-model RPM/TPM/RPD, token totals, HTTP status counts)
-curl -s http://localhost:8080/__gemtop/status | jq '{reqs: .total_requests, tokens: .total_tokens, neon_rpm: .models["gemini-4-neon"].rpm}'
+curl -s http://localhost:8080/__gemtop/status | jq '{reqs: .total_requests, tokens: .total_tokens, hydrogen_rpm: .models["gemini-4-hydrogen"].rpm}'
 ```
 
 ### Optional `~/.gemtop.json` Overlay
@@ -274,8 +274,9 @@ While `gemtop` is running in your terminal, press any of these keys:
 | `[Space]` | **Pause / Resume** | Pauses visual rendering while metric accumulation continues in background. |
 | `[p]` | **Cycle Quota Profile** | Toggles between `paid`, `free`, and `custom` profile settings. |
 | `[s]` | **Toggle Metric Sorting** | Toggles model ranking by **Token Volume** vs **Request Count**. |
-| `[↑/↓]` / `[j/k]` | **Scroll Active Models** | Scrolls through tracked models when more models are active than fit on screen. |
-| `[1]` / `[2]` / `[Tab]` | **Switch Quota Track** | Switches between **Track `[1]` AI Studio API** (RPM/TPM/RPD & 429 alerts) and **Track `[2]` Antigravity** (observed `5h` / `7d` rolling usage) — zero combined aggregation. |
+| `[v]` | **Cycle View Density** | Cycles layout density between `Auto` (height-adaptive), `Compact` (1-line tables), and `Detailed` (bottleneck bars + 5m sparklines). |
+| `[↑/↓]` / `[j/k]` | **Scroll Active Models** | Scrolls the focused model table when more models are active than fit on screen. |
+| `[Tab]` | **Switch Scroll Focus** | Moves `[↑/↓]` / `[j/k]` scroll focus between the AI Studio API table and the Antigravity table when both overflow. |
 | `[l]` | **Quotas & Billing Explainer** | Displays AI Studio vs. Antigravity quota differences (including BYOK) and official Google portal links. |
 | `[c]` | **Clear Session Data** | Resets active models, counters, and sliding windows, and flushes cleared state to disk. |
 | `[h]` / `[?]` | **Toggle Help Overlay** | Displays keybinding summary and metric definitions in terminal. |
@@ -287,7 +288,7 @@ While `gemtop` is running in your terminal, press any of these keys:
 <a id="quotas"></a>
 ## 🔍 AI Studio API vs. Antigravity Quotas & Billing Explainer
 
-Google AI Studio (Gemini Developer API) and Google Antigravity use **completely separate quota and billing pools**—so `gemtop` keeps them on **two independent tracks** (`[1]` AI Studio API vs. `[2]` Antigravity, switched via `[1]`/`[2]`/`[Tab]`) with **zero combined aggregation** and an always-visible cross-track status bar in the header:
+Google AI Studio (Gemini Developer API) and Google Antigravity use **completely separate quota and billing pools**—so `gemtop` displays them in **two strictly separate sections on one adaptive screen** (idle tracks collapse to a single status line, and visible model counts & verbosity scale dynamically with terminal height) with **zero combined aggregation**:
 
 | Surface / Sign-In Mode | Billing & Quota Pool | Limit Dimensions | Shared with AI Studio API Key? |
 | :--- | :--- | :--- | :--- |

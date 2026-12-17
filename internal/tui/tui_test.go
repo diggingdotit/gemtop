@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -130,8 +131,8 @@ func TestVersionBanner(t *testing.T) {
 		LastSeen: now,
 	}
 	active := RenderActiveDashboard(state.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 24, now)
-	if !strings.Contains(active, config.AppVersionBanner) {
-		t.Errorf("expected active dashboard to feature %s banner, got: %s", config.AppVersionBanner, active)
+	if !strings.Contains(active, "gemtop v"+config.AppVersion) {
+		t.Errorf("expected active dashboard to feature gemtop v%s header, got: %s", config.AppVersion, active)
 	}
 }
 
@@ -173,28 +174,19 @@ func TestTerminalHeightResponsiveLayout(t *testing.T) {
 	snap := state.DashboardView(now)
 	view := NewViewState("tokens").Snapshot()
 
-	// 1. In standard 24-line mode (h = 24):
+	// 1. In standard 24-line compact mode (h = 24): all 3 models fit without scrolling.
 	dash24 := RenderActiveDashboard(snap, view, 8080, 24, now)
-	if !strings.Contains(dash24, "TOP 2 ACTIVE MODELS") {
-		t.Errorf("expected TOP 2 ACTIVE MODELS for h=24, got: %s", dash24)
+	if !strings.Contains(dash24, "AI STUDIO API (00:00 PT)") {
+		t.Errorf("expected AI STUDIO API header for h=24, got: %s", dash24)
 	}
-	if strings.Contains(dash24, "TOP 3 ACTIVE MODELS") {
-		t.Errorf("unexpected TOP 3 ACTIVE MODELS for h=24")
+	if !strings.Contains(dash24, "gemini-3.8-flash") || !strings.Contains(dash24, "gemini-3.1-pro") || !strings.Contains(dash24, "gemini-3.5-flash") {
+		t.Errorf("expected all 3 models visible on compact h=24, got: %s", dash24)
 	}
 	if !strings.Contains(dash24, " Health:") {
 		t.Errorf("expected condensed Health line for h=24")
 	}
-	if strings.Contains(dash24, "GATEWAY HEALTH & DIAGNOSTICS") {
-		t.Errorf("did not expect multi-line diagnostics header for h=24")
-	}
-
-	// Verify no blank line between Header bottom and Aggregate Totals top
-	if strings.Contains(dash24, "╰────────────────────────────────────────────────────────────────────────────╯\n\n╭─ [Σ]") {
-		t.Errorf("unexpected blank line between Header and Aggregate Totals boxes")
-	}
-	// Verify no blank line between Aggregate Totals bottom and Top Models header
-	if strings.Contains(dash24, "╰────────────────────────────────────────────────────────────────────────────╯\n\n TOP 2") {
-		t.Errorf("unexpected blank line between Aggregate Totals and Top Models header")
+	if strings.Contains(dash24, "Activity ") {
+		t.Errorf("did not expect standard-tier sparkline subline for compact h=24")
 	}
 
 	lines24 := strings.Split(dash24, "\n")
@@ -202,13 +194,22 @@ func TestTerminalHeightResponsiveLayout(t *testing.T) {
 		t.Errorf("renderActiveDashboard for h=24 exceeded 24 lines: got %d lines", len(lines24))
 	}
 
-	// 2. In expanded mode (h = 30):
+	// 2. In standard mode (h = 30): adds 5m activity trend subline.
 	dash30 := RenderActiveDashboard(snap, view, 8080, 30, now)
-	if !strings.Contains(dash30, "TOP 3 ACTIVE MODELS") {
-		t.Errorf("expected TOP 3 ACTIVE MODELS for h=30, got: %s", dash30)
+	if !strings.Contains(dash30, "Activity ") || !strings.Contains(dash30, "(5m)") {
+		t.Errorf("expected standard-tier 5m activity subline for h=30, got: %s", dash30)
 	}
-	if !strings.Contains(dash30, "GATEWAY HEALTH & DIAGNOSTICS") {
-		t.Errorf("expected full diagnostics section for h=30")
+	if len(strings.Split(dash30, "\n")) > 30 {
+		t.Errorf("renderActiveDashboard for h=30 exceeded 30 lines")
+	}
+
+	// 3. In detailed mode (h = 38): adds bottleneck capacity bars.
+	dash38 := RenderActiveDashboard(snap, view, 8080, 38, now)
+	if !strings.Contains(dash38, "↳ ") || !strings.Contains(dash38, "RPM left:") {
+		t.Errorf("expected detailed-tier bottleneck capacity bar for h=38, got: %s", dash38)
+	}
+	if len(strings.Split(dash38, "\n")) > 38 {
+		t.Errorf("renderActiveDashboard for h=38 exceeded 38 lines")
 	}
 }
 
@@ -328,8 +329,8 @@ func TestDashboardHeaderTelemetrySources(t *testing.T) {
 	}, true, 0, "")
 
 	dash := RenderActiveDashboard(state.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 24, now)
-	if !strings.Contains(dash, "[1] AI Studio") || !strings.Contains(dash, "[2] Antigravity") {
-		t.Errorf("expected two-track tab bar in active dashboard:\n%s", dash)
+	if !strings.Contains(dash, "AI STUDIO API") || !strings.Contains(dash, "ANTIGRAVITY") {
+		t.Errorf("expected both AI Studio and Antigravity sections on single screen:\n%s", dash)
 	}
 	if lines := strings.Split(dash, "\n"); len(lines) > 24 {
 		t.Errorf("active dashboard with sources exceeded 24 lines: %d", len(lines))
@@ -401,8 +402,8 @@ func Test80x24GeometryAndDeprecationWarnings(t *testing.T) {
 	dash24 := RenderActiveDashboard(activeSnap, view, 8080, 24, now)
 	assertMaxGeometry(t, "ActiveDashboard(h=24,deprecated+long)", dash24, 24, 76)
 	plain24 := StripAnsi(dash24)
-	if !strings.Contains(plain24, "[DEPRECATED]") {
-		t.Errorf("expected [DEPRECATED] badge on active deprecated model row in h=24:\n%s", plain24)
+	if !strings.Contains(plain24, "[DEP]") {
+		t.Errorf("expected [DEP] badge on active deprecated model row in h=24:\n%s", plain24)
 	}
 	if !strings.Contains(plain24, "Deprec") {
 		t.Errorf("expected compact Health line deprecation indicator in h=24:\n%s", plain24)
@@ -411,14 +412,14 @@ func Test80x24GeometryAndDeprecationWarnings(t *testing.T) {
 		t.Errorf("expected footer keybindings intact on row <=24 in h=24:\n%s", plain24)
 	}
 
-	dash30 := RenderActiveDashboard(activeSnap, view, 8080, 30, now)
-	assertMaxGeometry(t, "ActiveDashboard(h=30,deprecated+long)", dash30, 0, 76)
-	plain30 := StripAnsi(dash30)
-	if !strings.Contains(plain30, "Model Warning:") || !strings.Contains(plain30, "gemini-4-argon") {
-		t.Errorf("expected expanded Model Warning with gemini-4-argon in h=30:\n%s", plain30)
+	dash38 := RenderActiveDashboard(activeSnap, view, 8080, 38, now)
+	assertMaxGeometry(t, "ActiveDashboard(h=38,deprecated+long)", dash38, 38, 76)
+	plain38 := StripAnsi(dash38)
+	if !strings.Contains(plain38, "Deprecated models:") || !strings.Contains(plain38, "gemini-4-argon") {
+		t.Errorf("expected expanded deprecation warning with gemini-4-argon in h=38:\n%s", plain38)
 	}
-	if strings.Contains(plain30, "< v4") {
-		t.Errorf("unexpected '< v4' assumption in h=30 diagnostics:\n%s", plain30)
+	if strings.Contains(plain38, "< v4") {
+		t.Errorf("unexpected '< v4' assumption in h=38 diagnostics:\n%s", plain38)
 	}
 }
 
@@ -474,19 +475,34 @@ func TestVisibleWidthAndTruncateVisibleConsistency(t *testing.T) {
 }
 
 func TestCachingHitRateDenominator(t *testing.T) {
+	now := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
 	cases := []struct {
 		prompt int
 		cached int
 		want   string
 	}{
-		{prompt: 100, cached: 100, want: "(100% hit rate)"},
-		{prompt: 100, cached: 25, want: "(25% hit rate)"},
-		{prompt: 100, cached: 200, want: "(100% hit rate)"}, // clamped <= 100
-		{prompt: 0, cached: 0, want: "(0% hit rate)"},
+		{prompt: 100, cached: 100, want: "100% cache"},
+		{prompt: 100, cached: 25, want: "25% cache"},
+		{prompt: 100, cached: 200, want: "100% cache"}, // clamped <= 100
+		{prompt: 0, cached: 0, want: "0% cache"},
 	}
 	for _, tc := range cases {
 		var buf strings.Builder
-		RenderAggregateTotalsSection(&buf, 1, 100, 1, 150, tc.prompt, 50, tc.cached, "▬  0%", "          ")
+		ordered := []modelOrder{{
+			m: stats.ModelView{
+				Name:         "gemini-2.5-pro",
+				RPM:          1,
+				TPM:          150,
+				RPD:          1,
+				PromptTokens: tc.prompt,
+				OutputTokens: 50,
+				CachedTokens: tc.cached,
+				LastSeen:     now,
+			},
+			score: 150,
+		}}
+		budget := computeLayoutBudget(24, DensityCompact, 1, 0, false)
+		renderAIStudioSection(&buf, ordered, "paid", 8080, budget, 0, true, false, now)
 		out := buf.String()
 		if !strings.Contains(out, tc.want) {
 			t.Errorf("for prompt=%d cached=%d, expected %q in:\n%s", tc.prompt, tc.cached, tc.want, out)
@@ -545,64 +561,56 @@ func TestDashboardViewportScrolling(t *testing.T) {
 		return RenderActiveDashboard(st.DashboardView(now), vs.Snapshot(), 8080, h, now)
 	}
 
-	// 1. Top of list (offset=0, h=24 -> 2 visible out of 5)
-	dashTop := renderAt(5, 0, 24)
-	if !strings.Contains(dashTop, "[1-2/5 ↓ j/k]") {
-		t.Errorf("expected top scroll indicator [1-2/5 ↓ j/k], got:\n%s", dashTop)
+	// 1. Top of list (offset=0, h=24 with 20 models -> dynamic page size ~15 out of 20)
+	pageSize24 := ActiveModelsPageSize(24)
+	dashTop := renderAt(20, 0, 24)
+	wantTopTag := fmt.Sprintf("[1-%d/20 ↓]", pageSize24)
+	if !strings.Contains(dashTop, wantTopTag) {
+		t.Errorf("expected top scroll indicator %s, got:\n%s", wantTopTag, dashTop)
 	}
-	if !strings.Contains(dashTop, "#1 gemini-model-1") || !strings.Contains(dashTop, "#2 gemini-model-2") {
-		t.Errorf("expected models #1 and #2 at offset 0, got:\n%s", dashTop)
+	if !strings.Contains(dashTop, "gemini-model-1 ") {
+		t.Errorf("expected gemini-model-1 at offset 0, got:\n%s", dashTop)
 	}
 	if len(strings.Split(dashTop, "\n")) > 24 {
 		t.Errorf("offset 0 at h=24 exceeded 24 lines")
 	}
 
-	// 2. Middle of list (offset=1, h=24 -> #2 and #3)
-	dashMid := renderAt(5, 1, 24)
-	if !strings.Contains(dashMid, "[2-3/5 ↑/↓ j/k]") {
-		t.Errorf("expected middle scroll indicator [2-3/5 ↑/↓ j/k], got:\n%s", dashMid)
+	// 2. Middle of list (offset=2, h=24 -> skips model-1 & model-2)
+	dashMid := renderAt(20, 2, 24)
+	wantMidTag := fmt.Sprintf("[3-%d/20 ↑/↓]", 2+pageSize24)
+	if !strings.Contains(dashMid, wantMidTag) {
+		t.Errorf("expected middle scroll indicator %s, got:\n%s", wantMidTag, dashMid)
 	}
-	if !strings.Contains(dashMid, "#2 gemini-model-2") || !strings.Contains(dashMid, "#3 gemini-model-3") {
-		t.Errorf("expected models #2 and #3 at offset 1, got:\n%s", dashMid)
-	}
-	if strings.Contains(dashMid, "#1 gemini-model-1") {
-		t.Errorf("did not expect #1 gemini-model-1 at offset 1")
+	if strings.Contains(dashMid, "gemini-model-1 ") {
+		t.Errorf("did not expect gemini-model-1 at offset 2")
 	}
 	if len(strings.Split(dashMid, "\n")) > 24 {
-		t.Errorf("offset 1 at h=24 exceeded 24 lines")
+		t.Errorf("offset 2 at h=24 exceeded 24 lines")
 	}
 
-	// 3. Out-of-bounds offset clamps cleanly to bottom (#4 and #5)
-	dashBottom := renderAt(5, 99, 24)
-	if !strings.Contains(dashBottom, "[4-5/5 ↑ j/k]") {
-		t.Errorf("expected bottom scroll indicator [4-5/5 ↑ j/k], got:\n%s", dashBottom)
+	// 3. Out-of-bounds offset clamps cleanly to bottom
+	dashBottom := renderAt(20, 99, 24)
+	wantBottomTag := fmt.Sprintf("[%d-20/20 ↑]", 20-pageSize24+1)
+	if !strings.Contains(dashBottom, wantBottomTag) {
+		t.Errorf("expected bottom scroll indicator %s, got:\n%s", wantBottomTag, dashBottom)
 	}
-	if !strings.Contains(dashBottom, "#4 gemini-model-4") || !strings.Contains(dashBottom, "#5 gemini-model-5") {
-		t.Errorf("expected models #4 and #5 when clamped to bottom, got:\n%s", dashBottom)
+	if !strings.Contains(dashBottom, "gemini-model-20") {
+		t.Errorf("expected gemini-model-20 when clamped to bottom, got:\n%s", dashBottom)
 	}
 	if len(strings.Split(dashBottom, "\n")) > 24 {
 		t.Errorf("clamped bottom at h=24 exceeded 24 lines")
 	}
 
-	// 4. Negative offset clamps cleanly to top (#1 and #2)
-	dashNeg := renderAt(5, -3, 24)
-	if !strings.Contains(dashNeg, "#1 gemini-model-1") {
-		t.Errorf("expected negative offset to clamp to #1, got:\n%s", dashNeg)
+	// 4. Negative offset clamps cleanly to top
+	dashNeg := renderAt(20, -3, 24)
+	if !strings.Contains(dashNeg, "gemini-model-1 ") {
+		t.Errorf("expected negative offset to clamp to gemini-model-1, got:\n%s", dashNeg)
 	}
 
-	// 5. Expanded height h=30 (page size 3) scrolled to bottom (#3, #4, #5)
-	dash30 := renderAt(5, 2, 30)
-	if !strings.Contains(dash30, "[3-5/5 ↑ j/k]") {
-		t.Errorf("expected [3-5/5 ↑ j/k] for h=30 at offset 2, got:\n%s", dash30)
-	}
-	if !strings.Contains(dash30, "#3 gemini-model-3") || !strings.Contains(dash30, "#5 gemini-model-5") {
-		t.Errorf("expected #3..#5 for h=30 at offset 2, got:\n%s", dash30)
-	}
-
-	// 6. When all models fit, no scroll indicator is shown
-	dashFit := renderAt(2, 0, 24)
-	if strings.Contains(dashFit, "j/k]") {
-		t.Errorf("did not expect scroll indicator when all models fit, got:\n%s", dashFit)
+	// 5. When all models fit dynamically (5 models on h=24), no scroll indicator is shown
+	dashFit := renderAt(5, 0, 24)
+	if strings.Contains(dashFit, "/5 ") {
+		t.Errorf("did not expect scroll indicator when all 5 models fit on h=24, got:\n%s", dashFit)
 	}
 }
 
@@ -809,7 +817,7 @@ func TestRenderConfiguredTargetHost(t *testing.T) {
 
 	state.RecordCompletion("gemini-4-neon", 200, stats.UsageMetadata{PromptTokenCount: 10, CandidatesTokenCount: 5, TotalTokenCount: 15}, true, 0, "")
 	active := RenderActiveDashboard(state.DashboardView(now), view, 8080, 24, now)
-	if !strings.Contains(active, "http://localhost:8080 ➔ proxy.internal:8443") {
+	if !strings.Contains(active, ":8080 ➔ proxy.internal:8443") {
 		t.Errorf("expected custom TargetHost in active dashboard, got:\n%s", active)
 	}
 	if lines := strings.Split(active, "\n"); len(lines) > 24 {
@@ -824,7 +832,7 @@ func TestRenderConfiguredTargetHost(t *testing.T) {
 	}
 }
 
-func TestSplitAIStudioAndAntigravityPanels(t *testing.T) {
+func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 	now := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
 
 	assertGeometry := func(t *testing.T, label, screen string, maxLines int) {
@@ -840,33 +848,28 @@ func TestSplitAIStudioAndAntigravityPanels(t *testing.T) {
 		}
 	}
 
-	// 1. Antigravity-only: TrackAuto focuses Track 2 (Antigravity) and shows "no current activity" for Track 1.
+	// 1. Antigravity-only: idle AI Studio collapses to 1 line, and Antigravity dynamically displays >3 models on 24 lines.
 	agyOnly := stats.NewGatewayState("paid", false, nil, 4)
 	agyOnly.SetClock(func() time.Time { return now })
 	agyOnly.SetSources([]string{"Proxy", "Antigravity"})
-	agyOnly.RecordCompletionWithSource("antigravity", "gemini-4-carbon-medium", 200, stats.UsageMetadata{
-		PromptTokenCount: 2000, CachedContentTokenCount: 1500, CandidatesTokenCount: 500, TotalTokenCount: 2500,
-	}, true, 0, "")
+	for i := 1; i <= 6; i++ {
+		agyOnly.RecordCompletionWithSource("antigravity", fmt.Sprintf("gemini-4-model-%d", i), 200, stats.UsageMetadata{
+			PromptTokenCount: 2000 * i, CachedContentTokenCount: 1500 * i, CandidatesTokenCount: 500 * i, TotalTokenCount: 2500 * i,
+		}, true, 0, "")
+	}
 
 	outAgyOnly := RenderActiveDashboard(agyOnly.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 24, now)
 	assertGeometry(t, "AntigravityOnly(h=24)", outAgyOnly, 24)
-	if !strings.Contains(outAgyOnly, "[1] AI Studio (no current activity)") || !strings.Contains(outAgyOnly, "[Σ] ANTIGRAVITY USAGE") || !strings.Contains(outAgyOnly, "5h Window:") || !strings.Contains(outAgyOnly, "7d Weekly:") {
-		t.Errorf("expected Antigravity track with idle AI Studio one-liner, got:\n%s", outAgyOnly)
+	if !strings.Contains(outAgyOnly, "AI STUDIO API · no current activity") || !strings.Contains(outAgyOnly, "ANTIGRAVITY (Separate Quota)") {
+		t.Errorf("expected single-screen idle AI Studio + active Antigravity, got:\n%s", outAgyOnly)
 	}
-	if strings.Contains(outAgyOnly, "    RPM  ") {
-		t.Errorf("did not expect AI Studio RPM bar in Antigravity track:\n%s", outAgyOnly)
-	}
-
-	// 1b. Manually switching to Track 1 while AI Studio is idle shows crisp one-liner.
-	vIdleProxy := NewViewState("tokens")
-	vIdleProxy.SetTrack(TrackAIStudio)
-	outIdleProxy := RenderActiveDashboard(agyOnly.DashboardView(now), vIdleProxy.Snapshot(), 8080, 24, now)
-	assertGeometry(t, "IdleAIStudioTrack(h=24)", outIdleProxy, 24)
-	if !strings.Contains(outIdleProxy, "No current AI Studio API activity") {
-		t.Errorf("expected idle AI Studio message, got:\n%s", outIdleProxy)
+	for i := 1; i <= 6; i++ {
+		if !strings.Contains(outAgyOnly, fmt.Sprintf("gemini-4-model-%d", i)) {
+			t.Errorf("expected all 6 Antigravity models to fit dynamically on h=24, missing model %d:\n%s", i, outAgyOnly)
+		}
 	}
 
-	// 2. Both Proxy (AI Studio) and Antigravity active: verify ZERO combined totals cross-contamination.
+	// 2. Both AI Studio API and Antigravity active simultaneously on ONE screen with zero combined totals.
 	both := stats.NewGatewayState("paid", false, nil, 4)
 	both.SetClock(func() time.Time { return now })
 	both.SetSources([]string{"Proxy", "Antigravity"})
@@ -880,41 +883,107 @@ func TestSplitAIStudioAndAntigravityPanels(t *testing.T) {
 	snapBoth := both.DashboardView(now)
 	view := NewViewState("tokens")
 
-	// 2a. Track 1 (AI Studio): shows ONLY 600 proxy tokens (NOT combined 3000!), plus live Antigravity badge in header.
-	track1 := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 24, now)
-	assertGeometry(t, "Track1AIStudio(h=24)", track1, 24)
-	if !strings.Contains(track1, "[Σ] AI STUDIO API TOTALS") || !strings.Contains(track1, "Today: 1 reqs · 600 tokens") {
-		t.Errorf("expected isolated AI Studio totals (1 req / 600 tokens), got:\n%s", track1)
+	// 2a. Compact (h=24): both sections visible on one screen, isolated metrics.
+	out24 := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 24, now)
+	assertGeometry(t, "BothActive(h=24)", out24, 24)
+	for _, want := range []string{"AI STUDIO API (00:00 PT)", "1 RPM · 600 TPM", "gemini-4-neon", "ANTIGRAVITY (Separate Quota)", "5h: 1t 2k", "gemini-4-carbon-medium"} {
+		if !strings.Contains(out24, want) {
+			t.Errorf("expected %q on unified h=24 screen, got:\n%s", want, out24)
+		}
 	}
-	if !strings.Contains(track1, "[2] Antigravity (5h:2k 7d:2k)") {
-		t.Errorf("expected live Antigravity 5h/7d tab badge in header, got:\n%s", track1)
+	if strings.Contains(out24, "3k TPM") {
+		t.Errorf("expected zero cross-track token aggregation, got:\n%s", out24)
 	}
 
-	// 2b. Press Tab -> Track 2 (Antigravity): shows ONLY 2k Antigravity 5h/7d tokens, plus live AI Studio badge in header.
+	// 2b. Standard (h=30): adds 5m activity sparkline sublines while keeping <= 30 lines.
+	out30 := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 30, now)
+	assertGeometry(t, "BothActive(h=30)", out30, 30)
+	if !strings.Contains(out30, "Activity ") || !strings.Contains(out30, "(5m)") {
+		t.Errorf("expected standard-tier 5m activity subline at h=30, got:\n%s", out30)
+	}
+
+	// 2c. Tall / Detailed (h=38): adds AI Studio bottleneck capacity bar while keeping <= 38 lines.
+	out38 := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 38, now)
+	assertGeometry(t, "BothActive(h=38)", out38, 38)
+	if !strings.Contains(out38, "↳ ") || !strings.Contains(out38, "RPM left:") {
+		t.Errorf("expected detailed-tier bottleneck capacity bar at h=38, got:\n%s", out38)
+	}
+
+	// 3. Keybindings & forced density overrides at h=30.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	HandleKeypressesFromReader(bytes.NewReader([]byte{9}), both, view, cancel, nil, func() int { return 2 })
 	_ = ctx
-	if view.Snapshot().Track != TrackAntigravity {
-		t.Fatalf("expected Tab to toggle TrackAuto(AIStudio) -> TrackAntigravity, got %v", view.Snapshot().Track)
+	HandleKeypressesFromReader(bytes.NewReader([]byte("v")), both, view, cancel, nil, func() int { return 4 })
+	if view.Snapshot().Density != DensityCompact {
+		t.Fatalf("expected 'v' to cycle Auto -> Compact, got %v", view.Snapshot().Density)
 	}
-	track2 := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 24, now)
-	assertGeometry(t, "Track2Antigravity(h=24)", track2, 24)
-	if !strings.Contains(track2, "[Σ] ANTIGRAVITY USAGE") || !strings.Contains(track2, "gemini-4-carbon-medium") || !strings.Contains(track2, "[1] AI Studio (1 RPM") {
-		t.Errorf("expected Antigravity track + live AI Studio badge, got:\n%s", track2)
-	}
-
-	// 2c. Press '1' -> Track 1, press '2' -> Track 2.
-	HandleKeypressesFromReader(bytes.NewReader([]byte("1")), both, view, cancel, nil, func() int { return 2 })
-	if view.Snapshot().Track != TrackAIStudio {
-		t.Fatalf("expected '1' to select TrackAIStudio, got %v", view.Snapshot().Track)
-	}
-	HandleKeypressesFromReader(bytes.NewReader([]byte("2")), both, view, cancel, nil, func() int { return 2 })
-	if view.Snapshot().Track != TrackAntigravity {
-		t.Fatalf("expected '2' to select TrackAntigravity, got %v", view.Snapshot().Track)
+	out30Compact := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 30, now)
+	assertGeometry(t, "BothActive(h=30,Compact)", out30Compact, 30)
+	if strings.Contains(out30Compact, "Activity ") {
+		t.Errorf("expected forced Compact mode at h=30 to omit 5m Activity subline:\n%s", out30Compact)
 	}
 
-	// 3. Quota explainer overlay fits <= 24 lines, 76 cols, and documents separate quotas + 5h/weekly + BYOK.
+	HandleKeypressesFromReader(bytes.NewReader([]byte("v")), both, view, cancel, nil, func() int { return 4 })
+	if view.Snapshot().Density != DensityDetailed {
+		t.Fatalf("expected second 'v' to cycle Compact -> Detailed, got %v", view.Snapshot().Density)
+	}
+	out30Detailed := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 30, now)
+	assertGeometry(t, "BothActive(h=30,Detailed)", out30Detailed, 30)
+	if !strings.Contains(out30Detailed, "↳ ") || !strings.Contains(out30Detailed, "RPM left:") {
+		t.Errorf("expected forced Detailed mode at h=30 to show bottleneck bar:\n%s", out30Detailed)
+	}
+
+	HandleKeypressesFromReader(bytes.NewReader([]byte("v")), both, view, cancel, nil, func() int { return 4 })
+	if view.Snapshot().Density != DensityAuto {
+		t.Fatalf("expected third 'v' to cycle Detailed -> Auto, got %v", view.Snapshot().Density)
+	}
+
+	// 4. Dual-section overflow: [Tab] moves ▸ focus marker and [j] scrolls Antigravity independently.
+	overflow := stats.NewGatewayState("paid", false, nil, 4)
+	overflow.SetClock(func() time.Time { return now })
+	for i := 1; i <= 10; i++ {
+		overflow.RecordCompletionWithSource("proxy", fmt.Sprintf("proxy-m-%02d", i), 200, stats.UsageMetadata{
+			PromptTokenCount: 100 * (11 - i), TotalTokenCount: 100 * (11 - i),
+		}, true, 0, "")
+		overflow.RecordCompletionWithSource("antigravity", fmt.Sprintf("agy-m-%02d", i), 200, stats.UsageMetadata{
+			PromptTokenCount: 200 * (11 - i), TotalTokenCount: 200 * (11 - i),
+		}, true, 0, "")
+	}
+	snapOverflow := overflow.DashboardView(now)
+	ovView := NewViewState("tokens")
+
+	ovProxyFocus := RenderActiveDashboard(snapOverflow, ovView.Snapshot(), 8080, 24, now)
+	assertGeometry(t, "DualOverflow(AIStudioFocus,h=24)", ovProxyFocus, 24)
+	if !strings.Contains(ovProxyFocus, "▸AI STUDIO API") || strings.Contains(ovProxyFocus, "▸ANTIGRAVITY") {
+		t.Errorf("expected focus marker on AI STUDIO API initially:\n%s", ovProxyFocus)
+	}
+
+	HandleKeypressesFromReader(bytes.NewReader([]byte{9}), overflow, ovView, cancel, nil, func() int { return 2 })
+	HandleKeypressesFromReader(bytes.NewReader([]byte("j")), overflow, ovView, cancel, nil, func() int { return 2 })
+	if ovSnap := ovView.Snapshot(); ovSnap.FocusSection != SectionAntigravity || ovSnap.AntigravityScroll != 1 || ovSnap.AIStudioScroll != 0 {
+		t.Fatalf("expected Tab+j to scroll Antigravity independently (focus=%v agy=%d proxy=%d)",
+			ovSnap.FocusSection, ovSnap.AntigravityScroll, ovSnap.AIStudioScroll)
+	}
+	ovAgyFocus := RenderActiveDashboard(snapOverflow, ovView.Snapshot(), 8080, 24, now)
+	assertGeometry(t, "DualOverflow(AgyFocus,h=24)", ovAgyFocus, 24)
+	if !strings.Contains(ovAgyFocus, "▸ANTIGRAVITY") || strings.Contains(ovAgyFocus, "▸AI STUDIO API") {
+		t.Errorf("expected focus marker to move to ANTIGRAVITY after Tab:\n%s", ovAgyFocus)
+	}
+	if strings.Contains(ovAgyFocus, "agy-m-01 ") {
+		t.Errorf("expected agy-m-01 to scroll out of view after 'j':\n%s", ovAgyFocus)
+	}
+
+	// 5. Expanded 429 health diagnostics in Detailed (h=38) mode.
+	throttledState := stats.NewGatewayState("paid", false, nil, 4)
+	throttledState.SetClock(func() time.Time { return now })
+	throttledState.RecordCompletionWithSource("proxy", "gemini-4-neon", 429, stats.UsageMetadata{}, false, 30, "429 RESOURCE_EXHAUSTED")
+	out429 := RenderActiveDashboard(throttledState.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 38, now)
+	assertGeometry(t, "Throttled429(h=38)", out429, 38)
+	if !strings.Contains(out429, "429 Quotas:") || !strings.Contains(out429, config.URLCloudQuotas) {
+		t.Errorf("expected expanded 429 quota URL alert at h=38:\n%s", out429)
+	}
+
+	// 6. Quota explainer overlay fits <= 24 lines, 76 cols, and documents separate quotas + 5h/weekly + BYOK.
 	quota := RenderQuotaOverlay()
 	assertGeometry(t, "QuotaOverlayExplainer", quota, 24)
 	for _, needle := range []string{"AI STUDIO API", "NO weekly quota", "5-hour rolling refill", "BYOK", "/usage"} {

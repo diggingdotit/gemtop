@@ -471,7 +471,7 @@ func TestLayoutRendersWithoutCrash(t *testing.T) {
 	}
 
 	active := tui.RenderActiveDashboard(state.DashboardView(now), view, 8080, 24, now)
-	if (!strings.Contains(active, "TOP 2 ACTIVE MODELS") && !strings.Contains(active, "TOP 3 ACTIVE MODELS")) || !strings.Contains(active, "AI STUDIO API TOTALS") {
+	if !strings.Contains(active, "AI STUDIO API") || !strings.Contains(active, "gemini-3.8-flash") || !strings.Contains(active, "ANTIGRAVITY") {
 		t.Errorf("active dashboard render failure: %s", active)
 	}
 }

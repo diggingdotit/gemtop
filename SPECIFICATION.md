@@ -322,7 +322,7 @@ type AppConfig struct {
 * **Daily Slate Pruning & Manual Reset:** Resets automatically at 00:00 Pacific Time (`PacificLoc`). On startup, `stats.LoadDiskState` starts clean when the persisted state file is from a previous Pacific date and skips zero-RPD ghost models, preventing stale historical models from reappearing with zero traffic. Operators can also start fresh via `-reset-state` or clear and flush immediately via `[c]` (`GatewayState.Reset()` + `OnClear`).
 
 ### 4.3 Passive Antigravity Transcript Watcher (`internal/antigravity`)
-* Enabled by default (opt-out via `-w=false` / `--watch-antigravity=false` or `"watch_antigravity": false` in `~/.gemtop.json`); displayed on its own independent **Track `[2]` Antigravity** view (`[1]`/`[2]`/`[Tab]` to switch) with rolling `5h` and `7d` hourly buckets persisted across restarts (`antigravity_hourly` in `~/.gemtop-state*.json`) and zero combined aggregation with Track `[1]` AI Studio API RPM/TPM/RPD limits.
+* Enabled by default (opt-out via `-w=false` / `--watch-antigravity=false` or `"watch_antigravity": false` in `~/.gemtop.json`); rendered in its own independent **ANTIGRAVITY** section on the unified single-screen dashboard with rolling `5h` and `7d` hourly buckets persisted across restarts (`antigravity_hourly` in `~/.gemtop-state*.json`) and zero combined aggregation with AI Studio API RPM/TPM/RPD limits.
 * Passively polls `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` read-only via `os.DirFS` byte-offset cursors (1.5s cadence, bounded `256 KB` line reader, max 64 active files, seeking to EOF on pre-existing transcripts at startup and reading newly created conversations from offset `0`).
 * Ingests `PLANNER_RESPONSE` (`status == "DONE"`) and `CHECKPOINT` (`/compact`, attributed to the conversation's last seen model) using additive token accounting (`PromptTokenCount = input_tokens + cache_read_tokens`), emitting sanitized model IDs and numeric `stats.UsageMetadata` into `GatewayState.RecordCompletionWithSource("antigravity", ...)` without retaining or exposing prompt text or filesystem paths.
 
@@ -392,7 +392,7 @@ type AppConfig struct {
 ## Section 6: ANSI Terminal Formatting & Layout Engine
 
 * **WCAG 2.1 Double-Encoding:** Color-coded status badges (`[OK]` green, `[WARN]` yellow, `[CRIT]` red) with visual text markers.
-* **Strict 76x24 Geometry & Viewport Scrolling:** Enforces 76-column boxes, a `<=24`-line compact budget (`h < 28`), and clamped viewport pagination (`tui.ActiveModelsPageSize`, `tui.ClampScrollOffset`).
+* **Strict 76-Column Single-Screen Adaptive Layout:** Displays both **AI STUDIO API** (RPM/TPM/RPD + 429 health) and **ANTIGRAVITY** (observed `5h`/`7d` windows) on one screen with zero combined aggregation; idle sections collapse to 1 line, and visible model counts plus verbosity (`Compact` `h <= 24`, `Standard` `25..33`, `Detailed` `h >= 34`, overridable via `[v]`) dynamically fill the available terminal height (`<= h`, strict `<= 24` when `h <= 24`) with clamped per-section pagination (`tui.ActiveModelsPageSize`, `tui.ClampScrollOffset`).
 * **Visible Width Calculation (`tui.VisibleWidth`, `tui.TruncateVisible`):** ANSI sequences and zero-width runes are handled consistently for exact column measurements and truncation.
 * **Screen Anti-Ghosting (`tui.FormatScreen`):** Emits `\033[K` on every line and `\033[J` on the screen base.
 
@@ -404,7 +404,9 @@ type AppConfig struct {
 * `[Space]`: Pause / Resume screen rendering (counters continue in background).
 * `[p]`: Cycle active quota profile (`paid` ➔ `free` ➔ `custom`).
 * `[s]`: Toggle model ranking metric (Tokens vs Requests) and reset viewport scroll offset.
-* `[↑/↓]` / `[j/k]`: Scroll active model viewport when more active models exist than fit on screen (clamped safely on `SIGWINCH` resize and model count changes; `tui.HandleKeypressesFromReader` consumes full ANSI CSI/SS3 sequences cleanly).
+* `[v]`: Cycle layout density (`Auto` ➔ `Compact` ➔ `Detailed`).
+* `[↑/↓]` / `[j/k]`: Scroll the focused model table when more active models exist than fit on screen (clamped safely on `SIGWINCH` resize and model count changes; `tui.HandleKeypressesFromReader` consumes full ANSI CSI/SS3 sequences cleanly).
+* `[Tab]`: Switch `[↑/↓]` / `[j/k]` scroll focus between the AI Studio API and Antigravity tables when both overflow.
 * `Ctrl+L`: Trigger immediate full-screen redraw.
 * `[c]`: Clear active models, rolling counters, and status totals, flushing the clean state to disk immediately.
 * `[h]` / `[?]`: Open Help & Metric Definitions overlay.
@@ -430,7 +432,7 @@ type AppConfig struct {
   * `proxy_test.go`: Model route extraction, usage metadata streaming parser, error message extraction, loopback/origin security, URL redaction, Go 1.22 `Rewrite` pipeline, and normalized loopback CORS headers (including `502` error responses).
   * `stats_test.go` & `usage_log_test.go`: 60s sliding window rates, 5m churn tracking, atomic disk persistence with `fsync`, previous-day slate pruning, `Reset()`, live `Snapshot()` generation, and append-only `0600` `UsageLogger` JSONL export (symlink/directory rejection, permission tightening, and `-race` concurrency).
   * `terminal_test.go`: C0/C1/Bidi injection shielding, `TIOCGWINSZ` terminal sizing, alternate screen restoration, panic hooks, `SIGWINCH` delivery.
-  * `tui_test.go`: WCAG 2.1 status badge formatting, Unicode sparklines, box visual geometry (76 columns across empty/help/quota/active views), responsive 24/30-line layouts, viewport scroll clamping & rendering, ANSI CSI/SS3 keypress & `Ctrl+L` decoding, and concurrent render/scroll/plain-log race safety.
+  * `tui_test.go`: WCAG 2.1 status badge formatting, Unicode sparklines, box visual geometry (76 columns across empty/help/quota/active views), adaptive 24/30/38-line single-screen layouts (`[v]` density cycling & `[Tab]` per-section focus), viewport scroll clamping & rendering, ANSI CSI/SS3 keypress & `Ctrl+L` decoding, and concurrent render/scroll/plain-log race safety.
   * `main_test.go`: Server error context cancellation, CLI flag defaults, single-letter & double-dash flag alias precedence, grouped usage output, loopback CORS `OPTIONS` preflights, `/__gemtop/health` & `/__gemtop/status` endpoints, and concurrent endpoint/traffic race stress.
 * **Integration Tests (`tests/integration_test.go`):** Executes full in-process proxy pipelines against live loopback HTTP/SSE mock servers using `proxy.NewGatewayReverseProxy` with complete host/origin guards matching `main.go`.
 * **End-to-End Binary Tests (`tests/e2e_test.go`):** Compiles `./cmd/gemtop` and executes the real binary as an isolated subprocess to verify `-v`, `-h`/`--help` (exit `0` + grouped aliases), single-letter CLI aliases (`-w`, `-l`, `-n`, `-r`, `-p`, `-P`, `-c`, `-s`, `-t`, `-T`), loopback proxying (including `gemini-5-*` future models), `-watch-antigravity` passive transcript tailing, real `main.go` Host/Origin/Fetch-Metadata security guards, loopback CORS preflights & proxied response headers, `/__gemtop/health` & `/__gemtop/status` endpoints, `-port` collision / `-auto-port` fallback, `-reset-state`, `-plain` stdout logging, and graceful `SIGINT` state persistence.

@@ -14,51 +14,63 @@ const (
 	ModalQuotas
 )
 
-// TrackMode selects which independent quota track is focused in the TUI.
-type TrackMode int
+// DensityMode controls how much visual detail is shown per model and section.
+type DensityMode int
 
 const (
-	// TrackAuto focuses Track 2 (Antigravity) if only Antigravity has activity, otherwise Track 1 (AI Studio API).
-	TrackAuto TrackMode = iota
-	// TrackAIStudio focuses Track 1: Google AI Studio API Gateway (RPM / TPM / RPD limits & 429 alerts).
-	TrackAIStudio
-	// TrackAntigravity focuses Track 2: Google Antigravity local usage (observed 5h / 7d rolling windows).
-	TrackAntigravity
+	// DensityAuto selects Compact (h <= 24), Standard (25..33), or Detailed (h >= 34) from terminal height.
+	DensityAuto DensityMode = iota
+	// DensityCompact forces dense 1-line-per-model tables to maximize visible models.
+	DensityCompact
+	// DensityDetailed shows bottleneck capacity bars and expanded diagnostics when height allows.
+	DensityDetailed
 )
 
-// ResolveTrack returns the concrete active track (TrackAIStudio or TrackAntigravity) given current track activity.
-func ResolveTrack(mode TrackMode, hasProxy, hasAntigravity bool) TrackMode {
-	switch mode {
-	case TrackAIStudio:
-		return TrackAIStudio
-	case TrackAntigravity:
-		return TrackAntigravity
+// String returns a human-readable label for the density mode.
+func (d DensityMode) String() string {
+	switch d {
+	case DensityCompact:
+		return "compact"
+	case DensityDetailed:
+		return "detailed"
 	default:
-		if !hasProxy && hasAntigravity {
-			return TrackAntigravity
-		}
-		return TrackAIStudio
+		return "auto"
 	}
 }
 
+// ScrollSection identifies which section table receives [↑/↓] / [j/k] scroll events when overflowing.
+type ScrollSection int
+
+const (
+	// SectionAIStudio directs scroll input to the AI Studio API models table.
+	SectionAIStudio ScrollSection = iota
+	// SectionAntigravity directs scroll input to the Antigravity models table.
+	SectionAntigravity
+)
+
 // ViewSnapshot is an immutable snapshot of TUI presentation state for a single render frame.
 type ViewSnapshot struct {
-	IsPaused     bool
-	SortBy       string
-	ActiveModal  ModalKind
-	Track        TrackMode
-	ScrollOffset int
+	IsPaused          bool
+	SortBy            string
+	ActiveModal       ModalKind
+	Density           DensityMode
+	FocusSection      ScrollSection
+	AIStudioScroll    int
+	AntigravityScroll int
+	ScrollOffset      int
 }
 
 // ViewState encapsulates mutable TUI-only presentation state (pause, sort metric, modal overlays,
-// active quota track, and viewport scroll offset) independently of core gateway telemetry.
+// density mode, and per-section viewport scroll offsets) independently of core gateway telemetry.
 type ViewState struct {
-	mu           sync.RWMutex
-	isPaused     bool
-	sortBy       string
-	activeModal  ModalKind
-	track        TrackMode
-	scrollOffset int
+	mu                sync.RWMutex
+	isPaused          bool
+	sortBy            string
+	activeModal       ModalKind
+	density           DensityMode
+	focusSection      ScrollSection
+	aiStudioScroll    int
+	antigravityScroll int
 }
 
 // NewViewState constructs a ViewState initialized with defaultSortBy ("tokens" or "requests").
@@ -78,12 +90,19 @@ func (v *ViewState) Snapshot() ViewSnapshot {
 	}
 	v.mu.RLock()
 	defer v.mu.RUnlock()
+	activeOffset := v.aiStudioScroll
+	if v.focusSection == SectionAntigravity {
+		activeOffset = v.antigravityScroll
+	}
 	return ViewSnapshot{
-		IsPaused:     v.isPaused,
-		SortBy:       v.sortBy,
-		ActiveModal:  v.activeModal,
-		Track:        v.track,
-		ScrollOffset: v.scrollOffset,
+		IsPaused:          v.isPaused,
+		SortBy:            v.sortBy,
+		ActiveModal:       v.activeModal,
+		Density:           v.density,
+		FocusSection:      v.focusSection,
+		AIStudioScroll:    v.aiStudioScroll,
+		AntigravityScroll: v.antigravityScroll,
+		ScrollOffset:      activeOffset,
 	}
 }
 
@@ -124,30 +143,48 @@ func (v *ViewState) CloseModal() {
 	v.activeModal = ModalNone
 }
 
-// SetTrack explicitly selects a track (TrackAIStudio, TrackAntigravity, or TrackAuto) and resets scroll offset.
-func (v *ViewState) SetTrack(mode TrackMode) {
+// CycleDensity cycles the layout density mode: Auto -> Compact -> Detailed -> Auto.
+func (v *ViewState) CycleDensity() DensityMode {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.track = mode
-	v.scrollOffset = 0
-}
-
-// ToggleTrack switches between TrackAIStudio and TrackAntigravity (resolving TrackAuto first)
-// and resets the scroll offset to 0.
-func (v *ViewState) ToggleTrack(hasProxy, hasAntigravity bool) TrackMode {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	current := ResolveTrack(v.track, hasProxy, hasAntigravity)
-	if current == TrackAIStudio {
-		v.track = TrackAntigravity
-	} else {
-		v.track = TrackAIStudio
+	switch v.density {
+	case DensityAuto:
+		v.density = DensityCompact
+	case DensityCompact:
+		v.density = DensityDetailed
+	default:
+		v.density = DensityAuto
 	}
-	v.scrollOffset = 0
-	return v.track
+	return v.density
 }
 
-// ToggleSort switches between "tokens" and "requests" sorting and resets scroll offset to 0.
+// SetDensity explicitly sets the layout density mode (useful for tests).
+func (v *ViewState) SetDensity(mode DensityMode) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.density = mode
+}
+
+// ToggleScrollSection switches keyboard scroll focus between the AI Studio and Antigravity tables.
+func (v *ViewState) ToggleScrollSection() ScrollSection {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.focusSection == SectionAIStudio {
+		v.focusSection = SectionAntigravity
+	} else {
+		v.focusSection = SectionAIStudio
+	}
+	return v.focusSection
+}
+
+// SetFocusSection explicitly sets which table receives scroll input.
+func (v *ViewState) SetFocusSection(sec ScrollSection) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.focusSection = sec
+}
+
+// ToggleSort switches between "tokens" and "requests" sorting and resets scroll offsets to 0.
 func (v *ViewState) ToggleSort() string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -156,33 +193,47 @@ func (v *ViewState) ToggleSort() string {
 	} else {
 		v.sortBy = "tokens"
 	}
-	v.scrollOffset = 0
+	v.aiStudioScroll = 0
+	v.antigravityScroll = 0
 	return v.sortBy
 }
 
-// ScrollBy adjusts the viewport scroll offset by delta within [0, max(0, totalItems-pageSize)]
+// ScrollBy adjusts the focused section's scroll offset by delta within [0, max(0, totalItems-pageSize)]
 // when no modal overlay is active, returning the clamped offset.
 func (v *ViewState) ScrollBy(delta, totalItems, pageSize int) int {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.activeModal != ModalNone {
-		return v.scrollOffset
+		if v.focusSection == SectionAntigravity {
+			return v.antigravityScroll
+		}
+		return v.aiStudioScroll
 	}
-	cur := ClampScrollOffset(v.scrollOffset, totalItems, pageSize)
-	v.scrollOffset = ClampScrollOffset(cur+delta, totalItems, pageSize)
-	return v.scrollOffset
+	if v.focusSection == SectionAntigravity {
+		cur := ClampScrollOffset(v.antigravityScroll, totalItems, pageSize)
+		v.antigravityScroll = ClampScrollOffset(cur+delta, totalItems, pageSize)
+		return v.antigravityScroll
+	}
+	cur := ClampScrollOffset(v.aiStudioScroll, totalItems, pageSize)
+	v.aiStudioScroll = ClampScrollOffset(cur+delta, totalItems, pageSize)
+	return v.aiStudioScroll
 }
 
-// SetScrollOffset sets the scroll offset directly (useful for tests).
+// SetScrollOffset sets the focused section's scroll offset directly (useful for tests).
 func (v *ViewState) SetScrollOffset(offset int) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.scrollOffset = offset
+	if v.focusSection == SectionAntigravity {
+		v.antigravityScroll = offset
+	} else {
+		v.aiStudioScroll = offset
+	}
 }
 
-// ResetScroll resets the viewport scroll offset to 0.
+// ResetScroll resets both section scroll offsets to 0.
 func (v *ViewState) ResetScroll() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.scrollOffset = 0
+	v.aiStudioScroll = 0
+	v.antigravityScroll = 0
 }
