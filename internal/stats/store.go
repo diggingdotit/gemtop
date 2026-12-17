@@ -14,14 +14,15 @@ import (
 
 // DiskState defines the JSON schema for atomic state persistence in ~/.gemtop-state.json.
 type DiskState struct {
-	Date      string         `json:"date"` // YYYY-MM-DD in Pacific Time.
-	RPDCounts map[string]int `json:"rpdCounts"`
-	TotalReqs map[string]int `json:"totalReqs"`
-	Tokens    map[string]int `json:"tokens"`
-	Total2xx  int            `json:"total2xx"`
-	Total4xx  int            `json:"total4xx"`
-	Total429  int            `json:"total429"`
-	Total5xx  int            `json:"total5xx"`
+	Date              string         `json:"date"` // YYYY-MM-DD in Pacific Time (AI Studio daily RPD reset).
+	RPDCounts         map[string]int `json:"rpdCounts"`
+	TotalReqs         map[string]int `json:"totalReqs"`
+	Tokens            map[string]int `json:"tokens"`
+	Total2xx          int            `json:"total2xx"`
+	Total4xx          int            `json:"total4xx"`
+	Total429          int            `json:"total429"`
+	Total5xx          int            `json:"total5xx"`
+	AntigravityHourly []HourlyBucket `json:"antigravity_hourly,omitempty"`
 }
 
 // StateStore manages atomic 0600 disk persistence and Pacific midnight rollover for GatewayState.
@@ -69,8 +70,10 @@ func (st *StateStore) Save(state *GatewayState) error {
 		loc = time.UTC
 	}
 
-	nowPacific := st.now().In(loc)
+	now := st.now()
+	nowPacific := now.In(loc)
 	todayStr := nowPacific.Format("2006-01-02")
+	cutoff7d := now.Add(-7 * 24 * time.Hour)
 
 	state.mu.RLock()
 	disk := DiskState{
@@ -87,6 +90,24 @@ func (st *StateStore) Save(state *GatewayState) error {
 		disk.RPDCounts[name] = m.RPD
 		disk.TotalReqs[name] = m.TotalReqs
 		disk.Tokens[name] = m.TotalTokens
+	}
+	if len(state.antigravityBuckets) > 0 {
+		buckets := make([]HourlyBucket, 0, len(state.antigravityBuckets))
+		for _, b := range state.antigravityBuckets {
+			if !time.Unix(b.HourUnix, 0).Add(time.Hour).Before(cutoff7d) {
+				buckets = append(buckets, *b)
+			}
+		}
+		sort.Slice(buckets, func(i, j int) bool {
+			if buckets[i].HourUnix != buckets[j].HourUnix {
+				return buckets[i].HourUnix < buckets[j].HourUnix
+			}
+			return buckets[i].Model < buckets[j].Model
+		})
+		if len(buckets) > maxAntigravityBuckets {
+			buckets = buckets[len(buckets)-maxAntigravityBuckets:]
+		}
+		disk.AntigravityHourly = buckets
 	}
 	state.mu.RUnlock()
 
@@ -176,9 +197,49 @@ func (st *StateStore) Load(state *GatewayState) {
 	}
 
 	now := st.now()
+	cutoff7d := now.Add(-7 * 24 * time.Hour)
+
+	// Restore rolling 7-day Antigravity hourly buckets independently of Pacific midnight rollover.
+	if len(disk.AntigravityHourly) > 0 {
+		state.mu.Lock()
+		if state.antigravityBuckets == nil {
+			state.antigravityBuckets = make(map[hourlyKey]*HourlyBucket)
+		}
+		for _, raw := range disk.AntigravityHourly {
+			if raw.Turns <= 0 && raw.Tokens <= 0 {
+				continue
+			}
+			if time.Unix(raw.HourUnix, 0).Add(time.Hour).Before(cutoff7d) {
+				continue
+			}
+			if terminal.SanitizeTerminalString(raw.Model) != raw.Model {
+				continue
+			}
+			norm := config.NormalizeModelID(raw.Model)
+			if !config.IsValidModelID(norm) {
+				continue
+			}
+			if len(state.antigravityBuckets) >= maxAntigravityBuckets {
+				break
+			}
+			key := hourlyKey{hourUnix: raw.HourUnix, model: norm}
+			b, exists := state.antigravityBuckets[key]
+			if !exists {
+				b = &HourlyBucket{HourUnix: raw.HourUnix, Model: norm}
+				state.antigravityBuckets[key] = b
+			}
+			b.Turns += max(0, raw.Turns)
+			b.Tokens += max(0, raw.Tokens)
+			b.Prompt += max(0, raw.Prompt)
+			b.Output += max(0, raw.Output)
+			b.Cached += max(0, raw.Cached)
+		}
+		state.mu.Unlock()
+	}
+
 	todayStr := now.In(loc).Format("2006-01-02")
 	if disk.Date != todayStr {
-		// Previous Pacific day's state: start fresh instead of reviving stale models.
+		// Previous Pacific day's AI Studio state: start fresh instead of reviving stale models.
 		return
 	}
 
@@ -239,6 +300,9 @@ func (st *StateStore) Load(state *GatewayState) {
 	if state.Models == nil {
 		state.Models = make(map[string]*ModelStats)
 	}
+	if state.ProxyModels == nil {
+		state.ProxyModels = make(map[string]*ModelStats)
+	}
 	state.Total2xx = max(0, disk.Total2xx)
 	state.Total4xx = max(0, disk.Total4xx)
 	state.Total429 = max(0, disk.Total429)
@@ -261,6 +325,21 @@ func (st *StateStore) Load(state *GatewayState) {
 		m.RPD = entry.rpd
 		m.TotalReqs = entry.reqs
 		m.TotalTokens = entry.tokens
+		pm, pmExists := state.ProxyModels[entry.name]
+		if !pmExists && len(state.ProxyModels) < maxTrackedModels {
+			pm = &ModelStats{
+				Name:          entry.name,
+				LastSeen:      now,
+				WindowHistory: make([]RequestSample, 0),
+				History5m:     make([]RequestSample, 0),
+			}
+			state.ProxyModels[entry.name] = pm
+		}
+		if pm != nil {
+			pm.RPD = entry.rpd
+			pm.TotalReqs = entry.reqs
+			pm.TotalTokens = entry.tokens
+		}
 		state.flagModelIfDeprecatedLocked(entry.name)
 	}
 }
@@ -279,6 +358,12 @@ func (st *StateStore) CheckMidnightRollover(state *GatewayState, lastDate *strin
 	if *lastDate != "" && *lastDate != currentDate {
 		state.mu.Lock()
 		for _, m := range state.Models {
+			m.RPD = 0
+		}
+		for _, m := range state.ProxyModels {
+			m.RPD = 0
+		}
+		for _, m := range state.AntigravityModels {
 			m.RPD = 0
 		}
 		state.mu.Unlock()

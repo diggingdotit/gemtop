@@ -620,3 +620,92 @@ func TestStateStoreMidnightRolloverDeterministic(t *testing.T) {
 		t.Errorf("expected RPD reset to 0 across midnight, got %d", rpd)
 	}
 }
+
+func TestSourceSeparatedModelsAndStatusBreakdown(t *testing.T) {
+	now := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
+	state := NewGatewayState("paid", false, nil, 4)
+	state.SetClock(func() time.Time { return now })
+
+	state.RecordCompletionWithSource("proxy", "gemini-4-neon", 200, UsageMetadata{
+		PromptTokenCount: 100, CandidatesTokenCount: 50, TotalTokenCount: 150,
+	}, true, 0, "")
+	state.RecordCompletionWithSource("antigravity", "gemini-4-neon", 200, UsageMetadata{
+		PromptTokenCount: 400, CachedContentTokenCount: 300, CandidatesTokenCount: 100, TotalTokenCount: 500,
+	}, true, 0, "")
+
+	view := state.DashboardView(now)
+	if len(view.ProxyModels) != 1 || view.ProxyModels[0].TotalTokens != 150 || view.ProxyModels[0].RPM != 1 {
+		t.Fatalf("unexpected ProxyModels: %+v", view.ProxyModels)
+	}
+	if len(view.AntigravityModels) != 1 || view.AntigravityModels[0].TotalTokens != 500 || view.AntigravityModels[0].CachedTokens != 300 {
+		t.Fatalf("unexpected AntigravityModels: %+v", view.AntigravityModels)
+	}
+
+	snap := state.Snapshot(now, "0.10.1", 8080)
+	if snap.TotalTokens != 650 || snap.TotalRequests != 2 {
+		t.Errorf("expected combined totals 650/2, got %d/%d", snap.TotalTokens, snap.TotalRequests)
+	}
+	if len(snap.SourcesBreakdown) != 2 {
+		t.Fatalf("expected 2 sources in SourcesBreakdown, got %+v", snap.SourcesBreakdown)
+	}
+	if p := snap.SourcesBreakdown["proxy"]; p.TotalTokens != 150 || p.TotalRequests != 1 {
+		t.Errorf("unexpected proxy breakdown: %+v", p)
+	}
+	if a := snap.SourcesBreakdown["antigravity"]; a.TotalTokens != 500 || a.CachedTokens != 300 || a.TotalRequests != 1 || a.Window5hTokens != 500 || a.Window7dTokens != 500 {
+		t.Errorf("unexpected antigravity breakdown: %+v", a)
+	}
+}
+
+func TestAntigravity5h7dBucketsAndCrossMidnightPersistence(t *testing.T) {
+	loc := time.UTC
+	tmpFile := filepath.Join(t.TempDir(), "state.json")
+
+	base := time.Date(2026, 12, 17, 12, 0, 0, 0, loc)
+	clock := base
+	state := NewGatewayState("paid", false, nil, 4)
+	state.SetClock(func() time.Time { return clock })
+
+	// 1. Old turn (8 days ago): should be pruned on save/load.
+	clock = base.Add(-8 * 24 * time.Hour)
+	state.RecordCompletionWithSource("antigravity", "gemini-4-carbon", 200, UsageMetadata{TotalTokenCount: 9999}, true, 0, "")
+
+	// 2. Turn 10 hours ago: inside 7d, outside 5h.
+	clock = base.Add(-10 * time.Hour)
+	state.RecordCompletionWithSource("antigravity", "gemini-4-carbon", 200, UsageMetadata{
+		PromptTokenCount: 1000, CachedContentTokenCount: 600, CandidatesTokenCount: 200, TotalTokenCount: 1200,
+	}, true, 0, "")
+
+	// 3. Turn 2 hours ago: inside both 5h and 7d.
+	clock = base.Add(-2 * time.Hour)
+	state.RecordCompletionWithSource("antigravity", "gemini-4-carbon", 200, UsageMetadata{
+		PromptTokenCount: 400, CachedContentTokenCount: 300, CandidatesTokenCount: 100, TotalTokenCount: 500,
+	}, true, 0, "")
+
+	// Also record an AI Studio proxy request on yesterday's date (base - 1 day) to verify cross-midnight behavior.
+	store := NewStateStore(tmpFile, loc)
+	saveTime := base.Add(-24 * time.Hour)
+	store.SetClock(func() time.Time { return saveTime })
+	if err := store.Save(state); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+
+	// Reload on a new day (base): AI Studio daily slate resets, but Antigravity 5h/7d buckets persist!
+	reloaded := NewGatewayState("paid", false, nil, 4)
+	store.SetClock(func() time.Time { return base })
+	store.Load(reloaded)
+
+	view := reloaded.DashboardView(base)
+	if len(view.ProxyModels) != 0 {
+		t.Errorf("expected AI Studio proxy models empty on new day, got %+v", view.ProxyModels)
+	}
+	if len(view.AntigravityModels) != 1 {
+		t.Fatalf("expected 1 restored Antigravity model, got %+v", view.AntigravityModels)
+	}
+	mv := view.AntigravityModels[0]
+	if mv.Window5hTurns != 1 || mv.Window5hTokens != 500 {
+		t.Errorf("expected 5h = 1 turn / 500 tokens, got %d / %d", mv.Window5hTurns, mv.Window5hTokens)
+	}
+	if mv.Window7dTurns != 2 || mv.Window7dTokens != 1700 {
+		t.Errorf("expected 7d = 2 turns / 1700 tokens, got %d / %d", mv.Window7dTurns, mv.Window7dTokens)
+	}
+}

@@ -215,6 +215,7 @@ type StatusSnapshot struct {
 	CachedTokens        int                      `json:"cached_tokens"`
 	StatusCounts        StatusCounters           `json:"status_counts"`
 	Models              map[string]ModelSnapshot `json:"models"`
+	SourcesBreakdown    map[string]SourceSummary `json:"sources_breakdown,omitempty"`
 	HasDeprecatedModels bool                     `json:"has_deprecated_models,omitempty"`
 	DeprecatedModels    []string                 `json:"deprecated_models,omitempty"`
 	LastClientErr       string                   `json:"last_client_error,omitempty"`
@@ -250,7 +251,8 @@ type AppConfig struct {
 	DefaultProfile    string             `json:"default_profile,omitempty"`
 	DefaultSortBy     string             `json:"default_sort_by,omitempty"`
 	TimeoutSeconds    int                `json:"timeout_seconds,omitempty"`
-	WatchAntigravity  bool               `json:"watch_antigravity,omitempty"`
+	WatchAntigravity  *bool              `json:"watch_antigravity,omitempty"`
+	UsageLog          string             `json:"usage_log,omitempty"`
 	AllowedHosts      []string           `json:"allowed_hosts,omitempty"`
 	Profiles          map[string]Profile `json:"profiles,omitempty"`
 }
@@ -311,7 +313,7 @@ type AppConfig struct {
 | `-T` | `--timeout` | `int` | `60` | Upstream response header timeout (seconds) |
 | `-u` | `--usage-log` | `string` | `""` | Append-only `0600` JSONL completion telemetry log path |
 | `-v` | `--version` | `bool` | `false` | Print version and exit `0` |
-| `-w` | `--watch-antigravity` | `bool` | `false` | Enable passive Antigravity `transcript.jsonl` watcher |
+| `-w` | `--watch-antigravity` | `bool` | `true` | Enable passive Antigravity `transcript.jsonl` watcher (`-w=false` to disable) |
 
 ### 4.2 Telemetry Persistence (`config.ResolveStateFilePath`)
 * Daily session statistics (RPD counts, token totals, HTTP status breakdowns) are persisted atomically to `~/.gemtop-state.json`.
@@ -320,7 +322,7 @@ type AppConfig struct {
 * **Daily Slate Pruning & Manual Reset:** Resets automatically at 00:00 Pacific Time (`PacificLoc`). On startup, `stats.LoadDiskState` starts clean when the persisted state file is from a previous Pacific date and skips zero-RPD ghost models, preventing stale historical models from reappearing with zero traffic. Operators can also start fresh via `-reset-state` or clear and flush immediately via `[c]` (`GatewayState.Reset()` + `OnClear`).
 
 ### 4.3 Passive Antigravity Transcript Watcher (`internal/antigravity`)
-* Enabled via `-w` / `--watch-antigravity` or `"watch_antigravity": true` in `~/.gemtop.json`.
+* Enabled by default (opt-out via `-w=false` / `--watch-antigravity=false` or `"watch_antigravity": false` in `~/.gemtop.json`); displayed on its own independent **Track `[2]` Antigravity** view (`[1]`/`[2]`/`[Tab]` to switch) with rolling `5h` and `7d` hourly buckets persisted across restarts (`antigravity_hourly` in `~/.gemtop-state*.json`) and zero combined aggregation with Track `[1]` AI Studio API RPM/TPM/RPD limits.
 * Passively polls `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` read-only via `os.DirFS` byte-offset cursors (1.5s cadence, bounded `256 KB` line reader, max 64 active files, seeking to EOF on pre-existing transcripts at startup and reading newly created conversations from offset `0`).
 * Ingests `PLANNER_RESPONSE` (`status == "DONE"`) and `CHECKPOINT` (`/compact`, attributed to the conversation's last seen model) using additive token accounting (`PromptTokenCount = input_tokens + cache_read_tokens`), emitting sanitized model IDs and numeric `stats.UsageMetadata` into `GatewayState.RecordCompletionWithSource("antigravity", ...)` without retaining or exposing prompt text or filesystem paths.
 

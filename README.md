@@ -144,7 +144,7 @@ Both single-dash (`-flag`) and double-dash (`--flag`) forms are accepted interch
 | **`-T`** | `--timeout` | `int` | `60` | Upstream response header timeout in seconds |
 | **`-u`** | `--usage-log` | `string` | `""` | Append-only `0600` JSONL path for numeric completion telemetry (offline analysis) |
 | **`-v`** | `--version` | `bool` | `false` | Print `gemtop` version and exit |
-| **`-w`** | `--watch-antigravity` | `bool` | `false` | Passively tail local Antigravity `transcript.jsonl` files for live token usage |
+| **`-w`** | `--watch-antigravity` | `bool` | `true` | Passively tail local Antigravity `transcript.jsonl` files for live token usage (`-w=false` to disable) |
 
 ---
 
@@ -275,7 +275,8 @@ While `gemtop` is running in your terminal, press any of these keys:
 | `[p]` | **Cycle Quota Profile** | Toggles between `paid`, `free`, and `custom` profile settings. |
 | `[s]` | **Toggle Metric Sorting** | Toggles model ranking by **Token Volume** vs **Request Count**. |
 | `[↑/↓]` / `[j/k]` | **Scroll Active Models** | Scrolls through tracked models when more models are active than fit on screen. |
-| `[l]` | **Quota Discovery Overlay** | Displays direct links to Google AI Studio and Google Cloud Quota portals. |
+| `[1]` / `[2]` / `[Tab]` | **Switch Quota Track** | Switches between **Track `[1]` AI Studio API** (RPM/TPM/RPD & 429 alerts) and **Track `[2]` Antigravity** (observed `5h` / `7d` rolling usage) — zero combined aggregation. |
+| `[l]` | **Quotas & Billing Explainer** | Displays AI Studio vs. Antigravity quota differences (including BYOK) and official Google portal links. |
 | `[c]` | **Clear Session Data** | Resets active models, counters, and sliding windows, and flushes cleared state to disk. |
 | `[h]` / `[?]` | **Toggle Help Overlay** | Displays keybinding summary and metric definitions in terminal. |
 | `[Ctrl+L]` | **Force Screen Redraw** | Immediately redraws the dashboard without altering counters. |
@@ -284,9 +285,20 @@ While `gemtop` is running in your terminal, press any of these keys:
 ---
 
 <a id="quotas"></a>
-## 🔍 Where to Find Your Exact Google Gemini Quotas & Limits
+## 🔍 AI Studio API vs. Antigravity Quotas & Billing Explainer
 
-Because the Google Gemini Developer API does not expose a quota query endpoint for developer API keys, use these direct official Google portals:
+Google AI Studio (Gemini Developer API) and Google Antigravity use **completely separate quota and billing pools**—so `gemtop` keeps them on **two independent tracks** (`[1]` AI Studio API vs. `[2]` Antigravity, switched via `[1]`/`[2]`/`[Tab]`) with **zero combined aggregation** and an always-visible cross-track status bar in the header:
+
+| Surface / Sign-In Mode | Billing & Quota Pool | Limit Dimensions | Shared with AI Studio API Key? |
+| :--- | :--- | :--- | :--- |
+| **Google AI Studio (Gemini Developer API)** | Per-GCP-project API tier (Free / Paid Tier 1–3) | **RPM / TPM / RPD** (60s rolling + 00:00 Pacific reset; Paid also has rolling 10-min spend limit; **no weekly quota**) | *(Baseline AI Studio pool)* |
+| **Antigravity — Personal Account** *(Free / AI Plus / AI Pro / AI Ultra)* | Google One subscription baseline quota (+ optional AI Credit overages on paid Pro/Ultra) | **5-hour & weekly** resets (Pro/Ultra) or **weekly** (Free/Plus) | **No — separate.** |
+| **Antigravity — Google Workspace** *(Team Standard / Team Premium / Workspace PAYG / Starter)* | Per-seat Gemini for business entitlement or org Workspace prepaid AI credits | Team / Workspace quota (no consumer 5h/weekly countdown bars; managed in `gemini.admin.google.com`) | **No — separate.** |
+| **Antigravity — Personal BYOK** *(Bring Your Own Gemini API Key)* | Your personal Google AI Studio Gemini API key | **RPM / TPM / RPD** on that AI Studio project | **YES — shared.** |
+| **Antigravity — GCP Pay As You Go** | Cloud Billing on your GCP project (Vertex AI API) | Vertex AI project quotas | **Separate quota surface** (Vertex AI vs. AI Studio). |
+
+- **Official Antigravity remaining quota:** Run `/usage` in Antigravity CLI (`agy`) or open **Settings > Models & Usage** in Antigravity App (`gemtop`'s Antigravity panel shows observed local token counts, turns, and cache hit rate from read-only transcripts).
+- **Official Google AI Studio & Cloud Quota portals:**
 
 1. **Google AI Studio (Live Rate Limits Dashboard)**: [https://aistudio.google.com/rate-limit](https://aistudio.google.com/rate-limit)  
    *Inspect your exact project-level Gemini 4 RPM, TPM, and RPD allocations for your current billing tier.*
@@ -297,7 +309,7 @@ Because the Google Gemini Developer API does not expose a quota query endpoint f
 4. **Official Gemini Pricing & Rate Limits Reference**: [https://ai.google.dev/pricing](https://ai.google.dev/pricing)  
    *Official Google documentation detailing standard tier allocations and token pricing.*
 
-Inside `gemtop`, simply press `[l]` at any time to view these URLs directly in your terminal.
+Inside `gemtop`, simply press `[l]` at any time to view the quota explainer and these URLs directly in your terminal.
 
 ---
 

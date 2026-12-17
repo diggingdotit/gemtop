@@ -463,7 +463,9 @@ func RenderHelpOverlay() string {
 	writeLine(&b, MakeBoxRow("[p]      Cycle active quota profile (Paid ➔ Free ➔ Custom)"))
 	writeLine(&b, MakeBoxRow("[s]      Toggle sorting metric (Tokens vs Requests)"))
 	writeLine(&b, MakeBoxRow("[↑/↓]    Scroll active models (or [j]/[k])"))
-	writeLine(&b, MakeBoxRow("[l]      View Google Gemini Quota Portals & Limit discovery links"))
+	writeLine(&b, MakeBoxRow("[1/2]    Switch quota track: [1] AI Studio API  |  [2] Antigravity"))
+	writeLine(&b, MakeBoxRow("[Tab]    Toggle between AI Studio API and Antigravity tracks"))
+	writeLine(&b, MakeBoxRow("[l]      View AI Studio vs. Antigravity Quotas & Billing Explainer"))
 	writeLine(&b, MakeBoxRow("[Ctrl+L] Force immediate screen redraw"))
 	writeLine(&b, MakeBoxRow("[q]      Clean shutdown"))
 	writeLine(&b, MakeBoxRow(""))
@@ -472,26 +474,24 @@ func RenderHelpOverlay() string {
 	return b.String()
 }
 
-// RenderQuotaOverlay displays direct navigation links to Google AI Studio and Google Cloud Quota portals.
+// RenderQuotaOverlay displays the AI Studio vs. Antigravity quota explainer and official portal links.
 func RenderQuotaOverlay() string {
 	var b strings.Builder
-	writeLine(&b, MakeBoxTop("GOOGLE GEMINI QUOTA PORTALS & LIMITS"))
-	writeLine(&b, MakeBoxRow("Google does not expose real-time rate limits via Developer API keys."))
-	writeLine(&b, MakeBoxRow("Find your exact allocated tier, limits, and request increases at:"))
+	writeLine(&b, MakeBoxTop("QUOTAS & BILLING: AI STUDIO API vs. ANTIGRAVITY"))
+	writeLine(&b, MakeBoxRow("AI STUDIO API (Track [1] — Per-Project RPM/TPM/RPD; NO weekly quota):"))
+	writeLine(&b, MakeBoxRow("• Free: 15 RPM / 1M TPM / 1500 RPD  |  Paid: 1000 RPM / 4M TPM / Inf"))
+	writeLine(&b, MakeBoxRow("• Resets 00:00 Pacific (Paid also has rolling 10-min spend limit)"))
+	writeLine(&b, MakeBoxRow("• AI Studio Keys:  "+config.URLAIStudioPortal))
+	writeLine(&b, MakeBoxRow("• Cloud Quotas:    "+config.URLCloudQuotas))
+	writeLine(&b, MakeBoxRow("• Pricing/Limits:  "+config.URLGeminiPricing))
 	writeLine(&b, MakeBoxRow(""))
-	writeLine(&b, MakeBoxRow("1. Google AI Studio (API Keys & Tier / Billing Setup):"))
-	writeLine(&b, MakeBoxRow("   "+config.URLAIStudioPortal))
+	writeLine(&b, MakeBoxRow("ANTIGRAVITY (Track [2] — Separate Account Quota; NO AI Studio RPM/TPM):"))
+	writeLine(&b, MakeBoxRow("• Personal Pro/Ultra: 5-hour rolling refill + weekly usage ceiling"))
+	writeLine(&b, MakeBoxRow("• Personal Free/Plus: weekly refresh  |  Workspace: Team / PAYG credits"))
+	writeLine(&b, MakeBoxRow("• Official remaining %: /usage (CLI) or Settings > Models & Usage (App)"))
 	writeLine(&b, MakeBoxRow(""))
-	writeLine(&b, MakeBoxRow("2. Google Cloud Console (Request Quota Increase):"))
-	writeLine(&b, MakeBoxRow("   "+config.URLCloudQuotas))
-	writeLine(&b, MakeBoxRow(""))
-	writeLine(&b, MakeBoxRow("3. Official Gemini API Pricing & Rate Limits Overview:"))
-	writeLine(&b, MakeBoxRow("   "+config.URLGeminiPricing))
-	writeLine(&b, MakeBoxRow(""))
-	writeLine(&b, MakeBoxRow("TIER SUMMARY:"))
-	writeLine(&b, MakeBoxRow("• Free: 15 RPM / 1M TPM / 1500 RPD (Standard free tier), May train"))
-	writeLine(&b, MakeBoxRow("• Paid: 1000 RPM / 4M TPM / Inf RPD (Pay-as-you-go), Data is private"))
-	writeLine(&b, MakeBoxRow("• Custom: Configurable via ~/.gemtop.json or GCP Quota Increase requests"))
+	writeLine(&b, MakeBoxRow("SHARED QUOTA EXCEPTION (BYOK):"))
+	writeLine(&b, MakeBoxRow("• Personal Gemini API key (BYOK) in Antigravity shares AI Studio RPM/TPM"))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("Press [Esc] or [l] to close this quota screen."))
 	writeLine(&b, MakeBoxBottom())
@@ -535,7 +535,71 @@ func RenderDashboardHeader(buf *strings.Builder, pName string, activeModelsCount
 	writeLine(buf, MakeBoxBottom())
 }
 
-// RenderAggregateTotalsSection formats the aggregate metrics and context caching efficiency box.
+// formatTrackTabRow builds the cross-track status bar inside the header box so both
+// Track [1] (AI Studio API) and Track [2] (Antigravity) stay visible at a glance,
+// showing "no current activity" for any idle track.
+func formatTrackTabRow(active TrackMode, proxyModels, agyModels []stats.ModelView, pName string, throttled bool) (string, string) {
+	var left, right string
+	if len(proxyModels) == 0 {
+		left = "[1] AI Studio (no current activity)"
+	} else {
+		rpm, worstPct := 0, 0
+		for _, m := range proxyModels {
+			rpm += m.RPM
+			lim := config.GetLimitsForModel(pName, m.Name)
+			if lim.RPM > 0 {
+				if p := int(float64(m.RPM) / float64(lim.RPM) * 100); p > worstPct {
+					worstPct = p
+				}
+			}
+			if lim.TPM > 0 {
+				if p := int(float64(m.TPM) / float64(lim.TPM) * 100); p > worstPct {
+					worstPct = p
+				}
+			}
+		}
+		if throttled {
+			left = fmt.Sprintf("[1] AI Studio (%d RPM · %s)", rpm, ansi("\033[1;31m")+"[429]"+ansi("\033[0m"))
+		} else {
+			left = fmt.Sprintf("[1] AI Studio (%d RPM · %s)", rpm, RenderStatusBadge(worstPct))
+		}
+	}
+
+	if len(agyModels) == 0 {
+		right = "[2] Antigravity (no current activity)"
+	} else {
+		tok5h, tok7d := 0, 0
+		for _, m := range agyModels {
+			tok5h += m.Window5hTokens
+			tok7d += m.Window7dTokens
+		}
+		right = fmt.Sprintf("[2] Antigravity (5h:%s 7d:%s)", FormatCount(tok5h), FormatCount(tok7d))
+	}
+
+	if active == TrackAIStudio {
+		left = "▸ " + left
+	} else {
+		right = "▸ " + right
+	}
+	return left, right
+}
+
+// RenderTrackHeader formats the top 5-line status header box with the live two-track tab bar.
+func RenderTrackHeader(buf *strings.Builder, active TrackMode, pName, uptimeStr, statusLabel string, port int, targetHost string, proxyModels, agyModels []stats.ModelView, throttled bool) {
+	writeLine(buf, MakeBoxTop("gemtop ────────────────────────────────── [ "+config.AppVersionBanner+" ]"))
+	tabLeft, tabRight := formatTrackTabRow(active, proxyModels, agyModels, pName, throttled)
+	writeLine(buf, MakeBoxRowSplit(tabLeft, tabRight))
+	if active == TrackAIStudio {
+		writeLine(buf, MakeBoxRow(fmt.Sprintf("Proxy:   http://localhost:%d ➔ %s", port, formatTargetHost(targetHost))))
+		writeLine(buf, MakeBoxRowSplit(fmt.Sprintf("Profile: [ %s ]   Status: %s", pName, statusLabel), fmt.Sprintf("Models: %-2d  Up: %s", len(proxyModels), uptimeStr)))
+	} else {
+		writeLine(buf, MakeBoxRow("Source:  Passive Read-Only Watcher (~/.gemini/antigravity*/.../transcript)"))
+		writeLine(buf, MakeBoxRowSplit("Plan:    Separate Quota (5h+7d Pro/Ultra · 7d Free · Team)", fmt.Sprintf("Up: %s", uptimeStr)))
+	}
+	writeLine(buf, MakeBoxBottom())
+}
+
+// RenderAggregateTotalsSection formats the AI Studio API aggregate metrics and context caching efficiency box.
 func RenderAggregateTotalsSection(buf *strings.Builder, totRPM, totTPM, totTodayReqs, totTodayTokens, totPromptTokens, totOutputTokens, totCachedTokens int, churnStr string, spark string) {
 	sumInOut := totPromptTokens + totOutputTokens
 	inPct := 0
@@ -550,15 +614,10 @@ func RenderAggregateTotalsSection(buf *strings.Builder, totRPM, totTPM, totToday
 	// In Gemini API UsageMetadata, promptTokenCount already includes cachedContentTokenCount.
 	cachingHitRate := 0
 	if totPromptTokens > 0 && totCachedTokens > 0 {
-		cachingHitRate = int(float64(totCachedTokens) / float64(totPromptTokens) * 100)
-		if cachingHitRate < 0 {
-			cachingHitRate = 0
-		} else if cachingHitRate > 100 {
-			cachingHitRate = 100
-		}
+		cachingHitRate = min(100, max(0, int(float64(totCachedTokens)/float64(totPromptTokens)*100)))
 	}
 
-	writeLine(buf, MakeBoxTop("[Σ] AGGREGATE TOTALS (All Models)"))
+	writeLine(buf, MakeBoxTop("[Σ] AI STUDIO API TOTALS (Proxy Only · 00:00 Pacific RPD)"))
 	writeLine(buf, MakeBoxRowSplit(
 		fmt.Sprintf("Throughput:  %-3d RPM       TPM: %-7s tokens/min", totRPM, FormatCount(totTPM)),
 		fmt.Sprintf("Churn: %s", churnStr),
@@ -573,6 +632,61 @@ func RenderAggregateTotalsSection(buf *strings.Builder, totRPM, totTPM, totToday
 	))
 	writeLine(buf, MakeBoxRow(
 		fmt.Sprintf("Efficiency:  %s tokens reused via Context Caching (%d%% hit rate)", FormatCount(totCachedTokens), cachingHitRate),
+	))
+	writeLine(buf, MakeBoxBottom())
+}
+
+// renderAntigravityTotalsBox formats the dedicated Antigravity [Σ] box using 5h and 7d rolling windows.
+func renderAntigravityTotalsBox(buf *strings.Builder, models []stats.ModelView, spark string) {
+	turns5h, tok5h, prompt5h, out5h, cached5h := 0, 0, 0, 0, 0
+	turns7d, tok7d := 0, 0
+	for _, m := range models {
+		turns5h += m.Window5hTurns
+		tok5h += m.Window5hTokens
+		prompt5h += m.Window5hPrompt
+		out5h += m.Window5hOutput
+		cached5h += m.Window5hCached
+		turns7d += m.Window7dTurns
+		tok7d += m.Window7dTokens
+	}
+	// If 5h window is empty (e.g. only older 7d history exists), fall back to 7d for token split bar.
+	dispPrompt, dispOut, dispCached := prompt5h, out5h, cached5h
+	if dispPrompt+dispOut == 0 {
+		for _, m := range models {
+			dispPrompt += m.Window7dPrompt
+			dispOut += m.Window7dOutput
+			dispCached += m.Window7dCached
+		}
+	}
+	sumInOut := dispPrompt + dispOut
+	inPct, outPct := 0, 0
+	if sumInOut > 0 {
+		inPct = int(float64(dispPrompt) / float64(sumInOut) * 100)
+		outPct = 100 - inPct
+	}
+	inBar := RenderBar(dispPrompt, sumInOut, 16)
+	outBar := RenderBar(dispOut, sumInOut, 5)
+	cachePct := 0
+	if dispPrompt > 0 && dispCached > 0 {
+		cachePct = min(100, max(0, int(float64(dispCached)/float64(dispPrompt)*100)))
+	}
+
+	writeLine(buf, MakeBoxTop("[Σ] ANTIGRAVITY USAGE (Observed · Separate Plan Quota)"))
+	writeLine(buf, MakeBoxRowSplit(
+		fmt.Sprintf("5h Window:   %-4d turns · %-7s tokens", turns5h, FormatCount(tok5h)),
+		"(Pro/Ultra 5h refill)",
+	))
+	writeLine(buf, MakeBoxRowSplit(
+		fmt.Sprintf("7d Weekly:   %-4d turns · %-7s tokens", turns7d, FormatCount(tok7d)),
+		"(Weekly ceiling · /usage)",
+	))
+	writeLine(buf, MakeBoxRowSplit(
+		fmt.Sprintf("Activity:    %s (5m trend)", spark),
+		fmt.Sprintf("Cache: %d%% hit (%s tok)", cachePct, FormatCount(dispCached)),
+	))
+	writeLine(buf, MakeBoxRowSplit(
+		fmt.Sprintf("Token Split: In: %s (%d%%) %s", FormatCount(dispPrompt), inPct, inBar),
+		fmt.Sprintf("Out: %s (%d%%) %s", FormatCount(dispOut), outPct, outBar),
 	))
 	writeLine(buf, MakeBoxBottom())
 }
@@ -603,15 +717,18 @@ func ClampScrollOffset(offset, totalItems, pageSize int) int {
 	return offset
 }
 
-// RenderTopModelsSection formats the active models metrics ranking within the current scroll viewport.
+// RenderTopModelsSection formats the active AI Studio API models metrics ranking within the current scroll viewport.
 func RenderTopModelsSection(buf *strings.Builder, ordered []modelOrder, pName string, topLimit, h, scrollOffset int, now time.Time) {
+	renderTopModelsSectionWithHeader(buf, ordered, pName, topLimit, h, scrollOffset, now, fmt.Sprintf(" TOP %d ACTIVE MODELS (Active Today)", topLimit), true)
+}
+
+func renderTopModelsSectionWithHeader(buf *strings.Builder, ordered []modelOrder, pName string, topLimit, h, scrollOffset int, now time.Time, leftHeader string, showScrollFooter bool) {
 	offset := ClampScrollOffset(scrollOffset, len(ordered), topLimit)
 	end := offset + topLimit
 	if end > len(ordered) {
 		end = len(ordered)
 	}
 
-	leftHeader := fmt.Sprintf(" TOP %d ACTIVE MODELS (Active Today)", topLimit)
 	if len(ordered) > topLimit {
 		navHint := "↑/↓"
 		if offset == 0 {
@@ -728,7 +845,7 @@ func RenderTopModelsSection(buf *strings.Builder, ordered []modelOrder, pName st
 		}
 	}
 
-	if len(ordered) > topLimit {
+	if showScrollFooter && len(ordered) > topLimit {
 		var remLine string
 		if end < len(ordered) {
 			remCount := len(ordered) - end
@@ -743,6 +860,98 @@ func RenderTopModelsSection(buf *strings.Builder, ordered []modelOrder, pName st
 		if remLine != "" {
 			writeLine(buf, TruncateVisible(remLine, 76))
 		}
+	}
+}
+
+func sortModelViews(models []stats.ModelView, sortBy string) []modelOrder {
+	ordered := make([]modelOrder, 0, len(models))
+	for _, m := range models {
+		score := m.TotalTokens
+		if sortBy == "requests" {
+			score = m.TotalReqs
+		}
+		ordered = append(ordered, modelOrder{m: m, score: score})
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].score != ordered[j].score {
+			return ordered[i].score > ordered[j].score
+		}
+		return ordered[i].m.Name < ordered[j].m.Name
+	})
+	return ordered
+}
+
+// renderAntigravityModelsSection formats observed Antigravity 5h/7d usage without applying
+// AI Studio RPM/TPM/RPD limit bars (since Antigravity uses its own plan quota unless BYOK).
+func renderAntigravityModelsSection(buf *strings.Builder, ordered []modelOrder, topLimit, scrollOffset int, now time.Time) {
+	offset := ClampScrollOffset(scrollOffset, len(ordered), topLimit)
+	end := offset + topLimit
+	if end > len(ordered) {
+		end = len(ordered)
+	}
+
+	leftHeader := " ANTIGRAVITY MODELS (Observed 5h / 7d Work — [l] Billing & BYOK)"
+	if len(ordered) > topLimit {
+		navHint := "↑/↓"
+		if offset == 0 {
+			navHint = "↓"
+		} else if end >= len(ordered) {
+			navHint = "↑"
+		}
+		rightIndicator := fmt.Sprintf("[%d-%d/%d %s j/k]", offset+1, end, len(ordered), navHint)
+		writeLine(buf, FormatRowSplit(leftHeader, rightIndicator, 76))
+	} else {
+		writeLine(buf, TruncateVisible(leftHeader, 76))
+	}
+	writeLine(buf, " ───────────────────────────────────────────────────────────────────────────")
+
+	totalScore := 0
+	for _, o := range ordered {
+		totalScore += o.score
+	}
+
+	for i := offset; i < end; i++ {
+		m := ordered[i].m
+		share := 0
+		if totalScore > 0 {
+			share = int(float64(ordered[i].score) / float64(totalScore) * 100)
+		}
+		seenAgo := now.Sub(m.LastSeen)
+		if seenAgo < 0 {
+			seenAgo = 0
+		}
+		seenStr := fmt.Sprintf("%ds", int(seenAgo.Seconds()))
+		if seenAgo.Hours() >= 24 {
+			seenStr = fmt.Sprintf("%dd", int(seenAgo.Hours()/24))
+		} else if seenAgo.Hours() >= 1 {
+			seenStr = fmt.Sprintf("%dh", int(seenAgo.Hours()))
+		} else if seenAgo.Minutes() >= 1 {
+			seenStr = fmt.Sprintf("%dm", int(seenAgo.Minutes()))
+		}
+
+		cachePct := 0
+		if m.Window5hPrompt > 0 && m.Window5hCached > 0 {
+			cachePct = min(100, int(float64(m.Window5hCached)/float64(m.Window5hPrompt)*100))
+		} else if m.Window7dPrompt > 0 && m.Window7dCached > 0 {
+			cachePct = min(100, int(float64(m.Window7dCached)/float64(m.Window7dPrompt)*100))
+		}
+
+		displayName := terminal.SanitizeTerminalString(m.Name)
+		mTitle := fmt.Sprintf(" #%d %s", i+1, displayName)
+		if config.IsModelDeprecated(m.Name) {
+			mTitle += " " + ansi("\033[1;33m") + "[DEPRECATED]" + ansi("\033[0m")
+		}
+		mMeta := fmt.Sprintf("[ %2d%% share ]  Seen: %s", share, seenStr)
+		writeLine(buf, FormatRowSplit(mTitle, mMeta, 76))
+
+		detail := fmt.Sprintf("    5h: %d turns · %s tok (%d%% cached)  │  7d: %d turns · %s tok",
+			m.Window5hTurns,
+			FormatCount(m.Window5hTokens),
+			cachePct,
+			m.Window7dTurns,
+			FormatCount(m.Window7dTokens),
+		)
+		writeLine(buf, TruncateVisible(detail, 76))
 	}
 }
 
@@ -778,7 +987,7 @@ func RenderGatewayHealthSection(buf *strings.Builder, snap stats.DashboardSnapsh
 				snap.Total2xx, snap.Total4xx, snap.Total429, snap.Total5xx, lastIssueStr)
 		}
 		writeLine(buf, TruncateVisible(healthLine, 76))
-		buf.WriteString(" [q] Quit   [Space] Pause   [h/?] Help   [p] Profile   [l] Quotas   [s] Sort")
+		buf.WriteString(" [q] Quit  [1/2/Tab] Track  [Space] Pause  [h/?] Help  [p] Profile  [l] Info")
 	} else {
 		writeLine(buf, " ───────────────────────────────────────────────────────────────────────────")
 		writeLine(buf, " GATEWAY HEALTH & DIAGNOSTICS")
@@ -807,11 +1016,30 @@ func RenderGatewayHealthSection(buf *strings.Builder, snap stats.DashboardSnapsh
 			depSummary := formatDeprecatedModelsSummary(snap.DeprecatedModels)
 			writeLine(buf, TruncateVisible(" Model Warning:    ⚠️ Deprecated/legacy models: "+depSummary, 76))
 		}
-		buf.WriteString("\n [q] Quit   [Space] Pause   [h/?] Help   [p] Profile   [l] Quotas   [s] Sort")
+		buf.WriteString("\n [q] Quit  [1/2/Tab] Track  [Space] Pause  [h/?] Help  [p] Profile  [l] Info")
 	}
 }
 
-// RenderActiveDashboard formats the main operational telemetry dashboard from immutable snapshots at now.
+func sortAntigravityViews(models []stats.ModelView, sortBy string) []modelOrder {
+	ordered := make([]modelOrder, 0, len(models))
+	for _, m := range models {
+		score := m.Window7dTokens
+		if sortBy == "requests" {
+			score = m.Window7dTurns
+		}
+		ordered = append(ordered, modelOrder{m: m, score: score})
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].score != ordered[j].score {
+			return ordered[i].score > ordered[j].score
+		}
+		return ordered[i].m.Name < ordered[j].m.Name
+	})
+	return ordered
+}
+
+// RenderActiveDashboard formats the focused quota track ([1] AI Studio API or [2] Antigravity)
+// from immutable snapshots at now with zero combined cross-track aggregation.
 func RenderActiveDashboard(snap stats.DashboardSnapshot, view ViewSnapshot, port int, termHeight int, now time.Time) string {
 	h := termHeight
 	if h <= 0 {
@@ -823,73 +1051,92 @@ func RenderActiveDashboard(snap stats.DashboardSnapshot, view ViewSnapshot, port
 
 	var buf strings.Builder
 	pName := terminal.SanitizeTerminalString(snap.Profile)
-	activeModelsCount := len(snap.Models)
 	uptime := time.Duration(0)
 	if !snap.StartTime.IsZero() && now.After(snap.StartTime) {
 		uptime = now.Sub(snap.StartTime)
 	}
 	uptimeStr := fmt.Sprintf("%02dh %02dm", int(uptime.Hours()), int(uptime.Minutes())%60)
 
+	throttled := snap.Total429 > 0 && !snap.Last429Time.IsZero() && now.Sub(snap.Last429Time) < 5*time.Minute
 	statusLabel := ansi("\033[32m") + "● NOMINAL" + ansi("\033[0m")
 	if view.IsPaused {
 		statusLabel = ansi("\033[33m") + "⏸ PAUSED" + ansi("\033[0m")
-	} else if snap.Total429 > 0 && !snap.Last429Time.IsZero() && now.Sub(snap.Last429Time) < 5*time.Minute {
+	} else if throttled {
 		statusLabel = ansi("\033[1;31m") + "🛑 THROTTLED" + ansi("\033[0m")
 	}
 
-	RenderDashboardHeader(&buf, pName, activeModelsCount, uptimeStr, statusLabel, port, snap.TargetHost, snap.Sources...)
-
-	totRPM, totTPM, totTodayReqs, totTodayTokens := 0, 0, 0, 0
-	totPromptTokens, totOutputTokens, totCachedTokens := 0, 0, 0
-	var all5mSamples []stats.RequestSample
-	ordered := make([]modelOrder, 0, len(snap.Models))
-
-	for _, m := range snap.Models {
-		totRPM += m.RPM
-		totTPM += m.TPM
-		totTodayReqs += m.RPD
-		totTodayTokens += m.TotalTokens
-		totPromptTokens += m.PromptTokens
-		totOutputTokens += m.OutputTokens
-		totCachedTokens += m.CachedTokens
-		all5mSamples = append(all5mSamples, m.History5m...)
-
-		score := m.TotalTokens
-		if view.SortBy == "requests" {
-			score = m.TotalReqs
-		}
-		ordered = append(ordered, modelOrder{m: m, score: score})
+	proxyModels := snap.ProxyModels
+	agyModels := snap.AntigravityModels
+	if len(proxyModels) == 0 && len(agyModels) == 0 && len(snap.Models) > 0 {
+		proxyModels = snap.Models
 	}
 
-	sort.Slice(ordered, func(i, j int) bool {
-		if ordered[i].score != ordered[j].score {
-			return ordered[i].score > ordered[j].score
+	activeTrack := ResolveTrack(view.Track, len(proxyModels) > 0, len(agyModels) > 0)
+	RenderTrackHeader(&buf, activeTrack, pName, uptimeStr, statusLabel, port, snap.TargetHost, proxyModels, agyModels, throttled)
+
+	if activeTrack == TrackAIStudio {
+		if len(proxyModels) == 0 {
+			writeLine(&buf, MakeBoxTop("[Σ] AI STUDIO API TOTALS (Proxy Only · 00:00 Pacific RPD)"))
+			writeLine(&buf, MakeBoxRow(fmt.Sprintf("No current AI Studio API activity — listening on http://localhost:%d", port)))
+			writeLine(&buf, MakeBoxRow("Point GEMINI_API_ENDPOINT to this proxy to track RPM / TPM / RPD limits."))
+			writeLine(&buf, MakeBoxBottom())
+			RenderGatewayHealthSection(&buf, snap, h, now)
+		} else {
+			totRPM, totTPM, totTodayReqs, totTodayTokens := 0, 0, 0, 0
+			totPromptTokens, totOutputTokens, totCachedTokens := 0, 0, 0
+			var proxy5mSamples []stats.RequestSample
+			churnSum := 0.0
+			for _, m := range proxyModels {
+				totRPM += m.RPM
+				totTPM += m.TPM
+				totTodayReqs += m.RPD
+				totTodayTokens += m.TotalTokens
+				totPromptTokens += m.PromptTokens
+				totOutputTokens += m.OutputTokens
+				totCachedTokens += m.CachedTokens
+				proxy5mSamples = append(proxy5mSamples, m.History5m...)
+				churnSum += m.ChurnPercent
+			}
+			aggChurn := churnSum / float64(len(proxyModels))
+			churnStr := fmt.Sprintf("▲ +%.0f%%", aggChurn)
+			if aggChurn < 0 {
+				churnStr = fmt.Sprintf("▼ %.0f%%", aggChurn)
+			} else if aggChurn == 0 {
+				churnStr = "▬  0%"
+			}
+			spark := RenderSparklineAt(proxy5mSamples, 10, now)
+			RenderAggregateTotalsSection(&buf, totRPM, totTPM, totTodayReqs, totTodayTokens, totPromptTokens, totOutputTokens, totCachedTokens, churnStr, spark)
+
+			proxyOrdered := sortModelViews(proxyModels, view.SortBy)
+			topLimit := ActiveModelsPageSize(h)
+			RenderTopModelsSection(&buf, proxyOrdered, pName, topLimit, h, view.ScrollOffset, now)
+			RenderGatewayHealthSection(&buf, snap, h, now)
 		}
-		return ordered[i].m.Name < ordered[j].m.Name
-	})
+	} else {
+		if len(agyModels) == 0 {
+			writeLine(&buf, MakeBoxTop("[Σ] ANTIGRAVITY USAGE (Observed · Separate Plan Quota)"))
+			writeLine(&buf, MakeBoxRow("No current Antigravity activity — passively watching local transcripts."))
+			writeLine(&buf, MakeBoxRow("Official remaining %: run /usage (CLI) or Settings > Models & Usage (App)"))
+			writeLine(&buf, MakeBoxBottom())
+			buf.WriteString(" [q] Quit  [1/2/Tab] Track  [Space] Pause  [h/?] Help  [s] Sort  [l] Info")
+		} else {
+			var agy5mSamples []stats.RequestSample
+			for _, m := range agyModels {
+				agy5mSamples = append(agy5mSamples, m.History5m...)
+			}
+			spark := RenderSparklineAt(agy5mSamples, 10, now)
+			renderAntigravityTotalsBox(&buf, agyModels, spark)
 
-	aggChurn := 0.0
-	if len(snap.Models) > 0 {
-		churnSum := 0.0
-		for _, m := range snap.Models {
-			churnSum += m.ChurnPercent
+			agyOrdered := sortAntigravityViews(agyModels, view.SortBy)
+			agyLimit := 4
+			if h >= 28 {
+				agyLimit = 6
+			}
+			renderAntigravityModelsSection(&buf, agyOrdered, agyLimit, view.ScrollOffset, now)
+			writeLine(&buf, TruncateVisible(" Official remaining %: run /usage (CLI) or Settings > Models & Usage (App)", 76))
+			buf.WriteString(" [q] Quit  [1/2/Tab] Track  [Space] Pause  [h/?] Help  [s] Sort  [l] Info")
 		}
-		aggChurn = churnSum / float64(len(snap.Models))
 	}
-	churnStr := fmt.Sprintf("▲ +%.0f%%", aggChurn)
-	if aggChurn < 0 {
-		churnStr = fmt.Sprintf("▼ %.0f%%", aggChurn)
-	} else if aggChurn == 0 {
-		churnStr = "▬  0%"
-	}
-
-	spark := RenderSparklineAt(all5mSamples, 10, now)
-	RenderAggregateTotalsSection(&buf, totRPM, totTPM, totTodayReqs, totTodayTokens, totPromptTokens, totOutputTokens, totCachedTokens, churnStr, spark)
-
-	topLimit := ActiveModelsPageSize(h)
-
-	RenderTopModelsSection(&buf, ordered, pName, topLimit, h, view.ScrollOffset, now)
-	RenderGatewayHealthSection(&buf, snap, h, now)
 
 	res := buf.String()
 	if h < 28 {
@@ -1040,6 +1287,12 @@ func HandleKeypressesFromReader(r io.Reader, state *stats.GatewayState, view *Vi
 				case 'q', 'Q', 3: // Ctrl+C.
 					cancel()
 					return
+				case '1':
+					view.SetTrack(TrackAIStudio)
+				case '2':
+					view.SetTrack(TrackAntigravity)
+				case 9: // Tab: toggle between Track 1 (AI Studio API) and Track 2 (Antigravity).
+					view.ToggleTrack(state.HasProxyActivity(), state.HasAntigravityActivity())
 				case 12: // Ctrl+L: force immediate screen redraw.
 					// Handled by notifyRender() below.
 				case ' ':

@@ -113,7 +113,7 @@
     <g id="live-tui">
       <rect x="320" y="412" width="340" height="62" rx="9" fill="#161b22" stroke="#334155" stroke-width="1.2"/>
       <text x="490" y="440" text-anchor="middle" class="sans card-title">Live ANSI TUI</text>
-      <text x="490" y="460" text-anchor="middle" class="sans card-sub">Sparklines · Viewport Scroll</text>
+      <text x="490" y="460" text-anchor="middle" class="sans card-sub">[1] AI Studio · [2] Antigravity (5h/7d)</text>
     </g>
   </g>
 
@@ -134,9 +134,9 @@
   <text x="707" y="339" text-anchor="middle" class="mono wire-label">JSONL</text>
   <line x1="736" y1="349" x2="666" y2="349" stroke="#34d399" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-right)"/>
 
-  <g id="antigravity-watcher">
-    <rect x="736" y="318" width="216" height="62" rx="10" fill="#064e3b" fill-opacity="0.35" stroke="#34d399" stroke-width="1.2"/>
-    <text x="844" y="346" text-anchor="middle" class="sans card-title">Antigravity Watcher</text>
-    <text x="844" y="366" text-anchor="middle" class="mono" font-size="9.5" fill="#34d399">-watch-antigravity (read-only)</text>
-  </g>
+    <g id="antigravity-watcher">
+      <rect x="736" y="318" width="216" height="62" rx="10" fill="#064e3b" fill-opacity="0.35" stroke="#34d399" stroke-width="1.2"/>
+      <text x="844" y="346" text-anchor="middle" class="sans card-title">Antigravity Watcher</text>
+      <text x="844" y="366" text-anchor="middle" class="mono" font-size="9.5" fill="#34d399">-w default on (read-only)</text>
+    </g>
 </svg>

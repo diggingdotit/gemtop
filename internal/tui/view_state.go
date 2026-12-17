@@ -10,25 +10,54 @@ const (
 	ModalNone ModalKind = iota
 	// ModalHelp renders the keybinding and metric definitions overlay.
 	ModalHelp
-	// ModalQuotas renders the Google Gemini quota portal links overlay.
+	// ModalQuotas renders the AI Studio vs. Antigravity quota explainer overlay.
 	ModalQuotas
 )
+
+// TrackMode selects which independent quota track is focused in the TUI.
+type TrackMode int
+
+const (
+	// TrackAuto focuses Track 2 (Antigravity) if only Antigravity has activity, otherwise Track 1 (AI Studio API).
+	TrackAuto TrackMode = iota
+	// TrackAIStudio focuses Track 1: Google AI Studio API Gateway (RPM / TPM / RPD limits & 429 alerts).
+	TrackAIStudio
+	// TrackAntigravity focuses Track 2: Google Antigravity local usage (observed 5h / 7d rolling windows).
+	TrackAntigravity
+)
+
+// ResolveTrack returns the concrete active track (TrackAIStudio or TrackAntigravity) given current track activity.
+func ResolveTrack(mode TrackMode, hasProxy, hasAntigravity bool) TrackMode {
+	switch mode {
+	case TrackAIStudio:
+		return TrackAIStudio
+	case TrackAntigravity:
+		return TrackAntigravity
+	default:
+		if !hasProxy && hasAntigravity {
+			return TrackAntigravity
+		}
+		return TrackAIStudio
+	}
+}
 
 // ViewSnapshot is an immutable snapshot of TUI presentation state for a single render frame.
 type ViewSnapshot struct {
 	IsPaused     bool
 	SortBy       string
 	ActiveModal  ModalKind
+	Track        TrackMode
 	ScrollOffset int
 }
 
 // ViewState encapsulates mutable TUI-only presentation state (pause, sort metric, modal overlays,
-// and active-model viewport scroll offset) independently of core gateway telemetry.
+// active quota track, and viewport scroll offset) independently of core gateway telemetry.
 type ViewState struct {
 	mu           sync.RWMutex
 	isPaused     bool
 	sortBy       string
 	activeModal  ModalKind
+	track        TrackMode
 	scrollOffset int
 }
 
@@ -53,6 +82,7 @@ func (v *ViewState) Snapshot() ViewSnapshot {
 		IsPaused:     v.isPaused,
 		SortBy:       v.sortBy,
 		ActiveModal:  v.activeModal,
+		Track:        v.track,
 		ScrollOffset: v.scrollOffset,
 	}
 }
@@ -92,6 +122,29 @@ func (v *ViewState) CloseModal() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.activeModal = ModalNone
+}
+
+// SetTrack explicitly selects a track (TrackAIStudio, TrackAntigravity, or TrackAuto) and resets scroll offset.
+func (v *ViewState) SetTrack(mode TrackMode) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.track = mode
+	v.scrollOffset = 0
+}
+
+// ToggleTrack switches between TrackAIStudio and TrackAntigravity (resolving TrackAuto first)
+// and resets the scroll offset to 0.
+func (v *ViewState) ToggleTrack(hasProxy, hasAntigravity bool) TrackMode {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	current := ResolveTrack(v.track, hasProxy, hasAntigravity)
+	if current == TrackAIStudio {
+		v.track = TrackAntigravity
+	} else {
+		v.track = TrackAIStudio
+	}
+	v.scrollOffset = 0
+	return v.track
 }
 
 // ToggleSort switches between "tokens" and "requests" sorting and resets scroll offset to 0.

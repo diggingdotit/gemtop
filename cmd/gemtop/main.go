@@ -126,8 +126,8 @@ func registerFlags(fs *flag.FlagSet, opts *cliFlags) {
 	fs.BoolVar(&opts.version, "version", false, "Print gemtop version and exit")
 	fs.BoolVar(&opts.version, "v", false, "Shorthand for --version")
 
-	fs.BoolVar(&opts.watchAntigravity, "watch-antigravity", false, "Passively tail local Antigravity transcript.jsonl files for live token usage")
-	fs.BoolVar(&opts.watchAntigravity, "w", false, "Shorthand for --watch-antigravity")
+	fs.BoolVar(&opts.watchAntigravity, "watch-antigravity", true, "Passively tail local Antigravity transcript.jsonl files for live token usage (use -w=false to disable)")
+	fs.BoolVar(&opts.watchAntigravity, "w", true, "Shorthand for --watch-antigravity")
 
 	fs.Usage = func() {
 		printUsage(fs.Output())
@@ -170,7 +170,7 @@ func printUsage(w io.Writer) {
   -v, --version
         Print gemtop version and exit
   -w, --watch-antigravity
-        Passively tail local Antigravity transcript.jsonl files for live token usage
+        Passively tail local Antigravity transcript.jsonl files (default true; use -w=false to disable)
 `)
 }
 
@@ -432,7 +432,12 @@ func main() {
 	viewState := tui.NewViewState(sortByMetric)
 	stateStore := stats.NewStateStore(stateFilePath, pacificLoc)
 
-	watchAntigravity := cfg.WatchAntigravity || *flagWatchAntigravity
+	watchAntigravity := cfg.ShouldWatchAntigravity()
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "w" || f.Name == "watch-antigravity" {
+			watchAntigravity = *flagWatchAntigravity
+		}
+	})
 	if watchAntigravity {
 		gatewayState.SetSources([]string{"Proxy", "Antigravity"})
 	}
@@ -582,7 +587,7 @@ func main() {
 			output = tui.RenderHelpOverlay()
 		default:
 			dashSnap := gatewayState.DashboardView(now)
-			if len(dashSnap.Models) == 0 {
+			if len(dashSnap.ProxyModels) == 0 && len(dashSnap.AntigravityModels) == 0 && len(dashSnap.Models) == 0 {
 				output = tui.RenderEmptyState(dashSnap, port)
 			} else {
 				output = tui.RenderActiveDashboard(dashSnap, vs, port, h, now)

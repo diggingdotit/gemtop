@@ -61,10 +61,19 @@ type AppConfig struct {
 	DefaultProfile    string             `json:"default_profile,omitempty"`
 	DefaultSortBy     string             `json:"default_sort_by,omitempty"`
 	TimeoutSeconds    int                `json:"timeout_seconds,omitempty"`
-	WatchAntigravity  bool               `json:"watch_antigravity,omitempty"`
+	WatchAntigravity  *bool              `json:"watch_antigravity,omitempty"`
 	UsageLog          string             `json:"usage_log,omitempty"`
 	AllowedHosts      []string           `json:"allowed_hosts,omitempty"`
 	Profiles          map[string]Profile `json:"profiles,omitempty"`
+}
+
+// ShouldWatchAntigravity reports whether passive Antigravity transcript watching is enabled
+// (defaults to true unless explicitly set to false in configuration).
+func (c AppConfig) ShouldWatchAntigravity() bool {
+	if c.WatchAntigravity == nil {
+		return true
+	}
+	return *c.WatchAntigravity
 }
 
 // DeprecatedModelInfo describes an explicitly deprecated or retired model identifier
@@ -366,6 +375,10 @@ func cloneProfilesMap(src map[string]Profile) map[string]Profile {
 
 func cloneAppConfig(cfg AppConfig) AppConfig {
 	cp := cfg
+	if cfg.WatchAntigravity != nil {
+		v := *cfg.WatchAntigravity
+		cp.WatchAntigravity = &v
+	}
 	if cfg.AllowedHosts != nil {
 		cp.AllowedHosts = append([]string(nil), cfg.AllowedHosts...)
 	}
@@ -484,8 +497,9 @@ func LoadAppConfig(configPath string) (*AppConfig, error) {
 		if userCfg.TimeoutSeconds > 0 {
 			cfg.TimeoutSeconds = userCfg.TimeoutSeconds
 		}
-		if userCfg.WatchAntigravity {
-			cfg.WatchAntigravity = true
+		if userCfg.WatchAntigravity != nil {
+			v := *userCfg.WatchAntigravity
+			cfg.WatchAntigravity = &v
 		}
 		if userCfg.UsageLog != "" {
 			cfg.UsageLog = userCfg.UsageLog

@@ -586,13 +586,25 @@ func TestCLIFlagAliases(t *testing.T) {
 		},
 		{
 			name: "last_flag_wins_between_long_and_short",
-			args: []string{"--port", "8081", "-p", "8082", "-P", "free", "--profile", "custom"},
+			args: []string{"--port", "8081", "-p", "8082", "-P", "free", "--profile", "custom", "-w=false"},
 			check: func(t *testing.T, opts cliFlags) {
 				if opts.port != 8082 {
 					t.Errorf("port = %d; want 8082", opts.port)
 				}
 				if opts.profile != "custom" {
 					t.Errorf("profile = %q; want custom", opts.profile)
+				}
+				if opts.watchAntigravity {
+					t.Errorf("expected -w=false to disable default-on watchAntigravity")
+				}
+			},
+		},
+		{
+			name: "watch_antigravity_defaults_true",
+			args: []string{},
+			check: func(t *testing.T, opts cliFlags) {
+				if !opts.watchAntigravity {
+					t.Errorf("expected watchAntigravity to default to true")
 				}
 			},
 		},

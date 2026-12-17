@@ -328,8 +328,8 @@ func TestDashboardHeaderTelemetrySources(t *testing.T) {
 	}, true, 0, "")
 
 	dash := RenderActiveDashboard(state.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 24, now)
-	if !strings.Contains(dash, "Sources: Proxy + Antigravity") {
-		t.Errorf("expected Sources: Proxy + Antigravity in active dashboard:\n%s", dash)
+	if !strings.Contains(dash, "[1] AI Studio") || !strings.Contains(dash, "[2] Antigravity") {
+		t.Errorf("expected two-track tab bar in active dashboard:\n%s", dash)
 	}
 	if lines := strings.Split(dash, "\n"); len(lines) > 24 {
 		t.Errorf("active dashboard with sources exceeded 24 lines: %d", len(lines))
@@ -821,5 +821,105 @@ func TestRenderConfiguredTargetHost(t *testing.T) {
 	sanitized := RenderActiveDashboard(state.DashboardView(now), view, 8080, 24, now)
 	if strings.Contains(sanitized, "\x1b[31m.example.com") {
 		t.Errorf("expected ANSI sequence in TargetHost to be sanitized")
+	}
+}
+
+func TestSplitAIStudioAndAntigravityPanels(t *testing.T) {
+	now := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
+
+	assertGeometry := func(t *testing.T, label, screen string, maxLines int) {
+		t.Helper()
+		lines := strings.Split(screen, "\n")
+		if maxLines > 0 && len(lines) > maxLines {
+			t.Errorf("[%s] exceeded %d lines: got %d\n%s", label, maxLines, len(lines), screen)
+		}
+		for i, line := range lines {
+			if vw := VisibleWidth(line); vw > 76 {
+				t.Errorf("[%s:line %d] exceeded 76 cols (width=%d): %q", label, i+1, vw, StripAnsi(line))
+			}
+		}
+	}
+
+	// 1. Antigravity-only: TrackAuto focuses Track 2 (Antigravity) and shows "no current activity" for Track 1.
+	agyOnly := stats.NewGatewayState("paid", false, nil, 4)
+	agyOnly.SetClock(func() time.Time { return now })
+	agyOnly.SetSources([]string{"Proxy", "Antigravity"})
+	agyOnly.RecordCompletionWithSource("antigravity", "gemini-4-carbon-medium", 200, stats.UsageMetadata{
+		PromptTokenCount: 2000, CachedContentTokenCount: 1500, CandidatesTokenCount: 500, TotalTokenCount: 2500,
+	}, true, 0, "")
+
+	outAgyOnly := RenderActiveDashboard(agyOnly.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 24, now)
+	assertGeometry(t, "AntigravityOnly(h=24)", outAgyOnly, 24)
+	if !strings.Contains(outAgyOnly, "[1] AI Studio (no current activity)") || !strings.Contains(outAgyOnly, "[Σ] ANTIGRAVITY USAGE") || !strings.Contains(outAgyOnly, "5h Window:") || !strings.Contains(outAgyOnly, "7d Weekly:") {
+		t.Errorf("expected Antigravity track with idle AI Studio one-liner, got:\n%s", outAgyOnly)
+	}
+	if strings.Contains(outAgyOnly, "    RPM  ") {
+		t.Errorf("did not expect AI Studio RPM bar in Antigravity track:\n%s", outAgyOnly)
+	}
+
+	// 1b. Manually switching to Track 1 while AI Studio is idle shows crisp one-liner.
+	vIdleProxy := NewViewState("tokens")
+	vIdleProxy.SetTrack(TrackAIStudio)
+	outIdleProxy := RenderActiveDashboard(agyOnly.DashboardView(now), vIdleProxy.Snapshot(), 8080, 24, now)
+	assertGeometry(t, "IdleAIStudioTrack(h=24)", outIdleProxy, 24)
+	if !strings.Contains(outIdleProxy, "No current AI Studio API activity") {
+		t.Errorf("expected idle AI Studio message, got:\n%s", outIdleProxy)
+	}
+
+	// 2. Both Proxy (AI Studio) and Antigravity active: verify ZERO combined totals cross-contamination.
+	both := stats.NewGatewayState("paid", false, nil, 4)
+	both.SetClock(func() time.Time { return now })
+	both.SetSources([]string{"Proxy", "Antigravity"})
+	both.RecordCompletionWithSource("proxy", "gemini-4-neon", 200, stats.UsageMetadata{
+		PromptTokenCount: 500, CandidatesTokenCount: 100, TotalTokenCount: 600,
+	}, true, 0, "")
+	both.RecordCompletionWithSource("antigravity", "gemini-4-carbon-medium", 200, stats.UsageMetadata{
+		PromptTokenCount: 2000, CachedContentTokenCount: 1600, CandidatesTokenCount: 400, TotalTokenCount: 2400,
+	}, true, 0, "")
+
+	snapBoth := both.DashboardView(now)
+	view := NewViewState("tokens")
+
+	// 2a. Track 1 (AI Studio): shows ONLY 600 proxy tokens (NOT combined 3000!), plus live Antigravity badge in header.
+	track1 := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 24, now)
+	assertGeometry(t, "Track1AIStudio(h=24)", track1, 24)
+	if !strings.Contains(track1, "[Σ] AI STUDIO API TOTALS") || !strings.Contains(track1, "Today: 1 reqs · 600 tokens") {
+		t.Errorf("expected isolated AI Studio totals (1 req / 600 tokens), got:\n%s", track1)
+	}
+	if !strings.Contains(track1, "[2] Antigravity (5h:2k 7d:2k)") {
+		t.Errorf("expected live Antigravity 5h/7d tab badge in header, got:\n%s", track1)
+	}
+
+	// 2b. Press Tab -> Track 2 (Antigravity): shows ONLY 2k Antigravity 5h/7d tokens, plus live AI Studio badge in header.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	HandleKeypressesFromReader(bytes.NewReader([]byte{9}), both, view, cancel, nil, func() int { return 2 })
+	_ = ctx
+	if view.Snapshot().Track != TrackAntigravity {
+		t.Fatalf("expected Tab to toggle TrackAuto(AIStudio) -> TrackAntigravity, got %v", view.Snapshot().Track)
+	}
+	track2 := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 24, now)
+	assertGeometry(t, "Track2Antigravity(h=24)", track2, 24)
+	if !strings.Contains(track2, "[Σ] ANTIGRAVITY USAGE") || !strings.Contains(track2, "gemini-4-carbon-medium") || !strings.Contains(track2, "[1] AI Studio (1 RPM") {
+		t.Errorf("expected Antigravity track + live AI Studio badge, got:\n%s", track2)
+	}
+
+	// 2c. Press '1' -> Track 1, press '2' -> Track 2.
+	HandleKeypressesFromReader(bytes.NewReader([]byte("1")), both, view, cancel, nil, func() int { return 2 })
+	if view.Snapshot().Track != TrackAIStudio {
+		t.Fatalf("expected '1' to select TrackAIStudio, got %v", view.Snapshot().Track)
+	}
+	HandleKeypressesFromReader(bytes.NewReader([]byte("2")), both, view, cancel, nil, func() int { return 2 })
+	if view.Snapshot().Track != TrackAntigravity {
+		t.Fatalf("expected '2' to select TrackAntigravity, got %v", view.Snapshot().Track)
+	}
+
+	// 3. Quota explainer overlay fits <= 24 lines, 76 cols, and documents separate quotas + 5h/weekly + BYOK.
+	quota := RenderQuotaOverlay()
+	assertGeometry(t, "QuotaOverlayExplainer", quota, 24)
+	for _, needle := range []string{"AI STUDIO API", "NO weekly quota", "5-hour rolling refill", "BYOK", "/usage"} {
+		if !strings.Contains(quota, needle) {
+			t.Errorf("expected %q in RenderQuotaOverlay, got:\n%s", needle, quota)
+		}
 	}
 }
