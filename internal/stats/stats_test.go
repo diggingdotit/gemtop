@@ -715,14 +715,15 @@ func TestInaccessibleAndRetiredModelsExcludedFromActiveViews(t *testing.T) {
 	state := NewGatewayState("free", false, nil, 4)
 	state.SetClock(func() time.Time { return now })
 
-	// 1. Inaccessible / non-existent / retired / malformed requests must not pollute active models.
+	// 1. Inaccessible / non-existent / retired / malformed requests (including 429 limit: 0) must not pollute active models.
 	state.RecordCompletion("gemini-no-access", 403, UsageMetadata{}, false, 0, "403 Forbidden")
 	state.RecordCompletion("gemini-unauth", 401, UsageMetadata{}, false, 0, "401 Unauthorized")
 	state.RecordCompletion("gemini-missing", 404, UsageMetadata{}, false, 0, "404 Not Found")
 	state.RecordCompletion("gemini-retired", 410, UsageMetadata{}, false, 0, "410 Gone")
 	state.RecordCompletion("gemini-bad-req", 400, UsageMetadata{}, false, 0, "400 Bad Request")
+	state.RecordCompletion("gemini-tier-locked", 429, UsageMetadata{}, false, 0, "429 No Access (limit: 0 on current tier)")
 
-	// 2. Valid 200 and 429 models DO appear in active views.
+	// 2. Valid 200 and genuine 429 throttle models DO appear in active views.
 	state.RecordCompletion("gemini-4-hydrogen", 200, UsageMetadata{PromptTokenCount: 100, CandidatesTokenCount: 25, TotalTokenCount: 125}, true, 0, "")
 	state.RecordCompletion("gemini-4-neon", 429, UsageMetadata{}, false, 10*time.Second, "429 RESOURCE_EXHAUSTED")
 
@@ -736,13 +737,13 @@ func TestInaccessibleAndRetiredModelsExcludedFromActiveViews(t *testing.T) {
 	dash := state.DashboardView(now)
 	snap := state.Snapshot(now, "0.12.0", 8080)
 
-	if dash.Total4xx != 8 || dash.Total429 != 1 || dash.Total2xx != 2 {
+	if dash.Total4xx != 9 || dash.Total429 != 1 || dash.Total2xx != 2 {
 		t.Fatalf("unexpected status totals: 2xx=%d 4xx=%d 429=%d", dash.Total2xx, dash.Total4xx, dash.Total429)
 	}
 	if len(dash.ProxyModels) != 2 || len(snap.Models) != 2 {
 		t.Fatalf("expected exactly 2 active models (hydrogen + neon), got proxy=%d snap=%d", len(dash.ProxyModels), len(snap.Models))
 	}
-	for _, excluded := range []string{"gemini-no-access", "gemini-unauth", "gemini-missing", "gemini-retired", "gemini-bad-req", "gemini-was-working"} {
+	for _, excluded := range []string{"gemini-no-access", "gemini-unauth", "gemini-missing", "gemini-retired", "gemini-bad-req", "gemini-tier-locked", "gemini-was-working"} {
 		if _, exists := snap.Models[excluded]; exists {
 			t.Errorf("expected %q to be excluded from active Snapshot().Models", excluded)
 		}

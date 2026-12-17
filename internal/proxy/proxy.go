@@ -309,7 +309,33 @@ func ExtractUsageMetadata(data []byte) (stats.UsageMetadata, bool) {
 }
 
 // ExtractErrorMessage retrieves sanitized, rune-bounded diagnostic error messages from upstream 4xx/5xx responses.
+// IsZeroQuota429 reports whether an HTTP 429 payload indicates zero allocated quota ("limit: 0"),
+// which Google Gemini API returns when a model is unavailable on the caller's current tier.
+func IsZeroQuota429(data []byte, statusCode int) bool {
+	if statusCode != http.StatusTooManyRequests || len(data) == 0 {
+		return false
+	}
+	type ErrorResponse struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	var errResp ErrorResponse
+	if err := json.Unmarshal(data, &errResp); err == nil && errResp.Error.Message != "" {
+		lower := strings.ToLower(errResp.Error.Message)
+		if strings.Contains(lower, "limit: 0") || strings.Contains(lower, "limit:0") {
+			return true
+		}
+	}
+	lowerRaw := strings.ToLower(string(data))
+	return strings.Contains(lowerRaw, "limit: 0") || strings.Contains(lowerRaw, `"quotavalue": "0"`) || strings.Contains(lowerRaw, `"quotavalue":"0"`)
+}
+
+// ExtractErrorMessage extracts and sanitizes a concise upstream API error message from a JSON error payload.
 func ExtractErrorMessage(data []byte, statusCode int) string {
+	if IsZeroQuota429(data, statusCode) {
+		return "429 No Access (limit: 0 on current tier)"
+	}
 	type ErrorResponse struct {
 		Error struct {
 			Message string `json:"message"`

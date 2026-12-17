@@ -485,3 +485,33 @@ func TestNewGatewayReverseProxyCORSHeaders(t *testing.T) {
 		t.Errorf("502 Access-Control-Allow-Origin = %q; want http://localhost:3000", got)
 	}
 }
+
+func TestExtractErrorMessageZeroQuota429(t *testing.T) {
+	zeroQuotaBody := []byte(`{
+		"error": {
+			"code": 429,
+			"message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://ai.google.dev/gemini-api/docs/rate-limits.\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0, model: gemini-4-neon",
+			"status": "RESOURCE_EXHAUSTED"
+		}
+	}`)
+	if !IsZeroQuota429(zeroQuotaBody, http.StatusTooManyRequests) {
+		t.Fatalf("expected IsZeroQuota429=true for limit: 0 payload")
+	}
+	if got := ExtractErrorMessage(zeroQuotaBody, http.StatusTooManyRequests); got != "429 No Access (limit: 0 on current tier)" {
+		t.Errorf("ExtractErrorMessage(zeroQuota) = %q", got)
+	}
+
+	realThrottleBody := []byte(`{
+		"error": {
+			"code": 429,
+			"message": "Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, model: gemini-4-hydrogen",
+			"status": "RESOURCE_EXHAUSTED"
+		}
+	}`)
+	if IsZeroQuota429(realThrottleBody, http.StatusTooManyRequests) {
+		t.Fatalf("expected IsZeroQuota429=false for real limit: 15 throttle")
+	}
+	if got := ExtractErrorMessage(realThrottleBody, http.StatusTooManyRequests); !strings.HasPrefix(got, "429 Too Many Requests") {
+		t.Errorf("ExtractErrorMessage(realThrottle) = %q", got)
+	}
+}

@@ -988,6 +988,22 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 		t.Errorf("expected 403/404 models to be excluded from TUI table:\n%s", out429)
 	}
 
+	// 5b. 429 with limit: 0 (no access on current tier) must NOT trigger THROTTLED or add the model.
+	zeroQuotaState := stats.NewGatewayState("free", false, nil, 4)
+	zeroQuotaState.SetClock(func() time.Time { return now })
+	zeroQuotaState.RecordCompletionWithSource("proxy", "gemini-tier-locked", 429, stats.UsageMetadata{}, false, 0, "429 No Access (limit: 0 on current tier)")
+	outZeroQuota := RenderActiveDashboard(zeroQuotaState.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 24, now)
+	assertGeometry(t, "ZeroQuota429(h=24)", outZeroQuota, 24)
+	if strings.Contains(outZeroQuota, "THROTTLED") || !strings.Contains(outZeroQuota, "NOMINAL") {
+		t.Errorf("expected NOMINAL (not THROTTLED) on 429 limit: 0:\n%s", outZeroQuota)
+	}
+	if strings.Contains(outZeroQuota, "gemini-tier-locked") {
+		t.Errorf("expected 429 limit: 0 model to be excluded from active view:\n%s", outZeroQuota)
+	}
+	if !strings.Contains(outZeroQuota, "429 No Access (limit: 0") {
+		t.Errorf("expected 429 No Access diagnostic in Health line:\n%s", outZeroQuota)
+	}
+
 	// 6. Quota explainer overlay fits <= 24 lines, 76 cols, and documents separate quotas + 5h/weekly + BYOK.
 	quota := RenderQuotaOverlay()
 	assertGeometry(t, "QuotaOverlayExplainer", quota, 24)

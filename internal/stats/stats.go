@@ -5,6 +5,7 @@ package stats
 import (
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -597,11 +598,25 @@ func (s *GatewayState) recordAntigravityBucketLocked(now time.Time, model string
 	b.Cached += cached
 }
 
-func shouldTrackModelInActiveView(statusCode int) bool {
+func isZeroQuotaClientErr(statusCode int, clientErr string) bool {
+	if statusCode != 429 || clientErr == "" {
+		return false
+	}
+	lower := strings.ToLower(clientErr)
+	return strings.Contains(lower, "limit: 0") || strings.Contains(lower, "limit:0")
+}
+
+func shouldTrackModelInActiveView(statusCode int, zeroQuota bool) bool {
+	if zeroQuota {
+		return false
+	}
 	return statusCode < 400 || statusCode >= 500 || statusCode == 429
 }
 
-func isInaccessibleOrRetiredStatus(statusCode int) bool {
+func isInaccessibleOrRetiredStatus(statusCode int, zeroQuota bool) bool {
+	if zeroQuota {
+		return true
+	}
 	return statusCode == 401 || statusCode == 403 || statusCode == 404 || statusCode == 410
 }
 
@@ -632,11 +647,12 @@ func (s *GatewayState) RecordCompletionWithSource(source, modelName string, stat
 	}
 
 	now := s.nowLocked()
+	zeroQuota := isZeroQuotaClientErr(statusCode, clientErr)
 
 	switch {
 	case statusCode >= 200 && statusCode < 300:
 		s.Total2xx++
-	case statusCode == 429: // http.StatusTooManyRequests
+	case statusCode == 429 && !zeroQuota: // http.StatusTooManyRequests (genuine throttle)
 		s.Total429++
 		s.Total4xx++
 		s.Last429Time = now
@@ -666,7 +682,7 @@ func (s *GatewayState) RecordCompletionWithSource(source, modelName string, stat
 		tokensAdded = total
 	}
 
-	if shouldTrackModelInActiveView(statusCode) {
+	if shouldTrackModelInActiveView(statusCode, zeroQuota) {
 		s.flagModelIfDeprecatedLocked(cleanModel)
 		recordModelSampleLocked(s.Models, cleanModel, now, hasUsage, prompt, output, thoughts, toolUsePrompt, cached, tokensAdded)
 		if cleanSource == "antigravity" {
@@ -675,7 +691,7 @@ func (s *GatewayState) RecordCompletionWithSource(source, modelName string, stat
 		} else {
 			recordModelSampleLocked(s.ProxyModels, cleanModel, now, hasUsage, prompt, output, thoughts, toolUsePrompt, cached, tokensAdded)
 		}
-	} else if isInaccessibleOrRetiredStatus(statusCode) {
+	} else if isInaccessibleOrRetiredStatus(statusCode, zeroQuota) {
 		if cleanSource == "antigravity" {
 			delete(s.AntigravityModels, cleanModel)
 			if _, ok := s.ProxyModels[cleanModel]; !ok {
