@@ -1,4 +1,4 @@
-name: CI (macOS & Linux)
+name: CI (Linux)
 
 on:
   push:
@@ -16,12 +16,8 @@ concurrency:
 
 jobs:
   test:
-    name: Test & Build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest]
+    name: Test & Build (ubuntu-latest)
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout Code
@@ -49,7 +45,6 @@ jobs:
         run: go test -v -run TestDefaultConfigNoDeprecatedModels ./internal/config
 
       - name: Check Deprecated Models (Live Public Docs)
-        if: matrix.os == 'ubuntu-latest'
         env:
           GEMTOP_VERIFY_LIVE_DOCS: "1"
         run: go test -v -run TestDefaultConfigLivePublicDocs ./internal/config
@@ -61,3 +56,8 @@ jobs:
         run: |
           CGO_ENABLED=0 go build -ldflags="-s -w" -o gemtop ./cmd/gemtop
           ./gemtop -v
+
+      - name: Verify macOS Cross-Build
+        run: |
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o /tmp/gemtop-darwin-arm64 ./cmd/gemtop
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="-s -w" -o /tmp/gemtop-darwin-amd64 ./cmd/gemtop

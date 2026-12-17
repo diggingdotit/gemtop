@@ -1,0 +1,54 @@
+name: CI (macOS)
+
+on:
+  push:
+    branches: [ main, development ]
+  pull_request:
+    branches: [ main, development ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test & Build (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: Verify Formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Go Vet
+        run: go vet ./...
+
+      - name: Check Deprecated Models (Offline Gate)
+        run: go test -v -run TestDefaultConfigNoDeprecatedModels ./internal/config
+
+      - name: Run Tests
+        run: go test -v -race -count=1 ./...
+
+      - name: Test Build Native Binary
+        run: |
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o gemtop ./cmd/gemtop
+          ./gemtop -v
