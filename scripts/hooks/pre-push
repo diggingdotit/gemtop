@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+#
+# Git pre-push hook for gemtop: enforces gofmt and go-local-audit.sh whenever
+# Go source or module files are included in the push.
+
+set -euo pipefail
+
+readonly ZERO_OID='0000000000000000000000000000000000000000'
+readonly AUDIT_SCRIPT="${HOME}/VSCODE/ai_toolkit/tools/go-local-audit.sh"
+
+err() {
+  printf '[pre-push] %s\n' "$*" >&2
+}
+
+changed_files_for_ref() {
+  local local_oid="$1"
+  local remote_oid="$2"
+  local base=""
+
+  if [[ -z "${remote_oid}" || "${remote_oid}" == "${ZERO_OID}" ]]; then
+    base="$(git merge-base "${local_oid}" origin/main 2>/dev/null || true)"
+    if [[ -n "${base}" ]]; then
+      git diff --name-only "${base}" "${local_oid}"
+    else
+      git diff --name-only "${local_oid}~1" "${local_oid}" 2>/dev/null \
+        || git ls-tree -r --name-only "${local_oid}"
+    fi
+    return 0
+  fi
+
+  git diff --name-only "${remote_oid}" "${local_oid}"
+}
+
+push_includes_go_changes() {
+  local _local_ref=""
+  local local_oid=""
+  local _remote_ref=""
+  local remote_oid=""
+  local changed=""
+
+  while IFS=' ' read -r _local_ref local_oid _remote_ref remote_oid; do
+    if [[ -z "${local_oid}" || "${local_oid}" == "${ZERO_OID}" ]]; then
+      continue
+    fi
+
+    changed="$(changed_files_for_ref "${local_oid}" "${remote_oid}")"
+    if printf '%s\n' "${changed}" | grep -Eq '(\.go$|^go\.(mod|sum)$)'; then
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+main() {
+  local unformatted=""
+
+  if ! push_includes_go_changes; then
+    printf '[pre-push] No Go/go.mod changes in push; skipping go-local-audit.sh.\n'
+    return 0
+  fi
+
+  unformatted="$(gofmt -l .)"
+  if [[ -n "${unformatted}" ]]; then
+    err "Unformatted Go files:"
+    printf '%s\n' "${unformatted}" >&2
+    return 1
+  fi
+
+  if [[ ! -x "${AUDIT_SCRIPT}" ]]; then
+    err "Audit script not executable at ${AUDIT_SCRIPT}"
+    return 1
+  fi
+
+  "${AUDIT_SCRIPT}"
+}
+
+main "$@"
