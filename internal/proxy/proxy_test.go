@@ -398,7 +398,7 @@ func TestNewGatewayReverseProxyRewrite(t *testing.T) {
 	}
 
 	// Verify stats accounted properly
-	snap := state.Snapshot(time.Now(), "0.11.0", 8080)
+	snap := state.Snapshot(time.Now(), "0.12.0", 8080)
 	m, exists := snap.Models["gemini-3.8-flash"]
 	total2xx := snap.StatusCounts.Total2xx
 	totalTokens := m.TotalTokens
