@@ -69,10 +69,12 @@ type ModelStats struct {
 	ToolUsePromptTokens int
 	CachedTokens        int
 
-	// Rolling 60-second window.
+	// Rolling 60-second window and session peaks.
 	WindowHistory []RequestSample
 	RPM           int
 	TPM           int
+	PeakRPM       int
+	PeakTPM       int
 
 	// 5-minute churn tracking.
 	History5m    []RequestSample
@@ -111,6 +113,7 @@ type GatewayState struct {
 
 	nowFn              func() time.Time
 	antigravityBuckets map[hourlyKey]*HourlyBucket
+	antigravityAnchor  config.WeeklyAnchor
 	configDeprecated   []string
 	configCaptured     bool
 	liveDeprecated     map[string]bool
@@ -129,6 +132,8 @@ type ModelView struct {
 	CachedTokens        int
 	RPM                 int
 	TPM                 int
+	PeakRPM             int
+	PeakTPM             int
 	RPD                 int
 	ChurnPercent        float64
 	History5m           []RequestSample
@@ -146,23 +151,26 @@ type ModelView struct {
 
 // DashboardSnapshot is an immutable, lock-free snapshot of GatewayState for a single render frame.
 type DashboardSnapshot struct {
-	Profile             string
-	TargetHost          string
-	Sources             []string
-	StartTime           time.Time
-	Total2xx            int
-	Total4xx            int
-	Total429            int
-	Total5xx            int
-	Last429Time         time.Time
-	Last429RetryIn      time.Duration
-	LastClientError     string
-	LastClientTime      time.Time
-	HasDeprecatedModels bool
-	DeprecatedModels    []string
-	Models              []ModelView
-	ProxyModels         []ModelView
-	AntigravityModels   []ModelView
+	Profile              string
+	TargetHost           string
+	Sources              []string
+	StartTime            time.Time
+	Total2xx             int
+	Total4xx             int
+	Total429             int
+	Total5xx             int
+	Last429Time          time.Time
+	Last429RetryIn       time.Duration
+	LastClientError      string
+	LastClientTime       time.Time
+	HasDeprecatedModels  bool
+	DeprecatedModels     []string
+	Models               []ModelView
+	ProxyModels          []ModelView
+	AntigravityModels    []ModelView
+	AntigravityAnchored  bool
+	AntigravityNextReset time.Time
+	Antigravity5hRolloff time.Time
 }
 
 // ModelSnapshot represents a JSON-serializable telemetry snapshot for a single model.
@@ -178,6 +186,8 @@ type ModelSnapshot struct {
 	CachedTokens        int       `json:"cached_tokens"`
 	RPM                 int       `json:"rpm"`
 	TPM                 int       `json:"tpm"`
+	PeakRPM             int       `json:"peak_rpm,omitempty"`
+	PeakTPM             int       `json:"peak_tpm,omitempty"`
 	RPD                 int       `json:"rpd"`
 	ChurnPercent        float64   `json:"churn_percent"`
 }
@@ -208,25 +218,28 @@ type SourceSummary struct {
 
 // StatusSnapshot represents a live JSON-serializable telemetry snapshot of GatewayState.
 type StatusSnapshot struct {
-	Version             string                   `json:"version"`
-	Port                int                      `json:"port"`
-	Profile             string                   `json:"profile"`
-	Sources             []string                 `json:"sources,omitempty"`
-	UptimeSeconds       int64                    `json:"uptime_seconds"`
-	TotalRequests       int                      `json:"total_requests"`
-	TotalTokens         int                      `json:"total_tokens"`
-	PromptTokens        int                      `json:"prompt_tokens"`
-	OutputTokens        int                      `json:"output_tokens"`
-	ThoughtsTokens      int                      `json:"thoughts_tokens,omitempty"`
-	ToolUsePromptTokens int                      `json:"tool_use_prompt_tokens,omitempty"`
-	CachedTokens        int                      `json:"cached_tokens"`
-	StatusCounts        StatusCounters           `json:"status_counts"`
-	Models              map[string]ModelSnapshot `json:"models"`
-	SourcesBreakdown    map[string]SourceSummary `json:"sources_breakdown,omitempty"`
-	HasDeprecatedModels bool                     `json:"has_deprecated_models,omitempty"`
-	DeprecatedModels    []string                 `json:"deprecated_models,omitempty"`
-	LastClientErr       string                   `json:"last_client_error,omitempty"`
-	Last429RetryIn      int64                    `json:"last_429_retry_seconds,omitempty"`
+	Version              string                   `json:"version"`
+	Port                 int                      `json:"port"`
+	Profile              string                   `json:"profile"`
+	Sources              []string                 `json:"sources,omitempty"`
+	UptimeSeconds        int64                    `json:"uptime_seconds"`
+	TotalRequests        int                      `json:"total_requests"`
+	TotalTokens          int                      `json:"total_tokens"`
+	PromptTokens         int                      `json:"prompt_tokens"`
+	OutputTokens         int                      `json:"output_tokens"`
+	ThoughtsTokens       int                      `json:"thoughts_tokens,omitempty"`
+	ToolUsePromptTokens  int                      `json:"tool_use_prompt_tokens,omitempty"`
+	CachedTokens         int                      `json:"cached_tokens"`
+	StatusCounts         StatusCounters           `json:"status_counts"`
+	Models               map[string]ModelSnapshot `json:"models"`
+	SourcesBreakdown     map[string]SourceSummary `json:"sources_breakdown,omitempty"`
+	HasDeprecatedModels  bool                     `json:"has_deprecated_models,omitempty"`
+	DeprecatedModels     []string                 `json:"deprecated_models,omitempty"`
+	AntigravityAnchored  bool                     `json:"antigravity_anchored,omitempty"`
+	AntigravityNextReset time.Time                `json:"antigravity_next_reset,omitempty"`
+	Antigravity5hRolloff time.Time                `json:"antigravity_5h_rolloff,omitempty"`
+	LastClientErr        string                   `json:"last_client_error,omitempty"`
+	Last429RetryIn       int64                    `json:"last_429_retry_seconds,omitempty"`
 }
 
 func sanitizeDeprecatedList(raw []string) []string {
@@ -552,6 +565,12 @@ func recordModelSampleLocked(models map[string]*ModelStats, cleanModel string, n
 	m.WindowHistory = valid60
 	m.RPM = rpm
 	m.TPM = tpm
+	if rpm > m.PeakRPM {
+		m.PeakRPM = rpm
+	}
+	if tpm > m.PeakTPM {
+		m.PeakTPM = tpm
+	}
 }
 
 func (s *GatewayState) pruneAntigravityBucketsLocked(now time.Time) {
@@ -758,6 +777,12 @@ func recalculateModelMap(models map[string]*ModelStats, now time.Time) {
 		m.WindowHistory = valid60
 		m.RPM = rpm
 		m.TPM = tpm
+		if rpm > m.PeakRPM {
+			m.PeakRPM = rpm
+		}
+		if tpm > m.PeakTPM {
+			m.PeakTPM = tpm
+		}
 
 		valid5m := m.History5m[:0]
 		recent1mTokens := 0
@@ -813,6 +838,8 @@ func cloneModelViews(src map[string]*ModelStats) []ModelView {
 			CachedTokens:        m.CachedTokens,
 			RPM:                 m.RPM,
 			TPM:                 m.TPM,
+			PeakRPM:             m.PeakRPM,
+			PeakTPM:             m.PeakTPM,
 			RPD:                 m.RPD,
 			ChurnPercent:        m.ChurnPercent,
 			History5m:           histCopy,
@@ -821,12 +848,28 @@ func cloneModelViews(src map[string]*ModelStats) []ModelView {
 	return out
 }
 
-func (s *GatewayState) buildAntigravityModelViewsLocked(now time.Time) []ModelView {
+// SetAntigravityAnchor configures the optional timezone-aware weekly reset boundary
+// for Antigravity quota summation. Passing an unset WeeklyAnchor restores rolling 7d mode.
+func (s *GatewayState) SetAntigravityAnchor(anchor config.WeeklyAnchor) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.antigravityAnchor = anchor
+}
+
+func (s *GatewayState) buildAntigravityModelViewsLocked(now time.Time) ([]ModelView, bool, time.Time, time.Time) {
 	if now.IsZero() {
 		now = time.Now()
 	}
 	cutoff5h := now.Add(-5 * time.Hour)
 	cutoff7d := now.Add(-7 * 24 * time.Hour)
+	var anchored bool
+	var nextReset time.Time
+	var oldest5hUnix int64
+	if start, next, ok := s.antigravityAnchor.WindowBounds(now); ok {
+		cutoff7d = start
+		nextReset = next
+		anchored = true
+	}
 
 	byModel := make(map[string]*ModelView, len(s.AntigravityModels))
 	for _, mv := range cloneModelViews(s.AntigravityModels) {
@@ -836,7 +879,11 @@ func (s *GatewayState) buildAntigravityModelViewsLocked(now time.Time) []ModelVi
 
 	for _, b := range s.antigravityBuckets {
 		bucketEnd := time.Unix(b.HourUnix, 0).Add(time.Hour)
-		if bucketEnd.Before(cutoff7d) {
+		if anchored {
+			if !bucketEnd.After(cutoff7d) {
+				continue
+			}
+		} else if bucketEnd.Before(cutoff7d) {
 			continue
 		}
 		mv, ok := byModel[b.Model]
@@ -858,16 +905,24 @@ func (s *GatewayState) buildAntigravityModelViewsLocked(now time.Time) []ModelVi
 			mv.Window5hPrompt += b.Prompt
 			mv.Window5hOutput += b.Output
 			mv.Window5hCached += b.Cached
+			if b.Turns > 0 && (oldest5hUnix == 0 || b.HourUnix < oldest5hUnix) {
+				oldest5hUnix = b.HourUnix
+			}
 		}
 	}
 
+	var rolloff5h time.Time
+	if oldest5hUnix > 0 {
+		rolloff5h = time.Unix(oldest5hUnix, 0).Add(5 * time.Hour).UTC()
+	}
+
 	if len(byModel) == 0 {
-		return nil
+		return nil, anchored, nextReset, rolloff5h
 	}
 	out := make([]ModelView, 0, len(byModel))
 	for _, mv := range byModel {
 		// If a test populated AntigravityModels directly without buckets, mirror totals into 5h/7d.
-		if mv.Window7dTurns == 0 && mv.TotalReqs > 0 {
+		if len(s.antigravityBuckets) == 0 && mv.Window7dTurns == 0 && mv.TotalReqs > 0 {
 			mv.Window5hTurns = mv.TotalReqs
 			mv.Window5hTokens = mv.TotalTokens
 			mv.Window5hPrompt = mv.PromptTokens
@@ -881,7 +936,7 @@ func (s *GatewayState) buildAntigravityModelViewsLocked(now time.Time) []ModelVi
 		}
 		out = append(out, *mv)
 	}
-	return out
+	return out, anchored, nextReset, rolloff5h
 }
 
 // DashboardView returns a thread-safe, deep-copied immutable snapshot of GatewayState
@@ -901,29 +956,32 @@ func (s *GatewayState) DashboardView(now time.Time) DashboardSnapshot {
 
 	allModels := cloneModelViews(s.Models)
 	proxyModels := cloneModelViews(s.ProxyModels)
-	agyModels := s.buildAntigravityModelViewsLocked(now)
+	agyModels, anchored, nextReset, rolloff5h := s.buildAntigravityModelViewsLocked(now)
 	if len(proxyModels) == 0 && len(agyModels) == 0 && len(allModels) > 0 {
 		proxyModels = cloneModelViews(s.Models)
 	}
 
 	return DashboardSnapshot{
-		Profile:             s.CurrentProfile,
-		TargetHost:          s.TargetHost,
-		Sources:             sourcesCopy,
-		StartTime:           s.StartTime,
-		Total2xx:            s.Total2xx,
-		Total4xx:            s.Total4xx,
-		Total429:            s.Total429,
-		Total5xx:            s.Total5xx,
-		Last429Time:         s.Last429Time,
-		Last429RetryIn:      s.Last429RetryIn,
-		LastClientError:     s.LastClientError,
-		LastClientTime:      s.LastClientTime,
-		HasDeprecatedModels: s.HasDeprecatedModels,
-		DeprecatedModels:    depCopy,
-		Models:              allModels,
-		ProxyModels:         proxyModels,
-		AntigravityModels:   agyModels,
+		Profile:              s.CurrentProfile,
+		TargetHost:           s.TargetHost,
+		Sources:              sourcesCopy,
+		StartTime:            s.StartTime,
+		Total2xx:             s.Total2xx,
+		Total4xx:             s.Total4xx,
+		Total429:             s.Total429,
+		Total5xx:             s.Total5xx,
+		Last429Time:          s.Last429Time,
+		Last429RetryIn:       s.Last429RetryIn,
+		LastClientError:      s.LastClientError,
+		LastClientTime:       s.LastClientTime,
+		HasDeprecatedModels:  s.HasDeprecatedModels,
+		DeprecatedModels:     depCopy,
+		Models:               allModels,
+		ProxyModels:          proxyModels,
+		AntigravityModels:    agyModels,
+		AntigravityAnchored:  anchored,
+		AntigravityNextReset: nextReset,
+		Antigravity5hRolloff: rolloff5h,
 	}
 }
 
@@ -951,6 +1009,8 @@ func buildSourceSummary(models map[string]*ModelStats) SourceSummary {
 			CachedTokens:        m.CachedTokens,
 			RPM:                 m.RPM,
 			TPM:                 m.TPM,
+			PeakRPM:             m.PeakRPM,
+			PeakTPM:             m.PeakTPM,
 			RPD:                 m.RPD,
 			ChurnPercent:        m.ChurnPercent,
 		}
@@ -1031,6 +1091,8 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 			CachedTokens:        m.CachedTokens,
 			RPM:                 m.RPM,
 			TPM:                 m.TPM,
+			PeakRPM:             m.PeakRPM,
+			PeakTPM:             m.PeakTPM,
 			RPD:                 m.RPD,
 			ChurnPercent:        m.ChurnPercent,
 		}
@@ -1043,13 +1105,20 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 		}
 		if len(s.AntigravityModels) > 0 || len(s.antigravityBuckets) > 0 {
 			agySummary := buildSourceSummary(s.AntigravityModels)
-			for _, mv := range s.buildAntigravityModelViewsLocked(now) {
+			agyViews, anchored, nextReset, rolloff5h := s.buildAntigravityModelViewsLocked(now)
+			for _, mv := range agyViews {
 				agySummary.Window5hTurns += mv.Window5hTurns
 				agySummary.Window5hTokens += mv.Window5hTokens
 				agySummary.Window7dTurns += mv.Window7dTurns
 				agySummary.Window7dTokens += mv.Window7dTokens
 			}
 			snap.SourcesBreakdown["antigravity"] = agySummary
+			snap.AntigravityAnchored = anchored
+			snap.AntigravityNextReset = nextReset
+			snap.Antigravity5hRolloff = rolloff5h
+		} else if _, nextReset, ok := s.antigravityAnchor.WindowBounds(now); ok {
+			snap.AntigravityAnchored = true
+			snap.AntigravityNextReset = nextReset
 		}
 	}
 

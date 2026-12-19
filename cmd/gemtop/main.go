@@ -429,6 +429,14 @@ func main() {
 	}
 
 	gatewayState := stats.NewGatewayState(activeProfile, driftDetected, driftLegacyModels, driftBaselineMajor)
+	if cfg.AntigravityWeekStart != "" {
+		anchor, err := config.ParseAntigravityWeekStart(cfg.AntigravityWeekStart)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: ignoring invalid antigravity_week_start (%v); using rolling 7d window\n", err)
+		} else if anchor.Set {
+			gatewayState.SetAntigravityAnchor(anchor)
+		}
+	}
 	viewState := tui.NewViewState(sortByMetric)
 	stateStore := stats.NewStateStore(stateFilePath, pacificLoc)
 

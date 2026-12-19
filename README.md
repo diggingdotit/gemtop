@@ -250,6 +250,7 @@ curl -s http://localhost:8080/__gemtop/status | jq '{reqs: .total_requests, toke
   "default_profile": "custom",
   "timeout_seconds": 60,
   "watch_antigravity": true,
+  "antigravity_week_start": "Thu 14:00 UTC",
   "allowed_hosts": ["localhost", "127.0.0.1", "::1"],
   "profiles": {
     "custom": {
@@ -299,6 +300,7 @@ Google AI Studio (Gemini Developer API) and Google Antigravity use **completely 
 | **Antigravity — GCP Pay As You Go** | Cloud Billing on your GCP project (Vertex AI API) | Vertex AI project quotas | **Separate quota surface** (Vertex AI vs. AI Studio). |
 
 - **Official Antigravity remaining quota:** Run `/usage` in Antigravity CLI (`agy`) or open **Settings > Models & Usage** in Antigravity App (`gemtop`'s Antigravity panel shows observed local token counts, turns, and cache hit rate from read-only transcripts).
+- **Matching your exact weekly reset:** Antigravity's weekly reset is per-user rather than midnight Pacific. Check your reset time in `agy` via `/usage` and set `"antigravity_week_start"` in `~/.gemtop.json` (e.g. `"Thu 14:00 UTC"` recommended for zero DST drift, `"Thu 14:00 Europe/London"`, or bare `"Thu 14:00"` for local time). When set, `gemtop` anchors weekly summation to your exact reset boundary and shows `Resets in Xd Yh`; when unset, it falls back to a rolling `7d` window.
 - **Official Google AI Studio & Cloud Quota portals:**
 
 1. **Google AI Studio (Live Rate Limits Dashboard)**: [https://aistudio.google.com/rate-limit](https://aistudio.google.com/rate-limit)  

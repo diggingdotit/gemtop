@@ -1074,3 +1074,105 @@ func TestLoadAppConfigRejectsOversizedAndNonRegularFiles(t *testing.T) {
 		t.Errorf("LoadCustomProfiles mutated profiles on oversized file: before=%v after=%v", before, after)
 	}
 }
+
+func TestParseAntigravityWeekStart(t *testing.T) {
+	unset, err := ParseAntigravityWeekStart("   ")
+	if err != nil {
+		t.Fatalf("empty spec returned unexpected error: %v", err)
+	}
+	if unset.Set {
+		t.Fatalf("expected empty spec to return unset WeeklyAnchor")
+	}
+
+	utcAnchor, err := ParseAntigravityWeekStart("Thu 14:00 UTC")
+	if err != nil {
+		t.Fatalf("ParseAntigravityWeekStart(Thu 14:00 UTC) error: %v", err)
+	}
+	if !utcAnchor.Set || utcAnchor.Weekday != time.Thursday || utcAnchor.Hour != 14 || utcAnchor.Minute != 0 || utcAnchor.Location != time.UTC {
+		t.Fatalf("unexpected UTC anchor: %+v", utcAnchor)
+	}
+
+	londonAnchor, err := ParseAntigravityWeekStart("thursday 09:30 Europe/London")
+	if err != nil {
+		t.Fatalf("ParseAntigravityWeekStart(Europe/London) error: %v", err)
+	}
+	if !londonAnchor.Set || londonAnchor.Weekday != time.Thursday || londonAnchor.Hour != 9 || londonAnchor.Minute != 30 || londonAnchor.Location.String() != "Europe/London" {
+		t.Fatalf("unexpected London anchor: %+v", londonAnchor)
+	}
+
+	localAnchor, err := ParseAntigravityWeekStart("Mon 08:15")
+	if err != nil {
+		t.Fatalf("ParseAntigravityWeekStart(bare local) error: %v", err)
+	}
+	if !localAnchor.Set || localAnchor.Weekday != time.Monday || localAnchor.Hour != 8 || localAnchor.Minute != 15 || localAnchor.Location != time.Local {
+		t.Fatalf("unexpected local anchor: %+v", localAnchor)
+	}
+
+	invalidSpecs := []string{
+		"Thu",
+		"Thu 14:00 UTC extra",
+		"Funday 14:00 UTC",
+		"Thu 24:00 UTC",
+		"Thu 14:60 UTC",
+		"Thu 14:5 UTC",
+		"Thu 14-00 UTC",
+		"Thu 14:00 Mars/Olympus",
+	}
+	for _, spec := range invalidSpecs {
+		if a, err := ParseAntigravityWeekStart(spec); err == nil || a.Set {
+			t.Errorf("ParseAntigravityWeekStart(%q) = (%+v, %v); want error and Set=false", spec, a, err)
+		}
+	}
+}
+
+func TestWeeklyAnchorWindowBounds(t *testing.T) {
+	if _, _, ok := (WeeklyAnchor{}).WindowBounds(time.Now()); ok {
+		t.Fatalf("expected unset WeeklyAnchor.WindowBounds to return ok=false")
+	}
+
+	utcAnchor, err := ParseAntigravityWeekStart("Thu 14:00 UTC")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Just before Thursday 14:00 UTC -> still in previous week's window.
+	beforeBoundary := time.Date(2026, 12, 17, 13, 59, 59, 0, time.UTC)
+	start, next, ok := utcAnchor.WindowBounds(beforeBoundary)
+	if !ok {
+		t.Fatalf("expected ok=true")
+	}
+	wantStart := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	wantNext := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
+	if !start.Equal(wantStart) || !next.Equal(wantNext) {
+		t.Errorf("before boundary: got [%s, %s), want [%s, %s)", start, next, wantStart, wantNext)
+	}
+
+	// Exactly at Thursday 14:00 UTC -> rolls into the new weekly window.
+	atBoundary := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
+	start, next, ok = utcAnchor.WindowBounds(atBoundary)
+	if !ok {
+		t.Fatalf("expected ok=true")
+	}
+	wantStart = time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
+	wantNext = time.Date(2026, 12, 24, 14, 0, 0, 0, time.UTC)
+	if !start.Equal(wantStart) || !next.Equal(wantNext) {
+		t.Errorf("at boundary: got [%s, %s), want [%s, %s)", start, next, wantStart, wantNext)
+	}
+
+	// DST transition in Europe/London (clocks spring forward on 2026-03-29 at 01:00 UTC):
+	// Thu 2026-03-26 14:00 GMT (UTC+0) -> Thu 2026-04-02 14:00 BST (13:00 UTC).
+	londonAnchor, err := ParseAntigravityWeekStart("Thu 14:00 Europe/London")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	dstMidweek := time.Date(2026, 3, 30, 12, 0, 0, 0, time.UTC)
+	start, next, ok = londonAnchor.WindowBounds(dstMidweek)
+	if !ok {
+		t.Fatalf("expected ok=true")
+	}
+	wantLondonStart := time.Date(2026, 3, 26, 14, 0, 0, 0, time.UTC)
+	wantLondonNext := time.Date(2026, 4, 2, 13, 0, 0, 0, time.UTC)
+	if !start.Equal(wantLondonStart) || !next.Equal(wantLondonNext) {
+		t.Errorf("London spring-forward DST: got [%s, %s), want [%s, %s)", start, next, wantLondonStart, wantLondonNext)
+	}
+}

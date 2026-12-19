@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"gemtop/internal/config"
 )
 
 func TestSlidingWindowAndChurn(t *testing.T) {
@@ -751,5 +753,103 @@ func TestInaccessibleAndRetiredModelsExcludedFromActiveViews(t *testing.T) {
 	h, ok := snap.Models["gemini-4-hydrogen"]
 	if !ok || h.RPD != 1 || h.TotalTokens != 125 {
 		t.Errorf("expected gemini-4-hydrogen to preserve RPD=1 Tokens=125 after later 400, got ok=%v %+v", ok, h)
+	}
+}
+
+func TestGatewayStateAntigravityWeeklyAnchor(t *testing.T) {
+	// Anchor: Thursday 14:00 UTC.
+	anchor, err := config.ParseAntigravityWeekStart("Thu 14:00 UTC")
+	if err != nil {
+		t.Fatalf("ParseAntigravityWeekStart error: %v", err)
+	}
+
+	state := NewGatewayState("paid", false, nil, 4)
+
+	// Record one pre-reset turn (Thu 10 Dec 13:30 UTC -> 13:00 bucket)
+	// and two post-reset turns (Thu 10 Dec 14:15 UTC, Fri 11 Dec 09:00 UTC).
+	preReset := time.Date(2026, 12, 10, 13, 30, 0, 0, time.UTC)
+	postReset1 := time.Date(2026, 12, 10, 14, 15, 0, 0, time.UTC)
+	postReset2 := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+
+	state.SetClock(func() time.Time { return preReset })
+	state.RecordCompletionWithSource("antigravity", "gemini-4-hydrogen", 200, UsageMetadata{PromptTokenCount: 100, TotalTokenCount: 100}, true, 0, "")
+	state.SetClock(func() time.Time { return postReset1 })
+	state.RecordCompletionWithSource("antigravity", "gemini-4-hydrogen", 200, UsageMetadata{PromptTokenCount: 200, TotalTokenCount: 200}, true, 0, "")
+	state.SetClock(func() time.Time { return postReset2 })
+	state.RecordCompletionWithSource("antigravity", "gemini-4-hydrogen", 200, UsageMetadata{PromptTokenCount: 300, TotalTokenCount: 300}, true, 0, "")
+
+	// Without anchor: rolling 7d at Fri 11 Dec 10:00 UTC includes all 3 turns (600 tokens).
+	nowMidweek := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	rollingView := state.DashboardView(nowMidweek)
+	if rollingView.AntigravityAnchored {
+		t.Fatalf("expected AntigravityAnchored=false before SetAntigravityAnchor")
+	}
+	if len(rollingView.AntigravityModels) != 1 || rollingView.AntigravityModels[0].Window7dTokens != 600 {
+		t.Fatalf("expected rolling 7d = 600 tokens, got %+v", rollingView.AntigravityModels)
+	}
+
+	// With anchor: excludes preReset (13:00–14:00) and includes only postReset1+2 (500 tokens).
+	state.SetAntigravityAnchor(anchor)
+	anchoredView := state.DashboardView(nowMidweek)
+	wantNext := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
+	if !anchoredView.AntigravityAnchored || !anchoredView.AntigravityNextReset.Equal(wantNext) {
+		t.Fatalf("unexpected anchor metadata: anchored=%v next=%s (want %s)", anchoredView.AntigravityAnchored, anchoredView.AntigravityNextReset, wantNext)
+	}
+	if len(anchoredView.AntigravityModels) != 1 || anchoredView.AntigravityModels[0].Window7dTurns != 2 || anchoredView.AntigravityModels[0].Window7dTokens != 500 {
+		t.Fatalf("expected anchored week = 2 turns / 500 tokens, got %+v", anchoredView.AntigravityModels)
+	}
+
+	// StatusSnapshot also reflects anchored state and next reset.
+	snap := state.Snapshot(nowMidweek, "0.12.1", 8080)
+	if !snap.AntigravityAnchored || !snap.AntigravityNextReset.Equal(wantNext) {
+		t.Fatalf("Snapshot anchor metadata mismatch: anchored=%v next=%s", snap.AntigravityAnchored, snap.AntigravityNextReset)
+	}
+	if snap.SourcesBreakdown["antigravity"].Window7dTokens != 500 {
+		t.Fatalf("Snapshot antigravity Window7dTokens = %d; want 500", snap.SourcesBreakdown["antigravity"].Window7dTokens)
+	}
+
+	// After nextReset (Thu 17 Dec 14:05 UTC), weekly window resets to 0 turns/tokens and nextReset advances 7d.
+	afterRollover := time.Date(2026, 12, 17, 14, 5, 0, 0, time.UTC)
+	rolledView := state.DashboardView(afterRollover)
+	wantNextAfter := time.Date(2026, 12, 24, 14, 0, 0, 0, time.UTC)
+	if !rolledView.AntigravityNextReset.Equal(wantNextAfter) {
+		t.Fatalf("after rollover: nextReset=%s, want %s", rolledView.AntigravityNextReset, wantNextAfter)
+	}
+	if rolledView.AntigravityModels[0].Window7dTurns != 0 || rolledView.AntigravityModels[0].Window7dTokens != 0 {
+		t.Fatalf("expected 0 weekly turns/tokens after rollover, got %+v", rolledView.AntigravityModels[0])
+	}
+}
+
+func TestPeakRPMTPMAndAntigravity5hRolloff(t *testing.T) {
+	t0 := time.Date(2026, 12, 18, 10, 15, 0, 0, time.UTC)
+	state := NewGatewayState("paid", false, nil, 4)
+	state.SetClock(func() time.Time { return t0 })
+
+	state.RecordCompletionWithSource("proxy", "gemini-4-hydrogen", 200, UsageMetadata{
+		PromptTokenCount: 1000, CandidatesTokenCount: 500, TotalTokenCount: 1500,
+	}, true, 0, "")
+	state.RecordCompletionWithSource("proxy", "gemini-4-hydrogen", 200, UsageMetadata{
+		PromptTokenCount: 2000, CandidatesTokenCount: 500, TotalTokenCount: 2500,
+	}, true, 0, "")
+	state.RecordCompletionWithSource("antigravity", "gemini-4-hydrogen", 200, UsageMetadata{
+		PromptTokenCount: 300, TotalTokenCount: 300,
+	}, true, 0, "")
+
+	// Advance 90s so 60s RPM/TPM decay to 0, while PeakRPM/PeakTPM stay at 2 / 4000.
+	t1 := t0.Add(90 * time.Second)
+	state.RecalculateWindows(t1)
+	view := state.DashboardView(t1)
+	if len(view.ProxyModels) != 1 {
+		t.Fatalf("expected 1 proxy model, got %+v", view.ProxyModels)
+	}
+	pm := view.ProxyModels[0]
+	if pm.RPM != 0 || pm.TPM != 0 || pm.PeakRPM != 2 || pm.PeakTPM != 4000 {
+		t.Fatalf("unexpected RPM/TPM/Peak: %+v", pm)
+	}
+
+	// Oldest 5h bucket was 10:00 UTC -> 5h rolloff is 15:00 UTC.
+	wantRolloff := time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC)
+	if !view.Antigravity5hRolloff.Equal(wantRolloff) {
+		t.Fatalf("Antigravity5hRolloff = %s; want %s", view.Antigravity5hRolloff, wantRolloff)
 	}
 }
