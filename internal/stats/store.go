@@ -14,15 +14,21 @@ import (
 
 // DiskState defines the JSON schema for atomic state persistence in ~/.gemtop-state.json.
 type DiskState struct {
-	Date              string         `json:"date"` // YYYY-MM-DD in Pacific Time (AI Studio daily RPD reset).
-	RPDCounts         map[string]int `json:"rpdCounts"`
-	TotalReqs         map[string]int `json:"totalReqs"`
-	Tokens            map[string]int `json:"tokens"`
-	Total2xx          int            `json:"total2xx"`
-	Total4xx          int            `json:"total4xx"`
-	Total429          int            `json:"total429"`
-	Total5xx          int            `json:"total5xx"`
-	AntigravityHourly []HourlyBucket `json:"antigravity_hourly,omitempty"`
+	Date              string             `json:"date"` // YYYY-MM-DD in Pacific Time (AI Studio daily RPD reset).
+	RPDCounts         map[string]int     `json:"rpdCounts"`
+	TotalReqs         map[string]int     `json:"totalReqs"`
+	Tokens            map[string]int     `json:"tokens"`
+	PromptTokens      map[string]int     `json:"promptTokens,omitempty"`
+	OutputTokens      map[string]int     `json:"outputTokens,omitempty"`
+	ThoughtsTokens    map[string]int     `json:"thoughtsTokens,omitempty"`
+	CachedTokens      map[string]int     `json:"cachedTokens,omitempty"`
+	SpendUSD          map[string]float64 `json:"spendUsd,omitempty"`
+	SavedUSD          map[string]float64 `json:"savedUsd,omitempty"`
+	Total2xx          int                `json:"total2xx"`
+	Total4xx          int                `json:"total4xx"`
+	Total429          int                `json:"total429"`
+	Total5xx          int                `json:"total5xx"`
+	AntigravityHourly []HourlyBucket     `json:"antigravity_hourly,omitempty"`
 }
 
 // StateStore manages atomic 0600 disk persistence and Pacific midnight rollover for GatewayState.
@@ -77,19 +83,43 @@ func (st *StateStore) Save(state *GatewayState) error {
 
 	state.mu.RLock()
 	disk := DiskState{
-		Date:      todayStr,
-		RPDCounts: make(map[string]int, len(state.Models)),
-		TotalReqs: make(map[string]int, len(state.Models)),
-		Tokens:    make(map[string]int, len(state.Models)),
-		Total2xx:  state.Total2xx,
-		Total4xx:  state.Total4xx,
-		Total429:  state.Total429,
-		Total5xx:  state.Total5xx,
+		Date:           todayStr,
+		RPDCounts:      make(map[string]int, len(state.Models)),
+		TotalReqs:      make(map[string]int, len(state.Models)),
+		Tokens:         make(map[string]int, len(state.Models)),
+		PromptTokens:   make(map[string]int, len(state.Models)),
+		OutputTokens:   make(map[string]int, len(state.Models)),
+		ThoughtsTokens: make(map[string]int, len(state.Models)),
+		CachedTokens:   make(map[string]int, len(state.Models)),
+		SpendUSD:       make(map[string]float64, len(state.Models)),
+		SavedUSD:       make(map[string]float64, len(state.Models)),
+		Total2xx:       state.Total2xx,
+		Total4xx:       state.Total4xx,
+		Total429:       state.Total429,
+		Total5xx:       state.Total5xx,
 	}
 	for name, m := range state.Models {
 		disk.RPDCounts[name] = m.RPD
 		disk.TotalReqs[name] = m.TotalReqs
 		disk.Tokens[name] = m.TotalTokens
+		if m.PromptTokens > 0 {
+			disk.PromptTokens[name] = m.PromptTokens
+		}
+		if m.OutputTokens > 0 {
+			disk.OutputTokens[name] = m.OutputTokens
+		}
+		if m.ThoughtsTokens > 0 {
+			disk.ThoughtsTokens[name] = m.ThoughtsTokens
+		}
+		if m.CachedTokens > 0 {
+			disk.CachedTokens[name] = m.CachedTokens
+		}
+		if m.SpendUSD > 0 {
+			disk.SpendUSD[name] = m.SpendUSD
+		}
+		if m.SavedUSD > 0 {
+			disk.SavedUSD[name] = m.SavedUSD
+		}
 	}
 	if len(state.antigravityBuckets) > 0 {
 		buckets := make([]HourlyBucket, 0, len(state.antigravityBuckets))
@@ -232,6 +262,7 @@ func (st *StateStore) Load(state *GatewayState) {
 			b.Tokens += max(0, raw.Tokens)
 			b.Prompt += max(0, raw.Prompt)
 			b.Output += max(0, raw.Output)
+			b.Thoughts += max(0, raw.Thoughts)
 			b.Cached += max(0, raw.Cached)
 		}
 		state.mu.Unlock()
@@ -244,10 +275,16 @@ func (st *StateStore) Load(state *GatewayState) {
 	}
 
 	type restoredModel struct {
-		name   string
-		rpd    int
-		reqs   int
-		tokens int
+		name     string
+		rpd      int
+		reqs     int
+		tokens   int
+		prompt   int
+		output   int
+		thoughts int
+		cached   int
+		spendUSD float64
+		savedUSD float64
 	}
 	merged := make(map[string]*restoredModel)
 	for rawName, rpd := range disk.RPDCounts {
@@ -263,16 +300,40 @@ func (st *StateStore) Load(state *GatewayState) {
 		}
 		reqs := max(0, disk.TotalReqs[rawName])
 		toks := max(0, disk.Tokens[rawName])
+		prompt := max(0, disk.PromptTokens[rawName])
+		output := max(0, disk.OutputTokens[rawName])
+		thoughts := max(0, disk.ThoughtsTokens[rawName])
+		cached := max(0, disk.CachedTokens[rawName])
+		spend := disk.SpendUSD[rawName]
+		if spend < 0 {
+			spend = 0
+		}
+		saved := disk.SavedUSD[rawName]
+		if saved < 0 {
+			saved = 0
+		}
 		if existing, ok := merged[norm]; ok {
 			existing.rpd += rpd
 			existing.reqs += reqs
 			existing.tokens += toks
+			existing.prompt += prompt
+			existing.output += output
+			existing.thoughts += thoughts
+			existing.cached += cached
+			existing.spendUSD += spend
+			existing.savedUSD += saved
 		} else {
 			merged[norm] = &restoredModel{
-				name:   norm,
-				rpd:    rpd,
-				reqs:   reqs,
-				tokens: toks,
+				name:     norm,
+				rpd:      rpd,
+				reqs:     reqs,
+				tokens:   toks,
+				prompt:   prompt,
+				output:   output,
+				thoughts: thoughts,
+				cached:   cached,
+				spendUSD: spend,
+				savedUSD: saved,
 			}
 		}
 	}
@@ -319,12 +380,19 @@ func (st *StateStore) Load(state *GatewayState) {
 				LastSeen:      now,
 				WindowHistory: make([]RequestSample, 0),
 				History5m:     make([]RequestSample, 0),
+				History10m:    make([]RequestSample, 0),
 			}
 			state.Models[entry.name] = m
 		}
 		m.RPD = entry.rpd
 		m.TotalReqs = entry.reqs
 		m.TotalTokens = entry.tokens
+		m.PromptTokens = entry.prompt
+		m.OutputTokens = entry.output
+		m.ThoughtsTokens = entry.thoughts
+		m.CachedTokens = entry.cached
+		m.SpendUSD = entry.spendUSD
+		m.SavedUSD = entry.savedUSD
 		pm, pmExists := state.ProxyModels[entry.name]
 		if !pmExists && len(state.ProxyModels) < maxTrackedModels {
 			pm = &ModelStats{
@@ -332,6 +400,7 @@ func (st *StateStore) Load(state *GatewayState) {
 				LastSeen:      now,
 				WindowHistory: make([]RequestSample, 0),
 				History5m:     make([]RequestSample, 0),
+				History10m:    make([]RequestSample, 0),
 			}
 			state.ProxyModels[entry.name] = pm
 		}
@@ -339,6 +408,12 @@ func (st *StateStore) Load(state *GatewayState) {
 			pm.RPD = entry.rpd
 			pm.TotalReqs = entry.reqs
 			pm.TotalTokens = entry.tokens
+			pm.PromptTokens = entry.prompt
+			pm.OutputTokens = entry.output
+			pm.ThoughtsTokens = entry.thoughts
+			pm.CachedTokens = entry.cached
+			pm.SpendUSD = entry.spendUSD
+			pm.SavedUSD = entry.savedUSD
 		}
 		state.flagModelIfDeprecatedLocked(entry.name)
 	}

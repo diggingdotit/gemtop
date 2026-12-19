@@ -64,6 +64,9 @@ func TestFlagDefaults(t *testing.T) {
 	if *flagResetState != false {
 		t.Errorf("expected default flagResetState false, got true")
 	}
+	if *flagAgyUsageInterval != -1 {
+		t.Errorf("expected default flagAgyUsageInterval -1 (defer to config), got %d", *flagAgyUsageInterval)
+	}
 }
 
 func TestGatewayHandlerCORSPreflight(t *testing.T) {
@@ -319,13 +322,24 @@ func TestGatewayInternalStatusEndpoint(t *testing.T) {
 	state := &stats.GatewayState{
 		Models:         make(map[string]*stats.ModelStats),
 		StartTime:      time.Now().Add(-30 * time.Second),
-		CurrentProfile: "free",
+		CurrentProfile: "paid",
 	}
+	state.SetAntigravityQuotas(stats.AntigravityQuotaSnapshot{
+		Available: true,
+		Source:    "agy /usage",
+		Groups: []stats.AntigravityQuotaGroup{
+			{
+				GroupName: "Gemini models",
+				FiveHour:  stats.AntigravityPoolLimit{RemainingPercent: 72},
+				Weekly:    stats.AntigravityPoolLimit{RemainingPercent: 88},
+			},
+		},
+	})
 	state.RecordCompletion("gemini-4-neon", 200, stats.UsageMetadata{
-		PromptTokenCount:        25,
-		CandidatesTokenCount:    15,
-		TotalTokenCount:         40,
-		CachedContentTokenCount: 5,
+		PromptTokenCount:        1000,
+		CandidatesTokenCount:    200,
+		TotalTokenCount:         1200,
+		CachedContentTokenCount: 500,
 	}, true, 0, "")
 
 	t.Run("get_status_returns_live_snapshot", func(t *testing.T) {
@@ -355,17 +369,23 @@ func TestGatewayInternalStatusEndpoint(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
 			t.Fatalf("failed to unmarshal status JSON: %v (body=%s)", err, rec.Body.String())
 		}
-		if snap.Version != config.AppVersion || snap.Port != 8082 || snap.Profile != "free" {
+		if snap.Version != config.AppVersion || snap.Port != 8082 || snap.Profile != "paid" {
 			t.Errorf("unexpected status metadata: %+v", snap)
 		}
-		if snap.TotalRequests != 1 || snap.TotalTokens != 40 || snap.StatusCounts.Total2xx != 1 {
+		if snap.TotalRequests != 1 || snap.TotalTokens != 1200 || snap.StatusCounts.Total2xx != 1 {
 			t.Errorf("unexpected aggregate metrics: %+v", snap)
+		}
+		if snap.EstimatedCostUSD <= 0 || snap.CacheSavedUSD <= 0 || snap.Spend10mUSD <= 0 {
+			t.Errorf("expected positive cost telemetry in status snapshot: %+v", snap)
+		}
+		if snap.AntigravityQuotas == nil || !snap.AntigravityQuotas.Available || len(snap.AntigravityQuotas.Groups) != 1 || snap.AntigravityQuotas.Groups[0].FiveHour.RemainingPercent != 72 {
+			t.Errorf("expected AntigravityQuotas in status snapshot, got: %+v", snap.AntigravityQuotas)
 		}
 		neon, ok := snap.Models["gemini-4-neon"]
 		if !ok {
 			t.Fatalf("expected gemini-4-neon in status snapshot")
 		}
-		if neon.RPM != 1 || neon.TPM != 40 || neon.RPD != 1 || neon.PromptTokens != 25 || neon.OutputTokens != 15 || neon.CachedTokens != 5 {
+		if neon.RPM != 1 || neon.TPM != 1200 || neon.RPD != 1 || neon.PromptTokens != 1000 || neon.OutputTokens != 200 || neon.CachedTokens != 500 || neon.EstimatedCostUSD <= 0 {
 			t.Errorf("unexpected model metrics: %+v", neon)
 		}
 	})
@@ -541,6 +561,7 @@ func TestCLIFlagAliases(t *testing.T) {
 				"-t", "http://localhost:9999",
 				"-T", "15",
 				"-u", "/tmp/usage.jsonl",
+				"-U", "10",
 				"-v",
 				"-w",
 			},
@@ -549,7 +570,8 @@ func TestCLIFlagAliases(t *testing.T) {
 					!opts.help || !opts.plain || !opts.noColor || opts.override != "gemini-4-neon:rpm=10" ||
 					opts.port != 9091 || opts.profile != "free" || !opts.resetState ||
 					opts.stateFile != "/tmp/state.json" || opts.target != "http://localhost:9999" ||
-					opts.timeout != 15 || opts.usageLog != "/tmp/usage.jsonl" || !opts.version || !opts.watchAntigravity {
+					opts.timeout != 15 || opts.usageLog != "/tmp/usage.jsonl" || opts.agyUsageInterval != 10 ||
+					!opts.version || !opts.watchAntigravity {
 					t.Errorf("unexpected parsed short flags: %+v", opts)
 				}
 			},
@@ -571,6 +593,7 @@ func TestCLIFlagAliases(t *testing.T) {
 				"--target=https://example.test",
 				"--timeout=30",
 				"--usage-log=/tmp/usage2.jsonl",
+				"--agy-usage-interval=20",
 				"--version",
 				"--watch-antigravity",
 			},
@@ -579,14 +602,15 @@ func TestCLIFlagAliases(t *testing.T) {
 					!opts.help || !opts.plain || !opts.noColor || opts.override != "gemini-4-carbon:rpd=50" ||
 					opts.port != 9092 || opts.profile != "paid" || !opts.resetState ||
 					opts.stateFile != "/tmp/state2.json" || opts.target != "https://example.test" ||
-					opts.timeout != 30 || opts.usageLog != "/tmp/usage2.jsonl" || !opts.version || !opts.watchAntigravity {
+					opts.timeout != 30 || opts.usageLog != "/tmp/usage2.jsonl" || opts.agyUsageInterval != 20 ||
+					!opts.version || !opts.watchAntigravity {
 					t.Errorf("unexpected parsed long flags: %+v", opts)
 				}
 			},
 		},
 		{
 			name: "last_flag_wins_between_long_and_short",
-			args: []string{"--port", "8081", "-p", "8082", "-P", "free", "--profile", "custom", "-w=false"},
+			args: []string{"--port", "8081", "-p", "8082", "-P", "free", "--profile", "custom", "--agy-usage-interval", "20", "-U", "0", "-w=false"},
 			check: func(t *testing.T, opts cliFlags) {
 				if opts.port != 8082 {
 					t.Errorf("port = %d; want 8082", opts.port)
@@ -594,17 +618,23 @@ func TestCLIFlagAliases(t *testing.T) {
 				if opts.profile != "custom" {
 					t.Errorf("profile = %q; want custom", opts.profile)
 				}
+				if opts.agyUsageInterval != 0 {
+					t.Errorf("agyUsageInterval = %d; want 0", opts.agyUsageInterval)
+				}
 				if opts.watchAntigravity {
 					t.Errorf("expected -w=false to disable default-on watchAntigravity")
 				}
 			},
 		},
 		{
-			name: "watch_antigravity_defaults_true",
+			name: "watch_antigravity_and_agy_interval_defaults",
 			args: []string{},
 			check: func(t *testing.T, opts cliFlags) {
 				if !opts.watchAntigravity {
 					t.Errorf("expected watchAntigravity to default to true")
+				}
+				if opts.agyUsageInterval != -1 {
+					t.Errorf("expected agyUsageInterval default -1, got %d", opts.agyUsageInterval)
 				}
 			},
 		},
@@ -640,6 +670,7 @@ func TestCLIFlagAliases(t *testing.T) {
 		"-t, --target string",
 		"-T, --timeout int",
 		"-u, --usage-log string",
+		"-U, --agy-usage-interval int",
 		"-v, --version",
 		"-w, --watch-antigravity",
 	}

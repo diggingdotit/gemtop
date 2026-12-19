@@ -73,9 +73,11 @@ type ViewState struct {
 	antigravityScroll int
 }
 
-// NewViewState constructs a ViewState initialized with defaultSortBy ("tokens" or "requests").
+// NewViewState constructs a ViewState initialized with defaultSortBy ("tokens", "requests", or "cost").
 func NewViewState(defaultSortBy string) *ViewState {
-	if defaultSortBy != "requests" {
+	switch defaultSortBy {
+	case "requests", "cost":
+	default:
 		defaultSortBy = "tokens"
 	}
 	return &ViewState{
@@ -184,13 +186,16 @@ func (v *ViewState) SetFocusSection(sec ScrollSection) {
 	v.focusSection = sec
 }
 
-// ToggleSort switches between "tokens" and "requests" sorting and resets scroll offsets to 0.
+// ToggleSort cycles sorting between "tokens", "requests", and "cost" and resets scroll offsets to 0.
 func (v *ViewState) ToggleSort() string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.sortBy == "tokens" {
+	switch v.sortBy {
+	case "tokens":
 		v.sortBy = "requests"
-	} else {
+	case "requests":
+		v.sortBy = "cost"
+	default:
 		v.sortBy = "tokens"
 	}
 	v.aiStudioScroll = 0

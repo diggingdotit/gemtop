@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-emerald.svg)](LICENSE)
 
 > **Zero-install, real-time terminal capacity monitor, quota tracker, and local reverse proxy gateway for the Google Gemini API.**  
-> Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v0.12.1 specification.  
+> Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v0.13.0 specification.  
 > **Repository:** [https://github.com/diggingdotit/gemtop](https://github.com/diggingdotit/gemtop)
 
 ## Contents
@@ -38,7 +38,7 @@
 Standalone binaries (`darwin-arm64`, `darwin-amd64`, `linux-amd64`, `linux-arm64`) and SHA256 checksum manifests are published on [GitHub Releases](https://github.com/diggingdotit/gemtop/releases):
 
 ```bash
-VERSION="v0.12.1"
+VERSION="v0.13.0"
 PLATFORM="darwin-arm64" # Options: darwin-arm64, darwin-amd64, linux-amd64, linux-arm64
 
 # 1. Download binary and checksum manifest
@@ -143,6 +143,7 @@ Both single-dash (`-flag`) and double-dash (`--flag`) forms are accepted interch
 | **`-t`** | `--target` | `string` | `https://generativelanguage.googleapis.com` | Target upstream URL |
 | **`-T`** | `--timeout` | `int` | `60` | Upstream response header timeout in seconds |
 | **`-u`** | `--usage-log` | `string` | `""` | Append-only `0600` JSONL path for numeric completion telemetry (offline analysis) |
+| **`-U`** | `--agy-usage-interval` | `int` | `15` | Poll interval in seconds for `agy usage --output-format json` (`min 5`, `0` disables) |
 | **`-v`** | `--version` | `bool` | `false` | Print `gemtop` version and exit |
 | **`-w`** | `--watch-antigravity` | `bool` | `true` | Passively tail local Antigravity `transcript.jsonl` files for live token usage (`-w=false` to disable) |
 
@@ -234,15 +235,15 @@ Query live gateway state directly from shell scripts, `tmux`, SketchyBar, or loc
 ```bash
 # Lightweight readiness probe
 curl -s http://localhost:8080/__gemtop/health
-# {"status":"ok","version":"0.12.1","port":8080,"uptime_seconds":142}
+# {"status":"ok","version":"0.13.0","port":8080,"uptime_seconds":142}
 
-# Live JSON snapshot (per-model RPM/TPM/RPD, token totals, HTTP status counts)
-curl -s http://localhost:8080/__gemtop/status | jq '{reqs: .total_requests, tokens: .total_tokens, hydrogen_rpm: .models["gemini-4-hydrogen"].rpm}'
+# Live JSON snapshot (cost velocity, 10m spend guard, model RPM/TPM, and official agy /usage pools)
+curl -s http://localhost:8080/__gemtop/status | jq '{spend_usd: .estimated_cost_usd, spend_10m: .spend_10m_usd, agy: .antigravity_quotas.groups}'
 ```
 
 ### Optional `~/.gemtop.json` Overlay
 
-`gemtop` ships with embedded Gemini 4 defaults and needs no config file. To customize project-specific limits, default port, or extra allowed hosts, create `~/.gemtop.json` (`0600` enforced automatically):
+`gemtop` ships with embedded Gemini 4 defaults and needs no config file. To customize project-specific limits, pricing overrides, `agy /usage` polling interval, or extra allowed hosts, create `~/.gemtop.json` (`0600` enforced automatically):
 
 ```json
 {
@@ -250,8 +251,12 @@ curl -s http://localhost:8080/__gemtop/status | jq '{reqs: .total_requests, toke
   "default_profile": "custom",
   "timeout_seconds": 60,
   "watch_antigravity": true,
+  "antigravity_usage_poll_seconds": 15,
   "antigravity_week_start": "Thu 14:00 UTC",
   "allowed_hosts": ["localhost", "127.0.0.1", "::1"],
+  "pricing": {
+    "gemini-4-neon": { "input_per_1m": 3.0, "cached_input_per_1m": 0.15, "output_per_1m": 15.0 }
+  },
   "profiles": {
     "custom": {
       "description": "My Google AI Studio Tier",
@@ -273,9 +278,9 @@ While `gemtop` is running in your terminal, press any of these keys:
 | Key | Action | Description |
 | :---: | :--- | :--- |
 | `[Space]` | **Pause / Resume** | Pauses visual rendering while metric accumulation continues in background. |
-| `[p]` | **Cycle Quota Profile** | Toggles between `paid`, `free`, and `custom` profile settings. |
-| `[s]` | **Toggle Metric Sorting** | Toggles model ranking by **Token Volume** vs **Request Count**. |
-| `[v]` | **Cycle View Density** | Cycles layout density between `Auto` (height-adaptive), `Compact` (1-line tables), and `Detailed` (bottleneck bars + 5m sparklines). |
+| `[p]` | **Cycle Quota Profile** | Toggles between `paid`, `free`, and `custom` profile settings (`free` shows `$0.00` spend + list savings). |
+| `[s]` | **Cycle Metric Sorting** | Cycles model ranking by **Tokens** ➔ **Requests** ➔ **Cost ($)**. |
+| `[v]` | **Cycle View Density** | Cycles layout density between `Auto` (height-adaptive), `Compact`, and `Detailed` (bottleneck bar + 4-way token split). |
 | `[↑/↓]` / `[j/k]` | **Scroll Active Models** | Scrolls the focused model table when more models are active than fit on screen. |
 | `[Tab]` | **Switch Scroll Focus** | Moves `[↑/↓]` / `[j/k]` scroll focus between the AI Studio API table and the Antigravity table when both overflow. |
 | `[l]` | **Quotas & Billing Explainer** | Displays AI Studio vs. Antigravity quota differences (including BYOK) and official Google portal links. |
@@ -299,8 +304,8 @@ Google AI Studio (Gemini Developer API) and Google Antigravity use **completely 
 | **Antigravity — Personal BYOK** *(Bring Your Own Gemini API Key)* | Your personal Google AI Studio Gemini API key | **RPM / TPM / RPD** on that AI Studio project | **YES — shared.** |
 | **Antigravity — GCP Pay As You Go** | Cloud Billing on your GCP project (Vertex AI API) | Vertex AI project quotas | **Separate quota surface** (Vertex AI vs. AI Studio). |
 
-- **Official Antigravity remaining quota:** Run `/usage` in Antigravity CLI (`agy`) or open **Settings > Models & Usage** in Antigravity App (`gemtop`'s Antigravity panel shows observed local token counts, turns, and cache hit rate from read-only transcripts).
-- **Matching your exact weekly reset:** Antigravity's weekly reset is per-user rather than midnight Pacific. Check your reset time in `agy` via `/usage` and set `"antigravity_week_start"` in `~/.gemtop.json` (e.g. `"Thu 14:00 UTC"` recommended for zero DST drift, `"Thu 14:00 Europe/London"`, or bare `"Thu 14:00"` for local time). When set, `gemtop` anchors weekly summation to your exact reset boundary and shows `Resets in Xd Yh`; when unset, it falls back to a rolling `7d` window.
+- **Cost Math, Caching & Hot Burn:** AI Studio tracks a 4-way token split (**Uncached Input**, **Cached Read** at ~95% USD discount while still counting 1:1 toward **TPM**, **Visible Output**, and **Thinking** billed at output rate), surfacing live **`$/hr`**, **10m Spend** guard, **Cache Saved**, **`HOT+X%`** spike detection, and estimated **Time-to-Limit Runway**.
+- **Official Antigravity Quotas (`agy /usage` + Local Burn):** When `-w` is active, `gemtop` polls `agy usage --output-format json` non-blockingly every **15s** (configurable via `"antigravity_usage_poll_seconds"` or `-U`, `min 5s`, `0` to disable CLI subprocess polling) to display **Gemini pool** and **Claude/GPT pool** `5h` and `Weekly` remaining % bars alongside local `transcript.jsonl` burn rates (`tok/m` & cache efficiency). When the `agy` CLI is absent or using BYOK, `gemtop` shows an explicit fallback notice while continuing local transcript burn tracking.
 - **Official Google AI Studio & Cloud Quota portals:**
 
 1. **Google AI Studio (Live Rate Limits Dashboard)**: [https://aistudio.google.com/rate-limit](https://aistudio.google.com/rate-limit)  

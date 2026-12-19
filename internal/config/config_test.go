@@ -1176,3 +1176,96 @@ func TestWeeklyAnchorWindowBounds(t *testing.T) {
 		t.Errorf("London spring-forward DST: got [%s, %s), want [%s, %s)", start, next, wantLondonStart, wantLondonNext)
 	}
 }
+
+func TestGetPricingAndEstimateTokenCostUSD(t *testing.T) {
+	cfg, err := LoadAppConfig("/nonexistent/path/to/.gemtop.json")
+	if err != nil {
+		t.Fatalf("LoadAppConfig failed: %v", err)
+	}
+	SetCurrentAppConfig(*cfg)
+	t.Cleanup(func() {
+		cleanCfg, _ := LoadAppConfig("/nonexistent/path/to/.gemtop.json")
+		SetCurrentAppConfig(*cleanCfg)
+	})
+
+	// 1. Exact and prefix pricing resolution for Gemini 4 tiers.
+	hRate := GetPricingForModel("gemini-4-hydrogen")
+	if hRate.InputPer1M != 1.50 || hRate.CachedInputPer1M != 0.075 || hRate.OutputPer1M != 7.50 {
+		t.Errorf("unexpected hydrogen rates: %+v", hRate)
+	}
+	cRate := GetPricingForModel("models/GEMINI-4-CARBON-001")
+	if cRate.InputPer1M != 4.00 || cRate.CachedInputPer1M != 0.20 || cRate.OutputPer1M != 20.00 {
+		t.Errorf("unexpected carbon snapshot rates: %+v", cRate)
+	}
+	// Unknown model falls back to Neon baseline ($3.00 / $0.15 / $15.00).
+	uRate := GetPricingForModel("gemini-5-unlisted-exp")
+	if uRate.InputPer1M != 3.00 || uRate.CachedInputPer1M != 0.15 || uRate.OutputPer1M != 15.00 {
+		t.Errorf("unexpected fallback rates: %+v", uRate)
+	}
+
+	// 2. Paid cost + cache savings calculation (1M uncached @ $3 + 2M cached @ $0.15 + 1M out @ $15 = $18.30 spend, $5.70 saved).
+	spend, saved := EstimateTokenCostUSD("paid", "gemini-4-neon", 1_000_000, 2_000_000, 1_000_000)
+	if spend < 18.299 || spend > 18.301 {
+		t.Errorf("paid spendUSD = %f; want 18.30", spend)
+	}
+	if saved < 5.699 || saved > 5.701 {
+		t.Errorf("paid cache savedUSD = %f; want 5.70", saved)
+	}
+
+	// 3. Free tier reports $0.00 spend and full list value saved ($3*3M + $15*1M = $24.00).
+	freeSpend, freeSaved := EstimateTokenCostUSD("free", "gemini-4-neon", 1_000_000, 2_000_000, 1_000_000)
+	if freeSpend != 0 {
+		t.Errorf("free spendUSD = %f; want 0", freeSpend)
+	}
+	if freeSaved < 23.999 || freeSaved > 24.001 {
+		t.Errorf("free savedUSD = %f; want 24.00", freeSaved)
+	}
+
+	// 4. User config pricing overlay overrides default model rates.
+	tmpDir := t.TempDir()
+	customPath := filepath.Join(tmpDir, ".gemtop.json")
+	if err := os.WriteFile(customPath, []byte(`{
+		"pricing": {
+			"gemini-4-neon": { "input_per_1m": 2.50, "cached_input_per_1m": 0.125, "output_per_1m": 12.50 }
+		}
+	}`), 0600); err != nil {
+		t.Fatalf("failed to write custom pricing config: %v", err)
+	}
+	if _, err := LoadAppConfig(customPath); err != nil {
+		t.Fatalf("LoadAppConfig custom pricing failed: %v", err)
+	}
+	ov := GetPricingForModel("gemini-4-neon")
+	if ov.InputPer1M != 2.50 || ov.OutputPer1M != 12.50 {
+		t.Errorf("expected overridden neon pricing, got %+v", ov)
+	}
+}
+
+func TestAntigravityUsagePollIntervalResolution(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+
+	tests := []struct {
+		name        string
+		cfgVal      *int
+		cliOverride int
+		want        time.Duration
+	}{
+		{"nil defaults to 15s", nil, -1, 15 * time.Second},
+		{"zero disables polling", intPtr(0), -1, 0},
+		{"negative disables polling", intPtr(-5), -1, 0},
+		{"sub-floor config clamps to 5s", intPtr(2), -1, 5 * time.Second},
+		{"custom 30s config preserved", intPtr(30), -1, 30 * time.Second},
+		{"CLI zero overrides config", intPtr(15), 0, 0},
+		{"CLI 1s clamps to 5s floor", intPtr(15), 1, 5 * time.Second},
+		{"CLI 10s overrides 15s config", intPtr(15), 10, 10 * time.Second},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := AppConfig{AntigravityUsagePollSeconds: tc.cfgVal}
+			got := cfg.ResolveAntigravityUsagePollSeconds(tc.cliOverride)
+			if got != tc.want {
+				t.Errorf("ResolveAntigravityUsagePollSeconds(%d) = %v; want %v", tc.cliOverride, got, tc.want)
+			}
+		})
+	}
+}

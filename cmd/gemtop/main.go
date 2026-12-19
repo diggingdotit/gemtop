@@ -48,6 +48,7 @@ type cliFlags struct {
 	autoPort         bool
 	usageLog         string
 	watchAntigravity bool
+	agyUsageInterval int
 	version          bool
 	help             bool
 }
@@ -70,6 +71,7 @@ var (
 	flagAutoPort         = &defaultFlags.autoPort
 	flagUsageLog         = &defaultFlags.usageLog
 	flagWatchAntigravity = &defaultFlags.watchAntigravity
+	flagAgyUsageInterval = &defaultFlags.agyUsageInterval
 	flagVersion          = &defaultFlags.version
 	flagV                = &defaultFlags.version
 	flagHelp             = &defaultFlags.help
@@ -129,6 +131,9 @@ func registerFlags(fs *flag.FlagSet, opts *cliFlags) {
 	fs.BoolVar(&opts.watchAntigravity, "watch-antigravity", true, "Passively tail local Antigravity transcript.jsonl files for live token usage (use -w=false to disable)")
 	fs.BoolVar(&opts.watchAntigravity, "w", true, "Shorthand for --watch-antigravity")
 
+	fs.IntVar(&opts.agyUsageInterval, "agy-usage-interval", -1, "Poll interval in seconds for `agy usage --output-format json` (default 15, min 5, 0 to disable)")
+	fs.IntVar(&opts.agyUsageInterval, "U", -1, "Shorthand for --agy-usage-interval")
+
 	fs.Usage = func() {
 		printUsage(fs.Output())
 	}
@@ -167,6 +172,8 @@ func printUsage(w io.Writer) {
         Upstream response header timeout in seconds (default 60)
   -u, --usage-log string
         Append-only 0600 JSONL path for numeric completion telemetry
+  -U, --agy-usage-interval int
+        Poll interval in seconds for agy usage --output-format json (default 15, min 5, 0 to disable)
   -v, --version
         Print gemtop version and exit
   -w, --watch-antigravity
@@ -441,9 +448,13 @@ func main() {
 	stateStore := stats.NewStateStore(stateFilePath, pacificLoc)
 
 	watchAntigravity := cfg.ShouldWatchAntigravity()
+	agyPollOverride := -1
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "w" || f.Name == "watch-antigravity" {
 			watchAntigravity = *flagWatchAntigravity
+		}
+		if f.Name == "U" || f.Name == "agy-usage-interval" {
+			agyPollOverride = *flagAgyUsageInterval
 		}
 	})
 	if watchAntigravity {
@@ -518,6 +529,28 @@ func main() {
 			defer watcherWG.Done()
 			watcher.Run(ctx)
 		}()
+
+		usagePollInterval := cfg.ResolveAntigravityUsagePollSeconds(agyPollOverride)
+		if usagePollInterval > 0 {
+			poller := antigravity.NewUsagePoller(
+				func(qSnap stats.AntigravityQuotaSnapshot) {
+					gatewayState.SetAntigravityQuotas(qSnap)
+				},
+				antigravity.WithUsagePollInterval(usagePollInterval),
+			)
+			watcherWG.Add(1)
+			go func() {
+				defer watcherWG.Done()
+				poller.Run(ctx)
+			}()
+		} else {
+			gatewayState.SetAntigravityQuotas(stats.AntigravityQuotaSnapshot{
+				Available: false,
+				Source:    "agy /usage",
+				Reason:    "CLI polling disabled",
+				UpdatedAt: time.Now().UTC(),
+			})
+		}
 	}
 
 	go func() {
@@ -595,7 +628,8 @@ func main() {
 			output = tui.RenderHelpOverlay()
 		default:
 			dashSnap := gatewayState.DashboardView(now)
-			if len(dashSnap.ProxyModels) == 0 && len(dashSnap.AntigravityModels) == 0 && len(dashSnap.Models) == 0 {
+			hasQuotas := dashSnap.AntigravityQuotas.Available && len(dashSnap.AntigravityQuotas.Groups) > 0
+			if len(dashSnap.ProxyModels) == 0 && len(dashSnap.AntigravityModels) == 0 && len(dashSnap.Models) == 0 && !hasQuotas {
 				output = tui.RenderEmptyState(dashSnap, port)
 			} else {
 				output = tui.RenderActiveDashboard(dashSnap, vs, port, h, now)

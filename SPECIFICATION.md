@@ -1,4 +1,4 @@
-# gemtop — Specification v0.12.1 (POSIX Unix, Multi-Instance Isolation, Antigravity Watcher & Version-Agnostic Model Lifecycle)
+# gemtop — Specification v0.13.0 (POSIX Unix, Cost & Runway Telemetry, Official `agy /usage` Quotas & Version-Agnostic Model Lifecycle)
 
 A zero-install, real-time terminal capacity monitor, local gateway, and quota governance proxy for the Google Gemini API.
 
@@ -15,12 +15,12 @@ A zero-install, real-time terminal capacity monitor, local gateway, and quota go
 * **Distribution Mechanics:** Source compilation (`go build -ldflags="-s -w" -o gemtop ./cmd/gemtop`) and pre-compiled standalone Go binary releases accompanied by SHA256 integrity checksums (`checksums.txt`).
 * **Standard Go Project Layout (`cmd/`, `internal/`, `tests/`):**
   * `cmd/gemtop/`: Composition root and main application entrypoint (`main.go`, `main_test.go`).
-  * `internal/antigravity/`: Passive, read-only `os.DirFS` byte-offset polling watcher for local Antigravity JSONL transcripts (`watcher.go`, `watcher_test.go`).
-  * `internal/config/`: Configuration models, embedded defaults, user overlay (`~/.gemtop.json`), drift/deprecation detector, and permission checks (`0600`).
+  * `internal/antigravity/`: Passive, read-only `os.DirFS` byte-offset polling watcher for local Antigravity JSONL transcripts (`watcher.go`, `watcher_test.go`) plus configurable, non-blocking `agy usage --output-format json` quota poller (`usage_poller.go`, `usage_poller_test.go`).
+  * `internal/config/`: Configuration models, embedded defaults & pricing rates (`ModelPricing`), user overlay (`~/.gemtop.json`), drift/deprecation detector, and permission checks (`0600`).
   * `internal/proxy/`: Reverse proxy engine (`httputil.ReverseProxy.Rewrite`), bounded 64 KB tail stream tap, host/origin security guards.
-  * `internal/stats/`: In-memory metrics engine, rolling 60s windows, 5m churn tracking, atomic disk persistence with `fsync`, and Pacific midnight rollover.
+  * `internal/stats/`: In-memory metrics engine, rolling 60s/5m/10m windows, 4-way cost split & runway calculation, atomic disk persistence with `fsync`, and Pacific midnight rollover.
   * `internal/terminal/`: POSIX terminal control, dimensions (`TIOCGWINSZ`), raw mode, restore hooks, and terminal string sanitization.
-  * `internal/tui/`: ANSI text UI rendering, WCAG double-encoded status badges, sparklines, screen formatters, and interactive keypress navigation.
+  * `internal/tui/`: 76-col ANSI text UI rendering, WCAG double-encoded status badges, pool progress bars, sparklines, screen formatters, and interactive keypress navigation.
   * `tests/`: Multi-package integration tests (`integration_test.go`) and compiled-binary E2E tests (`e2e_test.go`).
   * *Unit test co-location:* Unit tests are strictly co-located alongside domain implementations inside `internal/<pkg>/` per standard Go compiler visibility rules (allowing white-box access to package internals), whereas multi-package integration and system-level tests are segregated under `tests/` as external black-box consumers.
 * **Style Guide Conformance:** Follows the [Google Go Style Guide](https://google.github.io/styleguide/go/) (Style Decisions & Best Practices):
@@ -106,11 +106,39 @@ type UsageMetadata struct {
 
 // RequestSample records a discrete timestamped request sample used for rolling window metrics.
 type RequestSample struct {
-	Timestamp time.Time
-	Tokens    int
+	Timestamp      time.Time
+	Tokens         int
+	UncachedPrompt int
+	CachedTokens   int
+	OutputTokens   int
+	ThoughtsTokens int
+	SpendUSD       float64
+	SavedUSD       float64
 }
 
-// ModelStats holds real-time telemetry, sliding-window rates, and cumulative quotas for a model.
+// AntigravityPoolLimit represents official 5h/weekly remaining quota headroom from `agy usage`.
+type AntigravityPoolLimit struct {
+	RemainingPercent int       `json:"remaining_percentage"`
+	ResetTime        time.Time `json:"reset_time,omitempty"`
+}
+
+// AntigravityQuotaGroup captures official quota pools for a model family group.
+type AntigravityQuotaGroup struct {
+	GroupName string               `json:"group_name"`
+	FiveHour  AntigravityPoolLimit `json:"five_hour_limit"`
+	Weekly    AntigravityPoolLimit `json:"weekly_limit"`
+}
+
+// AntigravityQuotaSnapshot stores the latest `agy /usage` state or explicit fallback reason.
+type AntigravityQuotaSnapshot struct {
+	Available bool                    `json:"available"`
+	Source    string                  `json:"source,omitempty"`
+	Reason    string                  `json:"reason,omitempty"`
+	UpdatedAt time.Time               `json:"updated_at,omitempty"`
+	Groups    []AntigravityQuotaGroup `json:"groups,omitempty"`
+}
+
+// ModelStats holds real-time telemetry, sliding-window rates, cost burn, and cumulative quotas for a model.
 type ModelStats struct {
 	Name                string
 	LastSeen            time.Time
@@ -121,74 +149,67 @@ type ModelStats struct {
 	ThoughtsTokens      int
 	ToolUsePromptTokens int
 	CachedTokens        int
+	SpendUSD            float64
+	SavedUSD            float64
 
-	// Rolling 60-second window.
-	WindowHistory []RequestSample
-	RPM           int
-	TPM           int
+	// Rolling 60-second window and session peaks.
+	WindowHistory  []RequestSample
+	RPM            int
+	TPM            int
+	CostPerHourUSD float64
+	PeakRPM        int
+	PeakTPM        int
 
-	// 5-minute churn tracking.
+	// 5-minute churn and 10-minute rolling spend tracking.
 	History5m    []RequestSample
+	History10m   []RequestSample
+	Spend10mUSD  float64
 	ChurnPercent float64
 
 	// Daily requests counter (resets 00:00 Pacific Time).
 	RPD int
 }
 
-// GatewayState maintains global gateway health, HTTP status breakdowns, and model metrics.
-type GatewayState struct {
-	sync.RWMutex
-	Models               map[string]*ModelStats
-	Total2xx             int
-	Total4xx             int
-	Total429             int
-	Total5xx             int
-	Last429Time          time.Time
-	Last429RetryIn       time.Duration
-	LastClientError      string
-	LastClientTime       time.Time
-	StartTime            time.Time
-	IsPaused             bool
-	SortBy               string // "tokens" or "requests"
-	ShowHelp             bool
-	ShowQuotas           bool   // [l] Quota Discovery overlay
-	ScrollOffset         int    // Active models viewport scroll offset ([↑/↓], [j/k])
-	CurrentProfile       string
-	Sources              []string
-	HasDeprecatedModels  bool
-	DeprecatedModels     []string
-	BaselineMajorVersion int
-	OnCompletion         func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
-	OnClear              func()
-}
-
-// DiskState defines the JSON schema for atomic state persistence in ~/.gemtop-state.json.
+// DiskState defines the JSON schema for atomic state persistence in ~/.gemtop-state*.json.
 type DiskState struct {
-	Date      string         `json:"date"` // YYYY-MM-DD in Pacific Time.
-	RPDCounts map[string]int `json:"rpdCounts"`
-	TotalReqs map[string]int `json:"totalReqs"`
-	Tokens    map[string]int `json:"tokens"`
-	Total2xx  int            `json:"total2xx"`
-	Total4xx  int            `json:"total4xx"`
-	Total429  int            `json:"total429"`
-	Total5xx  int            `json:"total5xx"`
+	Date              string                  `json:"date"` // YYYY-MM-DD in Pacific Time.
+	RPDCounts         map[string]int          `json:"rpdCounts"`
+	TotalReqs         map[string]int          `json:"totalReqs"`
+	Tokens            map[string]int          `json:"tokens"`
+	PromptTokens      map[string]int          `json:"promptTokens,omitempty"`
+	OutputTokens      map[string]int          `json:"outputTokens,omitempty"`
+	ThoughtsTokens    map[string]int          `json:"thoughtsTokens,omitempty"`
+	CachedTokens      map[string]int          `json:"cachedTokens,omitempty"`
+	SpendUSD          map[string]float64      `json:"spendUSD,omitempty"`
+	SavedUSD          map[string]float64      `json:"savedUSD,omitempty"`
+	Total2xx          int                     `json:"total2xx"`
+	Total4xx          int                     `json:"total4xx"`
+	Total429          int                     `json:"total429"`
+	Total5xx          int                     `json:"total5xx"`
+	AntigravityHourly map[string]HourlyBucket `json:"antigravity_hourly,omitempty"`
 }
 
 // ModelSnapshot represents a JSON-serializable telemetry snapshot for a single model.
 type ModelSnapshot struct {
-	Name           string    `json:"name"`
-	LastSeen       time.Time `json:"last_seen,omitempty"`
-	TotalReqs      int       `json:"total_reqs"`
-	TotalTokens    int       `json:"total_tokens"`
-	PromptTokens   int       `json:"prompt_tokens"`
+	Name                string    `json:"name"`
+	LastSeen            time.Time `json:"last_seen,omitempty"`
+	TotalReqs           int       `json:"total_reqs"`
+	TotalTokens         int       `json:"total_tokens"`
+	PromptTokens        int       `json:"prompt_tokens"`
 	OutputTokens        int       `json:"output_tokens"`
 	ThoughtsTokens      int       `json:"thoughts_tokens,omitempty"`
 	ToolUsePromptTokens int       `json:"tool_use_prompt_tokens,omitempty"`
 	CachedTokens        int       `json:"cached_tokens"`
-	RPM            int       `json:"rpm"`
-	TPM            int       `json:"tpm"`
-	RPD            int       `json:"rpd"`
-	ChurnPercent   float64   `json:"churn_percent"`
+	EstimatedCostUSD    float64   `json:"estimated_cost_usd"`
+	CacheSavedUSD       float64   `json:"cache_saved_usd"`
+	Spend10mUSD         float64   `json:"spend_10m_usd"`
+	CostPerHourUSD      float64   `json:"cost_per_hour_usd"`
+	RPM                 int       `json:"rpm"`
+	TPM                 int       `json:"tpm"`
+	PeakRPM             int       `json:"peak_rpm,omitempty"`
+	PeakTPM             int       `json:"peak_tpm,omitempty"`
+	RPD                 int       `json:"rpd"`
+	ChurnPercent        float64   `json:"churn_percent"`
 }
 
 // StatusCounters groups aggregate HTTP status counts across all proxied traffic.
@@ -201,25 +222,33 @@ type StatusCounters struct {
 
 // StatusSnapshot represents a live JSON-serializable telemetry snapshot of GatewayState.
 type StatusSnapshot struct {
-	Version             string                   `json:"version"`
-	Port                int                      `json:"port"`
-	Profile             string                   `json:"profile"`
-	Sources             []string                 `json:"sources,omitempty"`
-	UptimeSeconds       int64                    `json:"uptime_seconds"`
-	TotalRequests       int                      `json:"total_requests"`
-	TotalTokens         int                      `json:"total_tokens"`
-	PromptTokens        int                      `json:"prompt_tokens"`
-	OutputTokens        int                      `json:"output_tokens"`
-	ThoughtsTokens      int                      `json:"thoughts_tokens,omitempty"`
-	ToolUsePromptTokens int                      `json:"tool_use_prompt_tokens,omitempty"`
-	CachedTokens        int                      `json:"cached_tokens"`
-	StatusCounts        StatusCounters           `json:"status_counts"`
-	Models              map[string]ModelSnapshot `json:"models"`
-	SourcesBreakdown    map[string]SourceSummary `json:"sources_breakdown,omitempty"`
-	HasDeprecatedModels bool                     `json:"has_deprecated_models,omitempty"`
-	DeprecatedModels    []string                 `json:"deprecated_models,omitempty"`
-	LastClientErr       string                   `json:"last_client_error,omitempty"`
-	Last429RetryIn      int64                    `json:"last_429_retry_seconds,omitempty"`
+	Version              string                    `json:"version"`
+	Port                 int                       `json:"port"`
+	Profile              string                    `json:"profile"`
+	Sources              []string                  `json:"sources,omitempty"`
+	UptimeSeconds        int64                     `json:"uptime_seconds"`
+	TotalRequests        int                       `json:"total_requests"`
+	TotalTokens          int                       `json:"total_tokens"`
+	PromptTokens         int                       `json:"prompt_tokens"`
+	OutputTokens         int                       `json:"output_tokens"`
+	ThoughtsTokens       int                       `json:"thoughts_tokens,omitempty"`
+	ToolUsePromptTokens  int                       `json:"tool_use_prompt_tokens,omitempty"`
+	CachedTokens         int                       `json:"cached_tokens"`
+	EstimatedCostUSD     float64                   `json:"estimated_cost_usd"`
+	CacheSavedUSD        float64                   `json:"cache_saved_usd"`
+	Spend10mUSD          float64                   `json:"spend_10m_usd"`
+	CostPerHourUSD       float64                   `json:"cost_per_hour_usd"`
+	StatusCounts         StatusCounters            `json:"status_counts"`
+	Models               map[string]ModelSnapshot  `json:"models"`
+	SourcesBreakdown     map[string]SourceSummary  `json:"sources_breakdown,omitempty"`
+	AntigravityQuotas    *AntigravityQuotaSnapshot `json:"antigravity_quotas,omitempty"`
+	HasDeprecatedModels  bool                      `json:"has_deprecated_models,omitempty"`
+	DeprecatedModels     []string                  `json:"deprecated_models,omitempty"`
+	AntigravityAnchored  bool                      `json:"antigravity_anchored,omitempty"`
+	AntigravityNextReset time.Time                 `json:"antigravity_next_reset,omitempty"`
+	Antigravity5hRolloff time.Time                 `json:"antigravity_5h_rolloff,omitempty"`
+	LastClientErr        string                    `json:"last_client_error,omitempty"`
+	Last429RetryIn       int64                     `json:"last_429_retry_seconds,omitempty"`
 }
 ```
 
@@ -235,6 +264,13 @@ type ModelLimits struct {
 	RPD int `json:"rpd"` // 0 indicates Unlimited (Inf).
 }
 
+// ModelPricing specifies USD token rates per 1 million tokens for a model family.
+type ModelPricing struct {
+	InputPer1M       float64 `json:"input_per_1m"`
+	CachedInputPer1M float64 `json:"cached_input_per_1m"`
+	OutputPer1M      float64 `json:"output_per_1m"`
+}
+
 // Profile groups quota limit definitions for multiple models under an environment tier.
 type Profile struct {
 	Description string                 `json:"description,omitempty"`
@@ -244,18 +280,20 @@ type Profile struct {
 
 // AppConfig represents unified configuration for gemtop parsed from embedded defaults and ~/.gemtop.json.
 type AppConfig struct {
-	Port              int                `json:"port,omitempty"`
-	Target            string             `json:"target,omitempty"`
-	APIKey            string             `json:"api_key,omitempty"`
-	RefreshIntervalMS int                `json:"refresh_interval_ms,omitempty"`
-	DefaultProfile    string             `json:"default_profile,omitempty"`
-	DefaultSortBy     string             `json:"default_sort_by,omitempty"`
-	TimeoutSeconds    int                `json:"timeout_seconds,omitempty"`
-	WatchAntigravity     *bool              `json:"watch_antigravity,omitempty"`
-	AntigravityWeekStart string             `json:"antigravity_week_start,omitempty"`
-	UsageLog             string             `json:"usage_log,omitempty"`
-	AllowedHosts      []string           `json:"allowed_hosts,omitempty"`
-	Profiles          map[string]Profile `json:"profiles,omitempty"`
+	Port                        int                     `json:"port,omitempty"`
+	Target                      string                  `json:"target,omitempty"`
+	APIKey                      string                  `json:"api_key,omitempty"`
+	RefreshIntervalMS           int                     `json:"refresh_interval_ms,omitempty"`
+	DefaultProfile              string                  `json:"default_profile,omitempty"`
+	DefaultSortBy               string                  `json:"default_sort_by,omitempty"`
+	TimeoutSeconds              int                     `json:"timeout_seconds,omitempty"`
+	WatchAntigravity            *bool                   `json:"watch_antigravity,omitempty"`
+	AntigravityWeekStart        string                  `json:"antigravity_week_start,omitempty"`
+	AntigravityUsagePollSeconds *int                    `json:"antigravity_usage_poll_seconds,omitempty"`
+	UsageLog                    string                  `json:"usage_log,omitempty"`
+	AllowedHosts                []string                `json:"allowed_hosts,omitempty"`
+	Pricing                     map[string]ModelPricing `json:"pricing,omitempty"`
+	Profiles                    map[string]Profile      `json:"profiles,omitempty"`
 }
 ```
 
@@ -313,18 +351,25 @@ type AppConfig struct {
 | `-t` | `--target` | `string` | `https://generativelanguage.googleapis.com` | Target upstream URL |
 | `-T` | `--timeout` | `int` | `60` | Upstream response header timeout (seconds) |
 | `-u` | `--usage-log` | `string` | `""` | Append-only `0600` JSONL completion telemetry log path |
+| `-U` | `--agy-usage-interval` | `int` | `15` | Poll interval in seconds for `agy usage --output-format json` (`min 5`, `0` to disable) |
 | `-v` | `--version` | `bool` | `false` | Print version and exit `0` |
 | `-w` | `--watch-antigravity` | `bool` | `true` | Enable passive Antigravity `transcript.jsonl` watcher (`-w=false` to disable) |
 
-### 4.2 Telemetry Persistence (`config.ResolveStateFilePath`)
-* Daily session statistics (RPD counts, token totals, HTTP status breakdowns) are persisted atomically to `~/.gemtop-state.json`.
+### 4.2 Telemetry Persistence (`config.ResolveStateFilePath`) & Cost Accounting
+* Daily session statistics (RPD counts, 4-way token breakdowns, cumulative `SpendUSD` / `SavedUSD`, and HTTP status breakdowns) are persisted atomically to `~/.gemtop-state.json`.
+* **4-Way Cost & Quota Contract (`config.EstimateTokenCostUSD`, `stats.ComputeModelRunway`):**
+  * Prompt tokens split into **Uncached Input** (`prompt - cached`) at `input_per_1m` and **Cached Input** at `cached_input_per_1m` (~95% discount, computing `CacheSavedUSD` relative to uncached list rates while still counting 1:1 against **TPM** limits).
+  * Output tokens split into **Visible Output** (`candidates - thoughts`) and **Thinking** (`thoughts`), both billed at `output_per_1m`.
+  * Under the `free` profile, displayed active spend is `$0.00` while estimated list savings are preserved.
+  * **Time-to-Limit Runway:** Computes bottleneck duration from active RPM/TPM burn rates or remaining RPD headroom (e.g., `4m TPM`, `12m RPM`, `148 req`, `~8h RPD`, or `SAFE`).
 * **Multi-Instance State Isolation:** Non-default ports (e.g. `8081`) automatically namespace their disk state to `~/.gemtop-state-<port>.json` (e.g. `~/.gemtop-state-8081.json`), unless an explicit path is specified via `-state-file`.
 * **Periodic 30-Second Auto-Flush & Graceful Signals:** A background timer periodically flushes disk state (`0600` + `fsync`), and `SIGINT`/`SIGTERM` handlers flush telemetry and restore terminal state on exit. Disk loads enforce bounded reads (`io.LimitReader`) and model-map cardinality caps.
 * **Daily Slate Pruning & Manual Reset:** Resets automatically at 00:00 Pacific Time (`PacificLoc`). On startup, `stats.LoadDiskState` starts clean when the persisted state file is from a previous Pacific date and skips zero-RPD ghost models, preventing stale historical models from reappearing with zero traffic. Operators can also start fresh via `-reset-state` or clear and flush immediately via `[c]` (`GatewayState.Reset()` + `OnClear`).
 
-### 4.3 Passive Antigravity Transcript Watcher (`internal/antigravity`)
-* Enabled by default (opt-out via `-w=false` / `--watch-antigravity=false` or `"watch_antigravity": false` in `~/.gemtop.json`); rendered in its own independent **ANTIGRAVITY** section on the unified single-screen dashboard with `5h` and `7d` (or anchored `wk` when `"antigravity_week_start"` is set to `"Day HH:MM [TZ]"` and resolved via embedded `time/tzdata`) hourly buckets persisted across restarts (`antigravity_hourly` in `~/.gemtop-state*.json`) and zero combined aggregation with AI Studio API RPM/TPM/RPD limits. When `"antigravity_week_start"` is unset or invalid, `gemtop` never blocks startup and falls back gracefully to the rolling `7d` window.
-* Passively polls `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` read-only via `os.DirFS` byte-offset cursors (1.5s cadence, bounded `256 KB` line reader, max 64 active files, seeking to EOF on pre-existing transcripts at startup and reading newly created conversations from offset `0`).
+### 4.3 Passive Antigravity Watcher & `agy /usage` Poller (`internal/antigravity`)
+* Enabled by default (opt-out via `-w=false` / `--watch-antigravity=false` or `"watch_antigravity": false` in `~/.gemtop.json`); rendered in its own independent **ANTIGRAVITY** section on the unified single-screen dashboard with zero combined aggregation against AI Studio API limits.
+* **Official `agy usage --output-format json` Poller (`UsagePoller`):** Resolves `agy` via `exec.LookPath("agy")` without a shell, runs at `15s` default cadence (configurable via `antigravity_usage_poll_seconds` or `-U` / `--agy-usage-interval`, clamped to a `5s` safety floor when positive, or `0` to disable CLI subprocess polling), enforces a `5s` timeout, `64 KB` stdout/stderr caps, and `atomic.Bool` single-flight guard, and maps `Gemini` and `Claude/GPT` quota groups (`5h` & `weekly` remaining % + reset countdown). Missing binary, BYOK/unauthenticated sessions, timeouts, and disabled polling emit explicit non-blocking fallback reasons.
+* **Passive Transcript Watcher (`Watcher`):** Polls `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` read-only via `os.DirFS` byte-offset cursors (1.5s cadence, bounded `256 KB` line reader, max 64 active files, seeking to EOF on pre-existing transcripts at startup and reading newly created conversations from offset `0`), computing live `5h` burn rates and cache efficiency.
 * Ingests `PLANNER_RESPONSE` (`status == "DONE"`) and `CHECKPOINT` (`/compact`, attributed to the conversation's last seen model) using additive token accounting (`PromptTokenCount = input_tokens + cache_read_tokens`), emitting sanitized model IDs and numeric `stats.UsageMetadata` into `GatewayState.RecordCompletionWithSource("antigravity", ...)` without retaining or exposing prompt text or filesystem paths.
 
 ### 4.4 Append-Only JSONL Usage Telemetry Export (`stats.UsageLogger`)
@@ -348,12 +393,12 @@ type AppConfig struct {
 * Both endpoints return `Content-Type: application/json`, `Cache-Control: no-store`, and echoed `Access-Control-Allow-Origin` + `Vary: Origin` for verified loopback browser origins.
 * **`GET /__gemtop/health`** response schema:
   ```json
-  { "status": "ok", "version": "0.12.1", "port": 8080, "uptime_seconds": 142 }
+  { "status": "ok", "version": "0.13.0", "port": 8080, "uptime_seconds": 142 }
   ```
 * **`GET /__gemtop/status`** response schema (`stats.StatusSnapshot`):
   ```json
   {
-    "version": "0.12.1",
+    "version": "0.13.0",
     "port": 8080,
     "profile": "paid",
     "sources": ["Proxy", "Antigravity"],
@@ -363,6 +408,10 @@ type AppConfig struct {
     "prompt_tokens": 42,
     "output_tokens": 18,
     "cached_tokens": 10,
+    "estimated_cost_usd": 0.000368,
+    "cache_saved_usd": 0.0000285,
+    "spend_10m_usd": 0.000368,
+    "cost_per_hour_usd": 0.02208,
     "status_counts": { "total_2xx": 1, "total_4xx": 0, "total_429": 0, "total_5xx": 0 },
     "models": {
       "gemini-4-neon": {
@@ -373,11 +422,26 @@ type AppConfig struct {
         "prompt_tokens": 42,
         "output_tokens": 18,
         "cached_tokens": 10,
+        "estimated_cost_usd": 0.000368,
+        "cache_saved_usd": 0.0000285,
+        "spend_10m_usd": 0.000368,
+        "cost_per_hour_usd": 0.02208,
         "rpm": 1,
         "tpm": 60,
         "rpd": 1,
         "churn_percent": 100
       }
+    },
+    "antigravity_quotas": {
+      "available": true,
+      "source": "agy /usage",
+      "groups": [
+        {
+          "group_name": "Gemini models",
+          "five_hour_limit": { "remaining_percentage": 60 },
+          "weekly_limit": { "remaining_percentage": 78 }
+        }
+      ]
     }
   }
   ```
@@ -393,7 +457,7 @@ type AppConfig struct {
 ## Section 6: ANSI Terminal Formatting & Layout Engine
 
 * **WCAG 2.1 Double-Encoding:** Color-coded status badges (`[OK]` green, `[WARN]` yellow, `[CRIT]` red) with visual text markers.
-* **Strict 76-Column Single-Screen Adaptive Layout:** Displays both **AI STUDIO API** (RPM/TPM/RPD + 429 health) and **ANTIGRAVITY** (observed `5h`/`7d` windows) on one screen with zero combined aggregation; idle sections collapse to 1 line, and visible model counts plus verbosity (`Compact` `h <= 24`, `Standard` `25..33`, `Detailed` `h >= 34`, overridable via `[v]`) dynamically fill the available terminal height (`<= h`, strict `<= 24` when `h <= 24`) with clamped per-section pagination (`tui.ActiveModelsPageSize`, `tui.ClampScrollOffset`).
+* **Strict 76-Column Single-Screen Adaptive Layout:** Displays **AI STUDIO API** (`$ today`, `$/hr`, `Saved`, live `Burn` + `HOT+X%` flag, `Runway`, `Cache %`, `Thk %`, and `4-way` detailed token split) and **ANTIGRAVITY** (`agy /usage` 5h/weekly pool bars + local `5h burn` transcript table) on one screen with zero combined aggregation; idle sections collapse to 1 line, and visible model counts plus verbosity (`Compact` `h <= 24`, `Standard` `25..33`, `Detailed` `h >= 34`, overridable via `[v]`) dynamically fill available height (`<= h`, strict `<= 24` when `h <= 24`) with clamped per-section pagination (`tui.ActiveModelsPageSize`, `tui.ClampScrollOffset`).
 * **Visible Width Calculation (`tui.VisibleWidth`, `tui.TruncateVisible`):** ANSI sequences and zero-width runes are handled consistently for exact column measurements and truncation.
 * **Screen Anti-Ghosting (`tui.FormatScreen`):** Emits `\033[K` on every line and `\033[J` on the screen base.
 
@@ -404,7 +468,7 @@ type AppConfig struct {
 ### 7.1 Interactive Terminal Keybindings
 * `[Space]`: Pause / Resume screen rendering (counters continue in background).
 * `[p]`: Cycle active quota profile (`paid` ➔ `free` ➔ `custom`).
-* `[s]`: Toggle model ranking metric (Tokens vs Requests) and reset viewport scroll offset.
+* `[s]`: Cycle model ranking metric (`tokens` ➔ `requests` ➔ `cost`) and reset viewport scroll offset.
 * `[v]`: Cycle layout density (`Auto` ➔ `Compact` ➔ `Detailed`).
 * `[↑/↓]` / `[j/k]`: Scroll the focused model table when more active models exist than fit on screen (clamped safely on `SIGWINCH` resize and model count changes; `tui.HandleKeypressesFromReader` consumes full ANSI CSI/SS3 sequences cleanly).
 * `[Tab]`: Switch `[↑/↓]` / `[j/k]` scroll focus between the AI Studio API and Antigravity tables when both overflow.
@@ -428,15 +492,15 @@ type AppConfig struct {
 ## Section 9: Verification & E2E Testing
 
 * **Domain Unit Tests:** Decomposed 1-to-1 into focused domain test suites:
-  * `antigravity/watcher_test.go`: Startup seek-to-end with `lastModel` tail seeding, incremental JSONL appends, partial-line safety, `PLANNER_RESPONSE` + `CHECKPOINT` additive token accounting, `USER_SETTINGS_CHANGE` & Claude/Gemini normalization, oversized line bounds (`256 KB`), truncation rewind, and `-race` context cancellation.
-  * `config_test.go` & `doc_parser_test.go`: Hybrid defaults, user overlay & malformed JSON error surfacing, profile overrides, generation-agnostic model drift/deprecation detection, public-docs Markdown validation, secure file permissions (`0600`), timeout configuration, port-namespaced state paths, and profile/top-level API keys.
+  * `antigravity/watcher_test.go` & `usage_poller_test.go`: Startup seek-to-end with `lastModel` tail seeding, incremental JSONL appends, `PLANNER_RESPONSE` + `CHECKPOINT` additive token accounting, oversized line bounds (`256 KB`), truncation rewind; plus `agy usage --output-format json` parsing, fallback classifications, `5s` clamping / `0` disable, and `-race` single-flight execution.
+  * `config_test.go` & `doc_parser_test.go`: Hybrid defaults, user overlay & malformed JSON error surfacing, profile overrides, pricing rates & 4-way USD estimation (`EstimateTokenCostUSD`), poll interval resolution, generation-agnostic model drift/deprecation detection, public-docs Markdown validation, secure file permissions (`0600`), timeout configuration, port-namespaced state paths, and profile/top-level API keys.
   * `proxy_test.go`: Model route extraction, usage metadata streaming parser, error message extraction, loopback/origin security, URL redaction, Go 1.22 `Rewrite` pipeline, and normalized loopback CORS headers (including `502` error responses).
-  * `stats_test.go` & `usage_log_test.go`: 60s sliding window rates, 5m churn tracking, atomic disk persistence with `fsync`, previous-day slate pruning, `Reset()`, live `Snapshot()` generation, and append-only `0600` `UsageLogger` JSONL export (symlink/directory rejection, permission tightening, and `-race` concurrency).
+  * `stats_test.go` & `usage_log_test.go`: 60s sliding window rates, 5m churn tracking, 10m spend window, `free` profile `$0.00` spend + savings tracking, `ComputeModelRunway`, `SetAntigravityQuotas`, atomic disk persistence with `fsync`, previous-day slate pruning, `Reset()`, live `Snapshot()` generation, and append-only `0600` `UsageLogger` JSONL export (symlink/directory rejection, permission tightening, and `-race` concurrency).
   * `terminal_test.go`: C0/C1/Bidi injection shielding, `TIOCGWINSZ` terminal sizing, alternate screen restoration, panic hooks, `SIGWINCH` delivery.
-  * `tui_test.go`: WCAG 2.1 status badge formatting, Unicode sparklines, box visual geometry (76 columns across empty/help/quota/active views), adaptive 24/30/38-line single-screen layouts (`[v]` density cycling & `[Tab]` per-section focus), viewport scroll clamping & rendering, ANSI CSI/SS3 keypress & `Ctrl+L` decoding, and concurrent render/scroll/plain-log race safety.
-  * `main_test.go`: Server error context cancellation, CLI flag defaults, single-letter & double-dash flag alias precedence, grouped usage output, loopback CORS `OPTIONS` preflights, `/__gemtop/health` & `/__gemtop/status` endpoints, and concurrent endpoint/traffic race stress.
+  * `tui_test.go`: WCAG 2.1 status badge formatting, Unicode sparklines, pool progress bars, box visual geometry (76 columns across empty/help/quota/active views), adaptive 24/30/38-line single-screen layouts (`[v]` density cycling, `[s]` 3-way cost sort & `[Tab]` per-section focus), official `agy /usage` + fallback rendering, viewport scroll clamping & rendering, ANSI CSI/SS3 keypress & `Ctrl+L` decoding, and concurrent render/scroll/plain-log race safety.
+  * `main_test.go`: Server error context cancellation, CLI flag defaults, single-letter & double-dash flag alias precedence (including `-U` / `--agy-usage-interval`), grouped usage output, loopback CORS `OPTIONS` preflights, `/__gemtop/health` & `/__gemtop/status` endpoints (with cost & `antigravity_quotas` payloads), and concurrent endpoint/traffic race stress.
 * **Integration Tests (`tests/integration_test.go`):** Executes full in-process proxy pipelines against live loopback HTTP/SSE mock servers using `proxy.NewGatewayReverseProxy` with complete host/origin guards matching `main.go`.
-* **End-to-End Binary Tests (`tests/e2e_test.go`):** Compiles `./cmd/gemtop` and executes the real binary as an isolated subprocess to verify `-v`, `-h`/`--help` (exit `0` + grouped aliases), single-letter CLI aliases (`-w`, `-l`, `-n`, `-r`, `-p`, `-P`, `-c`, `-s`, `-t`, `-T`), loopback proxying (including `gemini-5-*` future models), `-watch-antigravity` passive transcript tailing, real `main.go` Host/Origin/Fetch-Metadata security guards, loopback CORS preflights & proxied response headers, `/__gemtop/health` & `/__gemtop/status` endpoints, `-port` collision / `-auto-port` fallback, `-reset-state`, `-plain` stdout logging, and graceful `SIGINT` state persistence.
+* **End-to-End Binary Tests (`tests/e2e_test.go`):** Compiles `./cmd/gemtop` and executes the real binary as an isolated subprocess to verify `-v`, `-h`/`--help` (exit `0` + grouped aliases), single-letter CLI aliases (`-w`, `-l`, `-n`, `-r`, `-p`, `-P`, `-c`, `-s`, `-t`, `-T`, `-U`), loopback proxying (including `gemini-5-*` future models), `-watch-antigravity` passive transcript tailing, real `main.go` Host/Origin/Fetch-Metadata security guards, loopback CORS preflights & proxied response headers, `/__gemtop/health` & `/__gemtop/status` endpoints, `-port` collision / `-auto-port` fallback, `-reset-state`, `-plain` stdout logging, and graceful `SIGINT` state persistence.
 
 ---
 
@@ -458,4 +522,4 @@ type AppConfig struct {
 * [x] **Go 1.22 Proxy Modernization:** Modern `ProxyRequest.Rewrite` reverse proxy architecture.
 * [x] **Modular Test Suite:** 1-to-1 domain unit test suites, multi-package integration suite (`tests/integration_test.go`), and compiled-binary E2E suite (`tests/e2e_test.go`).
 * [x] **Standard Go Project Layout:** Segregated into `cmd/`, `internal/`, and `tests/`.
-* [x] **Semantic Versioning:** Unified `v0.12.1` across binary, CLI flags (`-v`, `--version`), and documentation.
+* [x] **Semantic Versioning:** Unified `v0.13.0` across binary, CLI flags (`-v`, `--version`), and documentation.

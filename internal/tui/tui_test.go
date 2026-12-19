@@ -107,11 +107,11 @@ func TestBoxAlignmentAndWidths(t *testing.T) {
 }
 
 func TestVersionBanner(t *testing.T) {
-	if config.AppVersion != "0.12.1" {
-		t.Errorf("expected config.AppVersion '0.12.1', got: %s", config.AppVersion)
+	if config.AppVersion != "0.13.0" {
+		t.Errorf("expected config.AppVersion '0.13.0', got: %s", config.AppVersion)
 	}
-	if config.AppVersionBanner != "v0.12.1-local" {
-		t.Errorf("expected config.AppVersionBanner 'v0.12.1-local', got: %s", config.AppVersionBanner)
+	if config.AppVersionBanner != "v0.13.0-local" {
+		t.Errorf("expected config.AppVersionBanner 'v0.13.0-local', got: %s", config.AppVersionBanner)
 	}
 
 	now := time.Now()
@@ -185,8 +185,8 @@ func TestTerminalHeightResponsiveLayout(t *testing.T) {
 	if !strings.Contains(dash24, " Health:") {
 		t.Errorf("expected condensed Health line for h=24")
 	}
-	if strings.Contains(dash24, "Activity ") {
-		t.Errorf("did not expect standard-tier sparkline subline for compact h=24")
+	if strings.Contains(dash24, " Burn ") {
+		t.Errorf("did not expect standard-tier burn subline for compact h=24")
 	}
 
 	lines24 := strings.Split(dash24, "\n")
@@ -194,19 +194,19 @@ func TestTerminalHeightResponsiveLayout(t *testing.T) {
 		t.Errorf("renderActiveDashboard for h=24 exceeded 24 lines: got %d lines", len(lines24))
 	}
 
-	// 2. In standard mode (h = 30): adds 5m activity trend subline.
+	// 2. In standard mode (h = 30): adds burn sparkline, runway, cache%, and thk% subline.
 	dash30 := RenderActiveDashboard(snap, view, 8080, 30, now)
-	if !strings.Contains(dash30, "Activity ") || !strings.Contains(dash30, "(5m)") {
-		t.Errorf("expected standard-tier 5m activity subline for h=30, got: %s", dash30)
+	if !strings.Contains(dash30, " Burn ") || !strings.Contains(dash30, "Runway:") || !strings.Contains(dash30, "Cache ") || !strings.Contains(dash30, "Thk ") {
+		t.Errorf("expected standard-tier burn/runway subline for h=30, got: %s", dash30)
 	}
 	if len(strings.Split(dash30, "\n")) > 30 {
 		t.Errorf("renderActiveDashboard for h=30 exceeded 30 lines")
 	}
 
-	// 3. In detailed mode (h = 38): adds bottleneck capacity bars.
+	// 3. In detailed mode (h = 38): adds bottleneck capacity bar and 4-way token split.
 	dash38 := RenderActiveDashboard(snap, view, 8080, 38, now)
-	if !strings.Contains(dash38, "↳ ") || !strings.Contains(dash38, "RPM left:") {
-		t.Errorf("expected detailed-tier bottleneck capacity bar for h=38, got: %s", dash38)
+	if !strings.Contains(dash38, "↳ ") || !strings.Contains(dash38, "Unc:") || !strings.Contains(dash38, "Cache:") || !strings.Contains(dash38, "Thk:") {
+		t.Errorf("expected detailed-tier bottleneck capacity bar and 4-way split for h=38, got: %s", dash38)
 	}
 	if len(strings.Split(dash38, "\n")) > 38 {
 		t.Errorf("renderActiveDashboard for h=38 exceeded 38 lines")
@@ -425,8 +425,8 @@ func Test80x24GeometryAndDeprecationWarnings(t *testing.T) {
 
 func TestHelpAndQuotaOverlaysGenerationAgnostic(t *testing.T) {
 	help := RenderHelpOverlay()
-	if !strings.Contains(help, "404 Model Not Found") {
-		t.Errorf("expected '404 Model Not Found' in RenderHelpOverlay, got:\n%s", help)
+	if !strings.Contains(help, "4xx: Client error (400/403/404)") {
+		t.Errorf("expected '4xx: Client error (400/403/404)' in RenderHelpOverlay, got:\n%s", help)
 	}
 	if strings.Contains(help, "Model Not Met") {
 		t.Errorf("unexpected typo 'Model Not Met' in RenderHelpOverlay")
@@ -481,16 +481,16 @@ func TestCachingHitRateDenominator(t *testing.T) {
 		cached int
 		want   string
 	}{
-		{prompt: 100, cached: 100, want: "100% cache"},
-		{prompt: 100, cached: 25, want: "25% cache"},
-		{prompt: 100, cached: 200, want: "100% cache"}, // clamped <= 100
-		{prompt: 0, cached: 0, want: "0% cache"},
+		{prompt: 100, cached: 100, want: "Cache 100%"},
+		{prompt: 100, cached: 25, want: "Cache 25%"},
+		{prompt: 100, cached: 200, want: "Cache 100%"}, // clamped <= 100
+		{prompt: 0, cached: 0, want: "Cache 0%"},
 	}
 	for _, tc := range cases {
 		var buf strings.Builder
 		ordered := []modelOrder{{
 			m: stats.ModelView{
-				Name:         "gemini-2.5-pro",
+				Name:         "gemini-4-carbon",
 				RPM:          1,
 				TPM:          150,
 				RPD:          1,
@@ -501,8 +501,9 @@ func TestCachingHitRateDenominator(t *testing.T) {
 			},
 			score: 150,
 		}}
-		budget := computeLayoutBudget(24, DensityCompact, 1, 0, false)
-		renderAIStudioSection(&buf, ordered, "paid", 8080, budget, 0, true, false, now)
+		snap := stats.DashboardSnapshot{Profile: "paid"}
+		budget := computeLayoutBudget(30, DensityAuto, 1, 0, 0, false)
+		renderAIStudioSection(&buf, snap, ordered, "paid", 8080, budget, 0, true, false, now)
 		out := buf.String()
 		if !strings.Contains(out, tc.want) {
 			t.Errorf("for prompt=%d cached=%d, expected %q in:\n%s", tc.prompt, tc.cached, tc.want, out)
@@ -681,10 +682,18 @@ func TestHandleKeypressesScrollingAndEscapeSequences(t *testing.T) {
 		t.Fatalf("expected bare Esc to close Help overlay")
 	}
 
-	// Toggle sort ('s') resets scroll offset to 0.
+	// Toggle sort ('s') resets scroll offset to 0 and cycles tokens -> requests -> cost -> tokens.
 	runKeys([]byte("s"))
 	if vs := view.Snapshot(); vs.SortBy != "requests" || vs.ScrollOffset != 0 {
 		t.Fatalf("expected SortBy=requests and ScrollOffset=0 after 's', got sort=%q offset=%d", vs.SortBy, vs.ScrollOffset)
+	}
+	runKeys([]byte("s"))
+	if vs := view.Snapshot(); vs.SortBy != "cost" || vs.ScrollOffset != 0 {
+		t.Fatalf("expected SortBy=cost after second 's', got sort=%q", vs.SortBy)
+	}
+	runKeys([]byte("s"))
+	if vs := view.Snapshot(); vs.SortBy != "tokens" || vs.ScrollOffset != 0 {
+		t.Fatalf("expected SortBy=tokens after third 's', got sort=%q", vs.SortBy)
 	}
 
 	// Resizing larger (pageSize 2 -> 3) when scrolled to max offset (3) must move to 1 on the very first Up keypress.
@@ -860,7 +869,7 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 
 	outAgyOnly := RenderActiveDashboard(agyOnly.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 24, now)
 	assertGeometry(t, "AntigravityOnly(h=24)", outAgyOnly, 24)
-	if !strings.Contains(outAgyOnly, "AI STUDIO API · no current activity") || !strings.Contains(outAgyOnly, "ANTIGRAVITY (Separate Quota)") {
+	if !strings.Contains(outAgyOnly, "AI STUDIO API · no current activity") || !strings.Contains(outAgyOnly, "ANTIGRAVITY (transcripts)") {
 		t.Errorf("expected single-screen idle AI Studio + active Antigravity, got:\n%s", outAgyOnly)
 	}
 	for i := 1; i <= 6; i++ {
@@ -886,27 +895,24 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 	// 2a. Compact (h=24): both sections visible on one screen, isolated metrics.
 	out24 := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 24, now)
 	assertGeometry(t, "BothActive(h=24)", out24, 24)
-	for _, want := range []string{"AI STUDIO API (PT 7h0m)", "1 RPM · 600 TPM", "gemini-4-neon", "ANTIGRAVITY (Separate Quota)", "5h: 1t 2k", "gemini-4-carbon-medium"} {
+	for _, want := range []string{"AI STUDIO API (PT 7h00m)", "$0.00 today ($0.18/hr)", "gemini-4-neon", "ANTIGRAVITY (transcripts)", "5h burn:", "gemini-4-carbon-medium"} {
 		if !strings.Contains(out24, want) {
 			t.Errorf("expected %q on unified h=24 screen, got:\n%s", want, out24)
 		}
 	}
-	if strings.Contains(out24, "3k TPM") {
-		t.Errorf("expected zero cross-track token aggregation, got:\n%s", out24)
-	}
 
-	// 2b. Standard (h=30): adds 5m activity sparkline sublines while keeping <= 30 lines.
+	// 2b. Standard (h=30): adds 5m burn sparkline, runway, cache%, thk% while keeping <= 30 lines.
 	out30 := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 30, now)
 	assertGeometry(t, "BothActive(h=30)", out30, 30)
-	if !strings.Contains(out30, "Activity ") || !strings.Contains(out30, "(5m)") {
-		t.Errorf("expected standard-tier 5m activity subline at h=30, got:\n%s", out30)
+	if !strings.Contains(out30, " Burn ") || !strings.Contains(out30, "Runway:") || !strings.Contains(out30, "Cache ") {
+		t.Errorf("expected standard-tier burn/runway subline at h=30, got:\n%s", out30)
 	}
 
-	// 2c. Tall / Detailed (h=38): adds AI Studio bottleneck capacity bar while keeping <= 38 lines.
+	// 2c. Tall / Detailed (h=38): adds AI Studio bottleneck capacity bar and 4-way split while keeping <= 38 lines.
 	out38 := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 38, now)
 	assertGeometry(t, "BothActive(h=38)", out38, 38)
-	if !strings.Contains(out38, "↳ ") || !strings.Contains(out38, "RPM left:") {
-		t.Errorf("expected detailed-tier bottleneck capacity bar at h=38, got:\n%s", out38)
+	if !strings.Contains(out38, "↳ ") || !strings.Contains(out38, "Unc:") || !strings.Contains(out38, "Thk:") {
+		t.Errorf("expected detailed-tier bottleneck capacity bar and 4-way split at h=38, got:\n%s", out38)
 	}
 
 	// 3. Keybindings & forced density overrides at h=30.
@@ -919,8 +925,8 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 	}
 	out30Compact := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 30, now)
 	assertGeometry(t, "BothActive(h=30,Compact)", out30Compact, 30)
-	if strings.Contains(out30Compact, "Activity ") {
-		t.Errorf("expected forced Compact mode at h=30 to omit 5m Activity subline:\n%s", out30Compact)
+	if strings.Contains(out30Compact, " Burn ") {
+		t.Errorf("expected forced Compact mode at h=30 to omit Burn subline:\n%s", out30Compact)
 	}
 
 	HandleKeypressesFromReader(bytes.NewReader([]byte("v")), both, view, cancel, nil, func() int { return 4 })
@@ -929,8 +935,8 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 	}
 	out30Detailed := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 30, now)
 	assertGeometry(t, "BothActive(h=30,Detailed)", out30Detailed, 30)
-	if !strings.Contains(out30Detailed, "↳ ") || !strings.Contains(out30Detailed, "RPM left:") {
-		t.Errorf("expected forced Detailed mode at h=30 to show bottleneck bar:\n%s", out30Detailed)
+	if !strings.Contains(out30Detailed, "↳ ") || !strings.Contains(out30Detailed, "Unc:") {
+		t.Errorf("expected forced Detailed mode at h=30 to show bottleneck bar + 4-way split:\n%s", out30Detailed)
 	}
 
 	HandleKeypressesFromReader(bytes.NewReader([]byte("v")), both, view, cancel, nil, func() int { return 4 })
@@ -978,10 +984,10 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 	throttledState.SetClock(func() time.Time { return now })
 	throttledState.RecordCompletionWithSource("proxy", "gemini-secret-403", 403, stats.UsageMetadata{}, false, 0, "403 Forbidden")
 	throttledState.RecordCompletionWithSource("proxy", "gemini-retired-404", 404, stats.UsageMetadata{}, false, 0, "404 Not Found")
-	throttledState.RecordCompletionWithSource("proxy", "gemini-4-neon", 429, stats.UsageMetadata{}, false, 30, "429 RESOURCE_EXHAUSTED")
+	throttledState.RecordCompletionWithSource("proxy", "gemini-4-neon", 429, stats.UsageMetadata{}, false, 30*time.Second, "429 RESOURCE_EXHAUSTED")
 	out429 := RenderActiveDashboard(throttledState.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 38, now)
 	assertGeometry(t, "Throttled429(h=38)", out429, 38)
-	if !strings.Contains(out429, "429 Quotas:") || !strings.Contains(out429, config.URLCloudQuotas) {
+	if !strings.Contains(out429, "429 Throttle:") || !strings.Contains(out429, config.URLCloudQuotas) {
 		t.Errorf("expected expanded 429 quota URL alert at h=38:\n%s", out429)
 	}
 	if strings.Contains(out429, "gemini-secret-403") || strings.Contains(out429, "gemini-retired-404") {
@@ -1004,51 +1010,96 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 		t.Errorf("expected 429 No Access diagnostic in Health line:\n%s", outZeroQuota)
 	}
 
-	// 6. Quota explainer overlay fits <= 24 lines, 76 cols, and documents separate quotas + 5h/weekly + BYOK.
+	// 6. Quota explainer overlay fits <= 24 lines, 76 cols, and documents separate quotas + agy /usage + BYOK.
 	quota := RenderQuotaOverlay()
 	assertGeometry(t, "QuotaOverlayExplainer", quota, 24)
-	for _, needle := range []string{"AI STUDIO API", "NO weekly quota", "5-hour rolling refill", "BYOK", "/usage", "antigravity_week_start"} {
+	for _, needle := range []string{"AI STUDIO API", "NO weekly quota", "Gemini pool", "BYOK", "agy usage --output-format json", "antigravity_usage_poll_seconds"} {
 		if !strings.Contains(quota, needle) {
 			t.Errorf("expected %q in RenderQuotaOverlay, got:\n%s", needle, quota)
 		}
 	}
 }
 
-func TestRenderAntigravityWeeklyAnchorCountdownAndTip(t *testing.T) {
+func TestRenderAntigravityOfficialPoolsAndCostBurnDashboard(t *testing.T) {
 	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
 	state := stats.NewGatewayState("paid", false, nil, 4)
 	state.SetClock(func() time.Time { return now })
 	state.SetSources([]string{"Proxy", "Antigravity"})
-	state.RecordCompletionWithSource("antigravity", "gemini-4-hydrogen", 200, stats.UsageMetadata{
-		PromptTokenCount: 250, CandidatesTokenCount: 50, TotalTokenCount: 300,
+
+	// Proxy completions: expensive Carbon reasoning traffic vs lighter Hydrogen cached traffic.
+	state.RecordCompletionWithSource("proxy", "gemini-4-carbon", 200, stats.UsageMetadata{
+		PromptTokenCount:        100000,
+		CachedContentTokenCount: 0,
+		CandidatesTokenCount:    20000,
+		ThoughtsTokenCount:      10000,
+		TotalTokenCount:         120000,
+	}, true, 0, "")
+	state.RecordCompletionWithSource("proxy", "gemini-4-hydrogen", 200, stats.UsageMetadata{
+		PromptTokenCount:        200000,
+		CachedContentTokenCount: 180000,
+		CandidatesTokenCount:    5000,
+		TotalTokenCount:         205000,
+	}, true, 0, "")
+	state.RecordCompletionWithSource("antigravity", "gemini-4-carbon-medium", 200, stats.UsageMetadata{
+		PromptTokenCount:        50000,
+		CachedContentTokenCount: 40000,
+		CandidatesTokenCount:    10000,
+		TotalTokenCount:         60000,
 	}, true, 0, "")
 
-	view := NewViewState("tokens").Snapshot()
-
-	// 1. Unset anchor: Standard (h=30) shows non-blocking inline tip; Compact (h=24) stays <=24 lines.
-	outUnset30 := RenderActiveDashboard(state.DashboardView(now), view, 8080, 30, now)
-	assertGeometry(t, "AgyUnset(h=30)", outUnset30, 30)
-	if !strings.Contains(outUnset30, "7d rolling (/usage)") || !strings.Contains(outUnset30, "5h rolloff 5h 0m") {
-		t.Errorf("expected 7d rolling + 5h rolloff when anchor unset:\n%s", outUnset30)
+	// 1. Unavailable agy /usage renders explicit fallback reason cleanly in compact and standard modes.
+	state.SetAntigravityQuotas(stats.AntigravityQuotaSnapshot{
+		Available: false,
+		Source:    "agy /usage",
+		Reason:    "agy CLI not found",
+		UpdatedAt: now,
+	})
+	outFallback := RenderActiveDashboard(state.DashboardView(now), NewViewState("cost").Snapshot(), 8080, 24, now)
+	assertGeometry(t, "AgyFallbackCompact(h=24)", outFallback, 24)
+	if !strings.Contains(outFallback, "agy /usage: unavailable (local transcript burn only") {
+		t.Errorf("expected explicit agy /usage fallback notice, got:\n%s", outFallback)
 	}
-	outUnset24 := RenderActiveDashboard(state.DashboardView(now), view, 8080, 24, now)
-	assertGeometry(t, "AgyUnset(h=24)", outUnset24, 24)
-
-	// 2. Anchored (Thu 14:00 UTC -> next reset Thu 17 Dec 14:00 UTC = 6d 4h away).
-	anchor, err := config.ParseAntigravityWeekStart("Thu 14:00 UTC")
-	if err != nil {
-		t.Fatalf("ParseAntigravityWeekStart error: %v", err)
+	if !strings.Contains(outFallback, "10m Spend:") {
+		t.Errorf("expected 10m Spend telemetry in health strip, got:\n%s", outFallback)
 	}
-	state.SetAntigravityAnchor(anchor)
-
-	outAnchored30 := RenderActiveDashboard(state.DashboardView(now), view, 8080, 30, now)
-	assertGeometry(t, "AgyAnchored(h=30)", outAnchored30, 30)
-	if !strings.Contains(outAnchored30, "Wk resets 6d 4h") || !strings.Contains(outAnchored30, "5h rolloff 5h 0m") || !strings.Contains(outAnchored30, "wk: 1t") {
-		t.Errorf("expected 'Wk resets 6d 4h', '5h rolloff 5h 0m', and 'wk: 1t' when anchored:\n%s", outAnchored30)
+	// Verify cost sort placed higher-spend gemini-4-carbon before cheaper gemini-4-hydrogen.
+	if strings.Index(outFallback, "gemini-4-carbon ") > strings.Index(outFallback, "gemini-4-hydrogen ") {
+		t.Errorf("expected cost sort to place gemini-4-carbon before gemini-4-hydrogen:\n%s", outFallback)
 	}
-	outAnchored24 := RenderActiveDashboard(state.DashboardView(now), view, 8080, 24, now)
-	assertGeometry(t, "AgyAnchored(h=24)", outAnchored24, 24)
-	if !strings.Contains(outAnchored24, "wk: 1t") {
-		t.Errorf("expected 'wk: 1t' in compact anchored header:\n%s", outAnchored24)
+
+	// 2. Official agy /usage quota pools + Retry-After live header countdown inside 24 lines.
+	state.SetAntigravityQuotas(stats.AntigravityQuotaSnapshot{
+		Available: true,
+		Source:    "agy /usage",
+		UpdatedAt: now,
+		Groups: []stats.AntigravityQuotaGroup{
+			{
+				GroupName: "Gemini models",
+				FiveHour:  stats.AntigravityPoolLimit{RemainingPercent: 60, ResetTime: now.Add(3*time.Hour + 12*time.Minute)},
+				Weekly:    stats.AntigravityPoolLimit{RemainingPercent: 78, ResetTime: now.Add(6*24*time.Hour + 4*time.Hour)},
+			},
+			{
+				GroupName: "Claude and GPT models",
+				FiveHour:  stats.AntigravityPoolLimit{RemainingPercent: 92, ResetTime: now.Add(4*time.Hour + 50*time.Minute)},
+				Weekly:    stats.AntigravityPoolLimit{RemainingPercent: 99, ResetTime: now.Add(6*24*time.Hour + 11*time.Hour)},
+			},
+		},
+	})
+	state.RecordCompletionWithSource("proxy", "gemini-4-carbon", 429, stats.UsageMetadata{}, false, 25*time.Second, "429 RESOURCE_EXHAUSTED")
+
+	outOfficial24 := RenderActiveDashboard(state.DashboardView(now), NewViewState("cost").Snapshot(), 8080, 24, now)
+	assertGeometry(t, "AgyOfficial24(h=24)", outOfficial24, 24)
+	for _, needle := range []string{"THROTTLED (25s)", "ANTIGRAVITY (agy /usage)", "Gemini pool", "60%", "3h12m", "78%", "6d04h", "Claude/GPT pool", "92%", "99%"} {
+		if !strings.Contains(outOfficial24, needle) {
+			t.Errorf("expected %q in official agy /usage h=24 dashboard:\n%s", needle, outOfficial24)
+		}
+	}
+
+	outOfficial38 := RenderActiveDashboard(state.DashboardView(now), NewViewState("cost").Snapshot(), 8080, 38, now)
+	assertGeometry(t, "AgyOfficial38(h=38)", outOfficial38, 38)
+	for _, needle := range []string{"Saved $", "Cache Saved:", "Unc:", "Cache:", "Thk:"} {
+		if !strings.Contains(outOfficial38, needle) {
+			t.Errorf("expected %q in detailed h=38 dashboard:\n%s", needle, outOfficial38)
+		}
 	}
 }

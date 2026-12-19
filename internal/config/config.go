@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,8 +22,14 @@ import (
 
 // Application version metadata.
 const (
-	AppVersion       = "0.12.1"
-	AppVersionBanner = "v0.12.1-local"
+	AppVersion       = "0.13.0"
+	AppVersionBanner = "v0.13.0-local"
+)
+
+// Antigravity CLI polling bounds in seconds.
+const (
+	DefaultAntigravityUsagePollSeconds = 15
+	MinAntigravityUsagePollSeconds     = 5
 )
 
 // MaxModelIDLen bounds normalized model identifiers to prevent unbounded map keys and layout abuse.
@@ -47,6 +54,14 @@ type ModelLimits struct {
 	RPD int `json:"rpd"` // 0 indicates Unlimited (Inf).
 }
 
+// ModelPricing specifies USD token rates per 1 million tokens for a model family.
+// OutputPer1M applies to both visible output tokens and hidden thinking tokens.
+type ModelPricing struct {
+	InputPer1M       float64 `json:"input_per_1m"`
+	CachedInputPer1M float64 `json:"cached_input_per_1m"`
+	OutputPer1M      float64 `json:"output_per_1m"`
+}
+
 // Profile groups quota limit definitions for multiple models under an environment tier.
 type Profile struct {
 	Description string                 `json:"description,omitempty"`
@@ -56,18 +71,20 @@ type Profile struct {
 
 // AppConfig represents unified configuration for gemtop.
 type AppConfig struct {
-	Port                 int                `json:"port,omitempty"`
-	Target               string             `json:"target,omitempty"`
-	APIKey               string             `json:"api_key,omitempty"`
-	RefreshIntervalMS    int                `json:"refresh_interval_ms,omitempty"`
-	DefaultProfile       string             `json:"default_profile,omitempty"`
-	DefaultSortBy        string             `json:"default_sort_by,omitempty"`
-	TimeoutSeconds       int                `json:"timeout_seconds,omitempty"`
-	WatchAntigravity     *bool              `json:"watch_antigravity,omitempty"`
-	AntigravityWeekStart string             `json:"antigravity_week_start,omitempty"`
-	UsageLog             string             `json:"usage_log,omitempty"`
-	AllowedHosts         []string           `json:"allowed_hosts,omitempty"`
-	Profiles             map[string]Profile `json:"profiles,omitempty"`
+	Port                        int                     `json:"port,omitempty"`
+	Target                      string                  `json:"target,omitempty"`
+	APIKey                      string                  `json:"api_key,omitempty"`
+	RefreshIntervalMS           int                     `json:"refresh_interval_ms,omitempty"`
+	DefaultProfile              string                  `json:"default_profile,omitempty"`
+	DefaultSortBy               string                  `json:"default_sort_by,omitempty"`
+	TimeoutSeconds              int                     `json:"timeout_seconds,omitempty"`
+	WatchAntigravity            *bool                   `json:"watch_antigravity,omitempty"`
+	AntigravityWeekStart        string                  `json:"antigravity_week_start,omitempty"`
+	AntigravityUsagePollSeconds *int                    `json:"antigravity_usage_poll_seconds,omitempty"`
+	UsageLog                    string                  `json:"usage_log,omitempty"`
+	AllowedHosts                []string                `json:"allowed_hosts,omitempty"`
+	Pricing                     map[string]ModelPricing `json:"pricing,omitempty"`
+	Profiles                    map[string]Profile      `json:"profiles,omitempty"`
 }
 
 // ShouldWatchAntigravity reports whether passive Antigravity transcript watching is enabled
@@ -77,6 +94,37 @@ func (c AppConfig) ShouldWatchAntigravity() bool {
 		return true
 	}
 	return *c.WatchAntigravity
+}
+
+// ResolveAntigravityUsagePollInterval resolves the effective `agy usage` polling interval
+// from configuration (default 15s, 0 to disable subprocess polling, minimum 5s safety floor).
+func (c AppConfig) ResolveAntigravityUsagePollInterval() time.Duration {
+	if c.AntigravityUsagePollSeconds == nil {
+		return time.Duration(DefaultAntigravityUsagePollSeconds) * time.Second
+	}
+	secs := *c.AntigravityUsagePollSeconds
+	if secs <= 0 {
+		return 0
+	}
+	if secs < MinAntigravityUsagePollSeconds {
+		secs = MinAntigravityUsagePollSeconds
+	}
+	return time.Duration(secs) * time.Second
+}
+
+// ResolveAntigravityUsagePollSeconds applies an optional CLI override (>=0) on top of config.
+// Negative values defer to config; 0 disables polling; 1..4 clamps to MinAntigravityUsagePollSeconds.
+func (c AppConfig) ResolveAntigravityUsagePollSeconds(cliOverride int) time.Duration {
+	if cliOverride < 0 {
+		return c.ResolveAntigravityUsagePollInterval()
+	}
+	if cliOverride == 0 {
+		return 0
+	}
+	if cliOverride < MinAntigravityUsagePollSeconds {
+		cliOverride = MinAntigravityUsagePollSeconds
+	}
+	return time.Duration(cliOverride) * time.Second
 }
 
 // DeprecatedModelInfo describes an explicitly deprecated or retired model identifier
@@ -113,7 +161,13 @@ const DefaultConfigJSON = `{
   "default_profile": "paid",
   "default_sort_by": "tokens",
   "timeout_seconds": 60,
+  "antigravity_usage_poll_seconds": 15,
   "allowed_hosts": ["localhost", "127.0.0.1", "::1"],
+  "pricing": {
+    "gemini-4-hydrogen": { "input_per_1m": 1.50, "cached_input_per_1m": 0.075, "output_per_1m": 7.50 },
+    "gemini-4-neon":     { "input_per_1m": 3.00, "cached_input_per_1m": 0.15,  "output_per_1m": 15.00 },
+    "gemini-4-carbon":   { "input_per_1m": 4.00, "cached_input_per_1m": 0.20,  "output_per_1m": 20.00 }
+  },
   "profiles": {
     "paid": {
       "description": "Google Gemini Paid Tier (Default)",
@@ -137,11 +191,13 @@ const DefaultConfigJSON = `{
 var (
 	profilesLock            sync.RWMutex
 	profiles                = make(map[string]Profile)
+	pricingCatalog          = make(map[string]ModelPricing)
 	appConfig               AppConfig
 	driftDetected           bool
 	driftLegacyModels       []string
 	driftBaselineMajor      int
 	embeddedDefaultProfiles map[string]Profile
+	embeddedDefaultPricing  map[string]ModelPricing
 	embeddedDepBaseline     deprecationBaseline
 
 	geminiVersionRegex = regexp.MustCompile(`^gemini-(\d+)(?:\.(\d+))?(?:\.\d+)*(?:$|[-_])`)
@@ -188,9 +244,11 @@ func init() {
 	var defaultCfg AppConfig
 	if err := json.Unmarshal([]byte(DefaultConfigJSON), &defaultCfg); err == nil {
 		embeddedDefaultProfiles = cloneProfilesMap(defaultCfg.Profiles)
+		embeddedDefaultPricing = clonePricingMap(defaultCfg.Pricing)
 		embeddedDepBaseline = buildDeprecationBaseline(embeddedDefaultProfiles)
 		appConfig = cloneAppConfig(defaultCfg)
 		profiles = cloneProfilesMap(defaultCfg.Profiles)
+		pricingCatalog = clonePricingMap(defaultCfg.Pricing)
 		driftBaselineMajor = computeMaxMajor(embeddedDefaultProfiles)
 	}
 }
@@ -376,15 +434,44 @@ func cloneProfilesMap(src map[string]Profile) map[string]Profile {
 	return dst
 }
 
+func clonePricingMap(src map[string]ModelPricing) map[string]ModelPricing {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]ModelPricing, len(src))
+	for k, v := range src {
+		norm := NormalizeModelID(k)
+		if norm == "" {
+			continue
+		}
+		if v.InputPer1M < 0 {
+			v.InputPer1M = 0
+		}
+		if v.CachedInputPer1M < 0 {
+			v.CachedInputPer1M = 0
+		}
+		if v.OutputPer1M < 0 {
+			v.OutputPer1M = 0
+		}
+		dst[norm] = v
+	}
+	return dst
+}
+
 func cloneAppConfig(cfg AppConfig) AppConfig {
 	cp := cfg
 	if cfg.WatchAntigravity != nil {
 		v := *cfg.WatchAntigravity
 		cp.WatchAntigravity = &v
 	}
+	if cfg.AntigravityUsagePollSeconds != nil {
+		v := *cfg.AntigravityUsagePollSeconds
+		cp.AntigravityUsagePollSeconds = &v
+	}
 	if cfg.AllowedHosts != nil {
 		cp.AllowedHosts = append([]string(nil), cfg.AllowedHosts...)
 	}
+	cp.Pricing = clonePricingMap(cfg.Pricing)
 	cp.Profiles = cloneProfilesMap(cfg.Profiles)
 	return cp
 }
@@ -468,6 +555,7 @@ func LoadAppConfig(configPath string) (*AppConfig, error) {
 		return nil, fmt.Errorf("failed to parse embedded default config: %w", err)
 	}
 	cfg.Profiles = cloneProfilesMap(cfg.Profiles)
+	cfg.Pricing = clonePricingMap(cfg.Pricing)
 
 	resolvedPath := ExpandHome(configPath)
 	data, readErr := readBoundedConfigFile(resolvedPath)
@@ -506,6 +594,18 @@ func LoadAppConfig(configPath string) (*AppConfig, error) {
 		}
 		if trimmed := strings.TrimSpace(userCfg.AntigravityWeekStart); trimmed != "" {
 			cfg.AntigravityWeekStart = trimmed
+		}
+		if userCfg.AntigravityUsagePollSeconds != nil {
+			v := *userCfg.AntigravityUsagePollSeconds
+			cfg.AntigravityUsagePollSeconds = &v
+		}
+		if len(userCfg.Pricing) > 0 {
+			if cfg.Pricing == nil {
+				cfg.Pricing = make(map[string]ModelPricing)
+			}
+			for mName, mPrice := range clonePricingMap(userCfg.Pricing) {
+				cfg.Pricing[mName] = mPrice
+			}
 		}
 		if userCfg.UsageLog != "" {
 			cfg.UsageLog = userCfg.UsageLog
@@ -553,6 +653,7 @@ func LoadAppConfig(configPath string) (*AppConfig, error) {
 
 	profilesLock.Lock()
 	appConfig = cloneAppConfig(cfg)
+	pricingCatalog = clonePricingMap(cfg.Pricing)
 	recomputeDriftLocked(appConfig.Profiles)
 	profilesLock.Unlock()
 
@@ -565,6 +666,11 @@ func SetCurrentAppConfig(cfg AppConfig) {
 	profilesLock.Lock()
 	defer profilesLock.Unlock()
 	appConfig = cloneAppConfig(cfg)
+	if len(appConfig.Pricing) > 0 {
+		pricingCatalog = clonePricingMap(appConfig.Pricing)
+	} else {
+		pricingCatalog = clonePricingMap(embeddedDefaultPricing)
+	}
 }
 
 // GetCurrentAppConfig returns a deep copy of the current configuration.
@@ -833,6 +939,91 @@ func GetLimitsForModel(profileName, modelName string) ModelLimits {
 	profilesLock.RLock()
 	defer profilesLock.RUnlock()
 	return resolveLimitsLocked(profileName, modelName)
+}
+
+func lookupPricingOrPrefix(catalog map[string]ModelPricing, normModel string) (ModelPricing, bool) {
+	if len(catalog) == 0 || normModel == "" {
+		return ModelPricing{}, false
+	}
+	if price, ok := catalog[normModel]; ok {
+		return price, true
+	}
+	var bestKey string
+	var bestPrice ModelPricing
+	for key, p := range catalog {
+		normKey := NormalizeModelID(key)
+		if normKey == "" {
+			continue
+		}
+		if normKey == normModel {
+			return p, true
+		}
+		if strings.HasPrefix(normModel, normKey+"-") {
+			if len(normKey) > len(bestKey) || (len(normKey) == len(bestKey) && normKey < bestKey) {
+				bestKey = normKey
+				bestPrice = p
+			}
+		}
+	}
+	if bestKey != "" {
+		return bestPrice, true
+	}
+	return ModelPricing{}, false
+}
+
+// GetPricingForModel resolves USD per-1M token pricing for a model using exact match,
+// longest <key>-* prefix match, deprecated replacement fallback, or Neon baseline rates.
+func GetPricingForModel(modelName string) ModelPricing {
+	normModel := NormalizeModelID(modelName)
+
+	profilesLock.RLock()
+	defer profilesLock.RUnlock()
+
+	if p, ok := lookupPricingOrPrefix(pricingCatalog, normModel); ok {
+		return p
+	}
+	if p, ok := lookupPricingOrPrefix(embeddedDefaultPricing, normModel); ok {
+		return p
+	}
+	if info, dep := LookupDeprecatedModel(normModel); dep && info.Replacement != "" {
+		repNorm := NormalizeModelID(info.Replacement)
+		if p, ok := lookupPricingOrPrefix(pricingCatalog, repNorm); ok {
+			return p
+		}
+		if p, ok := lookupPricingOrPrefix(embeddedDefaultPricing, repNorm); ok {
+			return p
+		}
+	}
+	if p, ok := lookupPricingOrPrefix(embeddedDefaultPricing, "gemini-4-neon"); ok {
+		return p
+	}
+	return ModelPricing{InputPer1M: 3.00, CachedInputPer1M: 0.15, OutputPer1M: 15.00}
+}
+
+// EstimateTokenCostUSD computes USD spend and savings for a single token payload.
+// On the free profile, spendUSD is $0.00 and savedUSD reflects the full API list value saved.
+// On paid/custom profiles, savedUSD tracks prompt-cache savings relative to uncached input pricing.
+func EstimateTokenCostUSD(profileName, modelName string, uncachedPrompt, cachedPrompt, outputIncludingThoughts int) (spendUSD, savedUSD float64) {
+	if uncachedPrompt < 0 {
+		uncachedPrompt = 0
+	}
+	if cachedPrompt < 0 {
+		cachedPrompt = 0
+	}
+	if outputIncludingThoughts < 0 {
+		outputIncludingThoughts = 0
+	}
+	rate := GetPricingForModel(modelName)
+	uncachedUSD := (float64(uncachedPrompt) / 1_000_000.0) * rate.InputPer1M
+	cachedUSD := (float64(cachedPrompt) / 1_000_000.0) * rate.CachedInputPer1M
+	outputUSD := (float64(outputIncludingThoughts) / 1_000_000.0) * rate.OutputPer1M
+	fullUncachedListUSD := (float64(uncachedPrompt+cachedPrompt) / 1_000_000.0) * rate.InputPer1M
+
+	if strings.EqualFold(strings.TrimSpace(profileName), "free") {
+		return 0, fullUncachedListUSD + outputUSD
+	}
+	cacheSaved := math.Max(0, ((float64(cachedPrompt)/1_000_000.0)*rate.InputPer1M)-cachedUSD)
+	return uncachedUSD + cachedUSD + outputUSD, cacheSaved
 }
 
 // GetProfileDescription returns the human-readable description for a profile.

@@ -875,14 +875,14 @@ func TestBinaryE2E(t *testing.T) {
 				t.Fatalf("gemtop %s exited with error: %v\noutput:\n%s", helpFlag, err, string(out))
 			}
 			helpText := string(out)
-			for _, pair := range []string{"-a, --auto-port", "-h, --help", "-p, --port int", "-P, --profile string", "-w, --watch-antigravity"} {
+			for _, pair := range []string{"-a, --auto-port", "-h, --help", "-p, --port int", "-P, --profile string", "-U, --agy-usage-interval int", "-w, --watch-antigravity"} {
 				if !strings.Contains(helpText, pair) {
 					t.Errorf("gemtop %s output missing %q\noutput:\n%s", helpFlag, pair, helpText)
 				}
 			}
 		}
 
-		// 2. Launch compiled binary using only single-letter short aliases.
+		// 2. Launch compiled binary using only single-letter short aliases (including -U 0 to disable agy usage subprocess).
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{}`))
@@ -905,6 +905,7 @@ func TestBinaryE2E(t *testing.T) {
 			"-s", stateFile,
 			"-t", upstream.URL,
 			"-T", "15",
+			"-U", "0",
 		)
 		cmd.Env = append(os.Environ(), "HOME="+fakeHome)
 		var stdout, stderr syncBuffer
@@ -940,6 +941,9 @@ func TestBinaryE2E(t *testing.T) {
 		}
 		if len(snap.Sources) != 2 || snap.Sources[0] != "Proxy" || snap.Sources[1] != "Antigravity" {
 			t.Errorf("Sources = %v; want [Proxy Antigravity]", snap.Sources)
+		}
+		if snap.AntigravityQuotas == nil || snap.AntigravityQuotas.Available || snap.AntigravityQuotas.Reason != "CLI polling disabled" {
+			t.Errorf("expected CLI polling disabled status when -U 0 passed, got %+v", snap.AntigravityQuotas)
 		}
 
 		if err := cmd.Process.Signal(syscall.SIGINT); err != nil {

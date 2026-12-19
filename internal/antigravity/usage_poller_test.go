@@ -1,0 +1,161 @@
+package antigravity
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"gemtop/internal/stats"
+)
+
+func TestParseUsageJSONSnakeAndCamelCase(t *testing.T) {
+	payload := `{
+		"model_groups": [
+			{
+				"group_name": "Gemini models",
+				"limits": {
+					"five_hour_limit": { "remaining_percentage": 85, "reset_time": "2026-12-19T08:00:00Z" },
+					"weekly_limit":    { "remaining_percentage": 92, "reset_time": "2026-12-21T00:00:00Z" }
+				}
+			},
+			{
+				"groupName": "Claude\u001b[31m and GPT models",
+				"limits": {
+					"fiveHourLimit": { "remainingPercentage": 40.4, "resetTime": "2026-12-19T07:30:00Z" },
+					"weeklyLimit":   { "remainingPercentage": 120,  "resetTime": "2026-12-22T12:00:00Z" }
+				}
+			}
+		]
+	}`
+
+	groups, err := ParseUsageJSON([]byte(payload))
+	if err != nil {
+		t.Fatalf("ParseUsageJSON unexpected error: %v", err)
+	}
+	if len(groups) != 2 {
+		t.Fatalf("expected 2 groups, got %d", len(groups))
+	}
+
+	g0 := groups[0]
+	if g0.GroupName != "Gemini models" || g0.FiveHour.RemainingPercent != 85 || g0.Weekly.RemainingPercent != 92 {
+		t.Errorf("unexpected group 0: %+v", g0)
+	}
+	wantFive := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
+	if !g0.FiveHour.ResetTime.Equal(wantFive) {
+		t.Errorf("g0.FiveHour.ResetTime = %s; want %s", g0.FiveHour.ResetTime, wantFive)
+	}
+
+	g1 := groups[1]
+	if strings.ContainsRune(g1.GroupName, '\x1b') {
+		t.Errorf("expected ANSI escape stripped from GroupName, got %q", g1.GroupName)
+	}
+	if g1.FiveHour.RemainingPercent != 40 || g1.Weekly.RemainingPercent != 100 {
+		t.Errorf("expected clamped camelCase percentages 40/100, got %+v", g1)
+	}
+}
+
+func TestUsagePollerFallbacksAndTimeout(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	// 1. Missing binary -> graceful fallback.
+	var lastSnap stats.AntigravityQuotaSnapshot
+	pMissing := NewUsagePoller(
+		func(s stats.AntigravityQuotaSnapshot) { lastSnap = s },
+		WithUsageLookPath(func(string) (string, error) { return "", errors.New("not found") }),
+		WithUsageClock(func() time.Time { return fixedNow }),
+	)
+	if pMissing.PollInterval() != 15*time.Second {
+		t.Fatalf("expected default 15s poll interval, got %v", pMissing.PollInterval())
+	}
+	res := pMissing.PollOnce(context.Background())
+	if res.Available || res.Reason != "agy CLI not found" || !lastSnap.UpdatedAt.Equal(fixedNow) {
+		t.Errorf("unexpected missing CLI fallback: res=%+v last=%+v", res, lastSnap)
+	}
+
+	// 2. BYOK / unauthenticated stderr -> explicit reason.
+	pByok := NewUsagePoller(
+		nil,
+		WithUsageLookPath(func(string) (string, error) { return "/usr/local/bin/agy", nil }),
+		WithUsageCommandRunner(func(context.Context, string, ...string) ([]byte, []byte, error) {
+			return nil, []byte("Error: quota not available in BYOK API key mode"), errors.New("exit 1")
+		}),
+	)
+	resByok := pByok.PollOnce(context.Background())
+	if resByok.Available || resByok.Reason != "BYOK / unauthenticated" {
+		t.Errorf("unexpected BYOK fallback: %+v", resByok)
+	}
+
+	// 3. Timeout cancellation -> timeout reason.
+	pTimeout := NewUsagePoller(
+		nil,
+		WithUsageTimeout(20*time.Millisecond),
+		WithUsageLookPath(func(string) (string, error) { return "/usr/local/bin/agy", nil }),
+		WithUsageCommandRunner(func(ctx context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+			<-ctx.Done()
+			return nil, nil, ctx.Err()
+		}),
+	)
+	resTimeout := pTimeout.PollOnce(context.Background())
+	if resTimeout.Available || resTimeout.Reason != "agy /usage timed out" {
+		t.Errorf("unexpected timeout fallback: %+v", resTimeout)
+	}
+
+	// 4. Interval clamping (< 5s positive clamps to 5s, 0 disables).
+	pFloor := NewUsagePoller(nil, WithUsagePollInterval(2*time.Second))
+	if pFloor.PollInterval() != 5*time.Second {
+		t.Errorf("expected 2s poll interval clamped to 5s floor, got %v", pFloor.PollInterval())
+	}
+	pDisabled := NewUsagePoller(
+		func(s stats.AntigravityQuotaSnapshot) { lastSnap = s },
+		WithUsagePollInterval(0),
+	)
+	if pDisabled.PollInterval() != 0 {
+		t.Errorf("expected 0 poll interval for disabled mode, got %v", pDisabled.PollInterval())
+	}
+	pDisabled.Run(context.Background())
+	if lastSnap.Available || lastSnap.Reason != "CLI polling disabled" {
+		t.Errorf("expected disabled notification, got %+v", lastSnap)
+	}
+}
+
+func TestUsagePollerSingleFlightUnderRace(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+
+	p := NewUsagePoller(
+		nil,
+		WithUsageLookPath(func(string) (string, error) { return "/usr/local/bin/agy", nil }),
+		WithUsageCommandRunner(func(context.Context, string, ...string) ([]byte, []byte, error) {
+			if calls.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+			return []byte(`{"model_groups":[{"group_name":"Gemini models","limits":{"five_hour_limit":{"remaining_percentage":90},"weekly_limit":{"remaining_percentage":95}}}]}`), nil, nil
+		}),
+	)
+
+	done := make(chan stats.AntigravityQuotaSnapshot, 1)
+	go func() {
+		done <- p.PollOnce(context.Background())
+	}()
+
+	<-started
+	// Second overlapping call must return immediately without spawning a second command.
+	skipped := p.PollOnce(context.Background())
+	if skipped.Available || skipped.Reason != "" {
+		t.Errorf("expected empty snapshot from single-flight skip, got %+v", skipped)
+	}
+
+	close(release)
+	first := <-done
+	if !first.Available || len(first.Groups) != 1 || first.Groups[0].FiveHour.RemainingPercent != 90 {
+		t.Errorf("expected completed first poll snapshot, got %+v", first)
+	}
+	if calls.Load() != 1 {
+		t.Errorf("expected exactly 1 command invocation during single-flight overlap, got %d", calls.Load())
+	}
+}

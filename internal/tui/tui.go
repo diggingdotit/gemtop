@@ -90,6 +90,38 @@ func FormatRPD(rpd int) string {
 	return FormatCountExact(rpd)
 }
 
+// FormatUSD formats a USD currency value into compact, tabular-safe text (e.g. "$4.82", "$180.0").
+func FormatUSD(usd float64) string {
+	if usd <= 0 || math.IsNaN(usd) || math.IsInf(usd, 0) {
+		return "$0.00"
+	}
+	if usd >= 1000 {
+		return fmt.Sprintf("$%.0f", usd)
+	}
+	if usd >= 100 {
+		return fmt.Sprintf("$%.1f", usd)
+	}
+	return fmt.Sprintf("$%.2f", usd)
+}
+
+// RenderPoolBar draws a remaining-headroom progress bar using shaded empty cells.
+func RenderPoolBar(remainingPct, width int) string {
+	if width <= 0 {
+		width = 8
+	}
+	if remainingPct < 0 {
+		remainingPct = 0
+	}
+	if remainingPct > 100 {
+		remainingPct = 100
+	}
+	fill := int(math.Round(float64(remainingPct) / 100.0 * float64(width)))
+	if fill > width {
+		fill = width
+	}
+	return "[" + strings.Repeat("█", fill) + strings.Repeat("░", width-fill) + "]"
+}
+
 // RenderBar draws a visual capacity progress bar.
 func RenderBar(current, limit, width int) string {
 	if width <= 0 {
@@ -445,52 +477,53 @@ func RenderEmptyState(snap stats.DashboardSnapshot, port int) string {
 	return buf.String()
 }
 
-// RenderHelpOverlay displays keybindings and metric definitions.
+// RenderHelpOverlay displays keybindings and metric definitions within 76x24.
 func RenderHelpOverlay() string {
 	var b strings.Builder
 	writeLine(&b, MakeBoxTop("HELP & METRIC DEFINITIONS"))
-	writeLine(&b, MakeBoxRow("RPM: Requests Per Minute (Total API calls in rolling 60s window)"))
-	writeLine(&b, MakeBoxRow("TPM: Tokens Per Minute   (Input + Output tokens in rolling 60s window)"))
-	writeLine(&b, MakeBoxRow("RPD: Requests Per Day    (Daily requests, resets midnight Pacific Time)"))
-	writeLine(&b, MakeBoxRow("AGY: Antigravity 5h/wk   (Optional antigravity_week_start in ~/.gemtop.json)"))
+	writeLine(&b, MakeBoxRow("RPM/TPM/RPD: API calls/min, tokens/min (incl cache), daily reqs (PT)"))
+	writeLine(&b, MakeBoxRow("$/HR & 10m Spend: Live burn velocity & rolling 10-min billing guard"))
+	writeLine(&b, MakeBoxRow("RUNWAY: Est. time/reqs left before hitting RPM, TPM, or RPD limit"))
+	writeLine(&b, MakeBoxRow("4-Way Split: Unc (uncached), Cache (95% USD off), Out, Thk (reason)"))
+	writeLine(&b, MakeBoxRow("AGY (/usage): Official 5h & weekly remaining % pools + local burn rate"))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("DIAGNOSTICS:"))
-	writeLine(&b, MakeBoxRow("4xx: Client errors (400 Bad Request, 403 Forbidden, 404 Model Not Found)"))
-	writeLine(&b, MakeBoxRow("429: Provider Throttled (Rate limit ceiling reached)"))
+	writeLine(&b, MakeBoxRow("4xx: Client error (400/403/404) | 429: Throttled (+ Retry-After)"))
+	writeLine(&b, MakeBoxRow("HOT+X%: 1-minute token burn surge above prior 3-minute baseline"))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("KEYBINDINGS:"))
 	writeLine(&b, MakeBoxRow("[Space]  Pause/Resume screen refresh (background counters keep running)"))
 	writeLine(&b, MakeBoxRow("[c]      Clear current session counters"))
 	writeLine(&b, MakeBoxRow("[p]      Cycle active quota profile (Paid ➔ Free ➔ Custom)"))
-	writeLine(&b, MakeBoxRow("[s]      Toggle sorting metric (Tokens vs Requests)"))
+	writeLine(&b, MakeBoxRow("[s]      Cycle sorting metric (Tokens ➔ Requests ➔ Cost)"))
 	writeLine(&b, MakeBoxRow("[v]      Cycle view density (Auto ➔ Compact ➔ Detailed)"))
 	writeLine(&b, MakeBoxRow("[↑/↓]    Scroll focused model table (or [j]/[k])"))
 	writeLine(&b, MakeBoxRow("[Tab]    Switch scroll focus between AI Studio & Antigravity tables"))
-	writeLine(&b, MakeBoxRow("[l]      View AI Studio vs. Antigravity Quotas & Billing Explainer"))
+	writeLine(&b, MakeBoxRow("[l]      View AI Studio vs. Antigravity Quotas & Cost Math"))
 	writeLine(&b, MakeBoxRow("[Ctrl+L] Force immediate screen redraw"))
 	writeLine(&b, MakeBoxRow("[q]      Clean shutdown"))
-	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("Press [Esc] or [h/?] to close this help screen."))
 	writeLine(&b, MakeBoxBottom())
 	return b.String()
 }
 
-// RenderQuotaOverlay displays the AI Studio vs. Antigravity quota explainer and official portal links.
+// RenderQuotaOverlay displays the AI Studio vs. Antigravity quota explainer and cost math.
 func RenderQuotaOverlay() string {
 	var b strings.Builder
-	writeLine(&b, MakeBoxTop("QUOTAS & BILLING: AI STUDIO API vs. ANTIGRAVITY"))
+	writeLine(&b, MakeBoxTop("QUOTAS & COST MATH: AI STUDIO API vs. ANTIGRAVITY"))
 	writeLine(&b, MakeBoxRow("AI STUDIO API (Per-Project RPM/TPM/RPD; NO weekly quota):"))
 	writeLine(&b, MakeBoxRow("• Free: 15 RPM / 1M TPM / 1500 RPD  |  Paid: 1000 RPM / 4M TPM / Inf"))
-	writeLine(&b, MakeBoxRow("• Resets 00:00 Pacific (Paid also has rolling 10-min spend limit)"))
+	writeLine(&b, MakeBoxRow("• Cached Prompt: 95% USD discount, STILL counts 1:1 toward TPM limit"))
+	writeLine(&b, MakeBoxRow("• Thinking (Thk): Billed at Output rate; Resets 00:00 Pacific Time"))
 	writeLine(&b, MakeBoxRow("• AI Studio Keys:  "+config.URLAIStudioPortal))
 	writeLine(&b, MakeBoxRow("• Cloud Quotas:    "+config.URLCloudQuotas))
 	writeLine(&b, MakeBoxRow("• Pricing/Limits:  "+config.URLGeminiPricing))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("ANTIGRAVITY (Separate Account Quota; NO AI Studio RPM/TPM):"))
-	writeLine(&b, MakeBoxRow("• Personal Pro/Ultra: 5-hour rolling refill + weekly usage ceiling"))
-	writeLine(&b, MakeBoxRow("• Personal Free/Plus: weekly refresh  |  Workspace: Team / PAYG credits"))
-	writeLine(&b, MakeBoxRow("• Official remaining %: /usage (CLI) or Settings > Models & Usage (App)"))
-	writeLine(&b, MakeBoxRow("• Weekly anchor: set \"antigravity_week_start\" in ~/.gemtop.json"))
+	writeLine(&b, MakeBoxRow("• Official Pools: Polls `agy usage --output-format json` (15s default)"))
+	writeLine(&b, MakeBoxRow("• Config / Flag:  \"antigravity_usage_poll_seconds\" or -U (min 5s, 0=off)"))
+	writeLine(&b, MakeBoxRow("• Model Groups:   Gemini pool & Claude/GPT pool (5h + Weekly % left)"))
+	writeLine(&b, MakeBoxRow("• Local Fallback: Passive transcript tailing tracks live tok/m & cache"))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("SHARED QUOTA EXCEPTION (BYOK):"))
 	writeLine(&b, MakeBoxRow("• Personal Gemini API key (BYOK) in Antigravity shares AI Studio RPM/TPM"))
@@ -503,7 +536,7 @@ func RenderQuotaOverlay() string {
 // modelOrder pairs an immutable model view record with its sorting score.
 type modelOrder struct {
 	m     stats.ModelView
-	score int
+	score float64
 }
 
 // formatSourcesLabel returns a sanitized, human-readable source list (e.g. "Proxy + Antigravity")
@@ -564,7 +597,7 @@ func resolveLayoutTier(h int, density DensityMode) layoutTier {
 
 // computeLayoutBudget dynamically allocates vertical terminal lines across AI Studio API
 // and Antigravity sections without hardcoding a fixed Top-N limit.
-func computeLayoutBudget(h int, density DensityMode, proxyCount, agyCount int, hasHealthAlert bool) layoutBudget {
+func computeLayoutBudget(h int, density DensityMode, proxyCount, agyCount, agyPoolLines int, hasHealthAlert bool) layoutBudget {
 	if h <= 0 {
 		h = 24
 	}
@@ -594,17 +627,17 @@ func computeLayoutBudget(h int, density DensityMode, proxyCount, agyCount int, h
 		} else {
 			fixed += 2 // section header + table header
 			if t >= tierStandard {
-				fixed += 1 // 5m trend / token split subline
+				fixed += 1 // burn sparkline / runway / cache / thk subline
 			}
 		}
 
 		// Antigravity section fixed lines
-		if agyCount == 0 {
+		if agyCount == 0 && agyPoolLines == 0 {
 			fixed += 1 // 1-line idle banner
 		} else {
-			fixed += 2 // section header + table header
-			if t >= tierStandard {
-				fixed += 1 // 5m trend / official % subline
+			fixed += 1 + agyPoolLines // section header + official pool bars (or unavailable notice)
+			if agyCount > 0 {
+				fixed += 1 // burn table header
 			}
 		}
 
@@ -682,7 +715,7 @@ func computeLayoutBudget(h int, density DensityMode, proxyCount, agyCount int, h
 
 // ActiveModelsPageSize returns the default per-section model viewport size for terminal height h.
 func ActiveModelsPageSize(h int) int {
-	b := computeLayoutBudget(h, DensityAuto, 20, 0, false)
+	b := computeLayoutBudget(h, DensityAuto, 20, 0, 0, false)
 	if b.proxyRows < 1 {
 		return 1
 	}
@@ -775,15 +808,21 @@ func renderCompactHeader(buf *strings.Builder, pName, uptimeStr, statusLabel str
 func sortModelViews(models []stats.ModelView, sortBy string) []modelOrder {
 	ordered := make([]modelOrder, 0, len(models))
 	for _, m := range models {
-		score := m.TotalTokens
-		if sortBy == "requests" {
-			score = m.TotalReqs
+		score := float64(m.TotalTokens)
+		switch sortBy {
+		case "requests":
+			score = float64(m.TotalReqs)
+		case "cost":
+			score = m.SpendUSD
 		}
 		ordered = append(ordered, modelOrder{m: m, score: score})
 	}
 	sort.Slice(ordered, func(i, j int) bool {
 		if ordered[i].score != ordered[j].score {
 			return ordered[i].score > ordered[j].score
+		}
+		if ordered[i].m.TotalTokens != ordered[j].m.TotalTokens {
+			return ordered[i].m.TotalTokens > ordered[j].m.TotalTokens
 		}
 		return ordered[i].m.Name < ordered[j].m.Name
 	})
@@ -793,15 +832,29 @@ func sortModelViews(models []stats.ModelView, sortBy string) []modelOrder {
 func sortAntigravityViews(models []stats.ModelView, sortBy string) []modelOrder {
 	ordered := make([]modelOrder, 0, len(models))
 	for _, m := range models {
-		score := m.Window7dTokens
-		if sortBy == "requests" {
-			score = m.Window7dTurns
+		toks := m.Window5hTokens
+		if toks == 0 {
+			toks = m.Window7dTokens
+		}
+		turns := m.Window5hTurns
+		if turns == 0 {
+			turns = m.Window7dTurns
+		}
+		score := float64(toks)
+		switch sortBy {
+		case "requests":
+			score = float64(turns)
+		case "cost":
+			score = m.SpendUSD
 		}
 		ordered = append(ordered, modelOrder{m: m, score: score})
 	}
 	sort.Slice(ordered, func(i, j int) bool {
 		if ordered[i].score != ordered[j].score {
 			return ordered[i].score > ordered[j].score
+		}
+		if ordered[i].m.Window5hTokens != ordered[j].m.Window5hTokens {
+			return ordered[i].m.Window5hTokens > ordered[j].m.Window5hTokens
 		}
 		return ordered[i].m.Name < ordered[j].m.Name
 	})
@@ -821,36 +874,69 @@ func nextPacificMidnight(now time.Time) time.Time {
 	return time.Date(nowPT.Year(), nowPT.Month(), nowPT.Day()+1, 0, 0, 0, 0, pacificLoc).UTC()
 }
 
-// renderAIStudioSection renders the AI Studio API quota track on the unified single screen.
-func renderAIStudioSection(buf *strings.Builder, ordered []modelOrder, pName string, port int, budget layoutBudget, scrollOffset int, focused bool, showFocusMarker bool, now time.Time) {
+func formatBurnPerMin(tpm int, churn float64) string {
+	txt := FormatCount(tpm) + "/m"
+	if churn >= 20.0 && tpm > 0 {
+		txt += "!"
+	}
+	return txt
+}
+
+func computeRetryRemaining(snap stats.DashboardSnapshot, now time.Time) int {
+	if snap.Last429RetryIn <= 0 || snap.Last429Time.IsZero() {
+		return 0
+	}
+	elapsed := now.Sub(snap.Last429Time)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	rem := snap.Last429RetryIn - elapsed
+	if rem <= 0 {
+		return 0
+	}
+	return int(math.Ceil(rem.Seconds()))
+}
+
+// renderAIStudioSection renders the cost- and runway-focused AI Studio API quota track.
+func renderAIStudioSection(buf *strings.Builder, snap stats.DashboardSnapshot, ordered []modelOrder, pName string, port int, budget layoutBudget, scrollOffset int, focused bool, showFocusMarker bool, now time.Time) {
 	if len(ordered) == 0 {
 		writeLine(buf, TruncateVisible(fmt.Sprintf(" AI STUDIO API · no current activity (proxy http://localhost:%d · [%s])", port, pName), 76))
 		return
 	}
 
-	totRPM, totTPM, totRPD := 0, 0, 0
-	totPrompt, totOutput, totCached := 0, 0, 0
-	peakRPM, peakTPM := 0, 0
+	totTPM := 0
+	totPrompt, totOutput, totThoughts, totCached := 0, 0, 0, 0
+	peakChurn := 0.0
+	fastestRunway := "SAFE"
+	fastestMin := math.Inf(1)
 	var samples []stats.RequestSample
+
 	for _, o := range ordered {
 		m := o.m
-		totRPM += m.RPM
+		lim := config.GetLimitsForModel(pName, m.Name)
 		totTPM += m.TPM
-		totRPD += m.RPD
-		if m.PeakRPM > peakRPM {
-			peakRPM = m.PeakRPM
-		}
-		if m.PeakTPM > peakTPM {
-			peakTPM = m.PeakTPM
-		}
 		totPrompt += m.PromptTokens
 		totOutput += m.OutputTokens
+		totThoughts += m.ThoughtsTokens
 		totCached += m.CachedTokens
+		if m.ChurnPercent > peakChurn && m.TPM > 0 {
+			peakChurn = m.ChurnPercent
+		}
+		rwText, rwMin, dim := stats.ComputeModelRunway(m, lim)
+		if dim != "" && rwMin < fastestMin {
+			fastestMin = rwMin
+			fastestRunway = rwText
+		}
 		samples = append(samples, m.History5m...)
 	}
+
 	cachePct := 0
 	if totPrompt > 0 && totCached > 0 {
 		cachePct = min(100, max(0, int(float64(totCached)/float64(totPrompt)*100)))
+	}
+	thkPct := 0
+	if totOutput > 0 && totThoughts > 0 {
+		thkPct = min(100, max(0, int(float64(totThoughts)/float64(totOutput)*100)))
 	}
 
 	offset := ClampScrollOffset(scrollOffset, len(ordered), budget.proxyRows)
@@ -861,20 +947,26 @@ func renderAIStudioSection(buf *strings.Builder, ordered []modelOrder, pName str
 	if showFocusMarker && focused {
 		prefix = "▸"
 	}
-	ptReset := formatResetCountdown(nextPacificMidnight(now), now)
-	leftHead := fmt.Sprintf("%sAI STUDIO API (RPD resets %s)", prefix, ptReset)
-	rightHead := fmt.Sprintf("%d RPM · %s TPM · %s RPD · %d%% cache", totRPM, FormatCount(totTPM), FormatCount(totRPD), cachePct)
-	if budget.tier == tierCompact {
-		leftHead = fmt.Sprintf("%sAI STUDIO API (PT %s)", prefix, strings.ReplaceAll(ptReset, " ", ""))
-		if scrollTag != "" {
-			rightHead = fmt.Sprintf("%d RPM · %s TPM · %s", totRPM, FormatCount(totTPM), scrollTag)
-		}
+	ptReset := strings.ReplaceAll(formatResetCountdown(nextPacificMidnight(now), now), " ", "")
+	leftHead := fmt.Sprintf("%sAI STUDIO API (PT %s)", prefix, ptReset)
+	rightHead := fmt.Sprintf("%s today (%s/hr) │ Saved %s",
+		FormatUSD(snap.TodaySpendUSD), FormatUSD(snap.CostPerHourUSD), FormatUSD(snap.CacheSavedUSD))
+	if strings.EqualFold(strings.TrimSpace(pName), "free") {
+		rightHead = fmt.Sprintf("$0.00 today (free) │ Saved %s", FormatUSD(snap.CacheSavedUSD))
+	}
+	if budget.tier == tierCompact && scrollTag != "" {
+		rightHead = fmt.Sprintf("%s (%s/hr) %s", FormatUSD(snap.TodaySpendUSD), FormatUSD(snap.CostPerHourUSD), scrollTag)
 	}
 	writeLine(buf, FormatRowSplit(leftHead, rightHead, 76))
 
 	if budget.tier >= tierStandard {
-		spark := RenderSparklineAt(samples, 10, now)
-		subLeft := fmt.Sprintf(" Activity %s (5m) │ Peak: %d RPM / %s TPM", spark, peakRPM, FormatCount(peakTPM))
+		spark := RenderSparklineAt(samples, 6, now)
+		hotTag := ""
+		if peakChurn >= 20.0 && totTPM > 0 {
+			hotTag = fmt.Sprintf(" HOT+%.0f%%", peakChurn)
+		}
+		subLeft := fmt.Sprintf(" Burn %s/m%s %s │ Runway: %s │ Cache %d%% │ Thk %d%%",
+			FormatCount(totTPM), hotTag, spark, fastestRunway, cachePct, thkPct)
 		subRight := scrollTag
 		if subRight == "" {
 			if len(ordered) == 1 {
@@ -886,7 +978,7 @@ func renderAIStudioSection(buf *strings.Builder, ordered []modelOrder, pName str
 		writeLine(buf, FormatRowSplit(subLeft, subRight, 76))
 	}
 
-	writeLine(buf, " MODEL                    RPM            TPM            RPD         STATUS")
+	writeLine(buf, " MODEL                    RPM% TPM% RPD         $/HR RUNWAY   BURN    STATUS")
 
 	for i := offset; i < end; i++ {
 		m := ordered[i].m
@@ -906,33 +998,44 @@ func renderAIStudioSection(buf *strings.Builder, ordered []modelOrder, pName str
 		}
 		worstPct := max(rpmPct, max(tpmPct, rpdPct))
 
+		runwayText, _, _ := stats.ComputeModelRunway(m, lim)
 		modelCell := formatModelCell(m.Name, 24)
-		rpmStr := PadRight(fmt.Sprintf("%d/%d", m.RPM, lim.RPM), 9) + " " + PadLeft(fmt.Sprintf("%d%%", rpmPct), 3)
-		tpmStr := PadRight(fmt.Sprintf("%s/%s", FormatCount(m.TPM), FormatCount(lim.TPM)), 9) + " " + PadLeft(fmt.Sprintf("%d%%", tpmPct), 3)
-		rpdStr := PadRight(fmt.Sprintf("%s/%s", FormatCount(m.RPD), FormatRPD(lim.RPD)), 11)
+		rpmCell := PadLeft(fmt.Sprintf("%d%%", rpmPct), 4)
+		tpmCell := PadLeft(fmt.Sprintf("%d%%", tpmPct), 4)
+		rpdCell := PadRight(fmt.Sprintf("%s/%s", FormatCount(m.RPD), FormatRPD(lim.RPD)), 9)
+		hrCell := PadLeft(FormatUSD(m.CostPerHourUSD), 6)
+		rwCell := PadRight(runwayText, 8)
+		burnCell := PadLeft(formatBurnPerMin(m.TPM, m.ChurnPercent), 7)
 		badge := RenderStatusBadge(worstPct)
 
-		row := fmt.Sprintf(" %s %s  %s  %s %s", modelCell, rpmStr, tpmStr, rpdStr, badge)
+		row := fmt.Sprintf(" %s %s %s %s %s %s %s %s",
+			modelCell, rpmCell, tpmCell, rpdCell, hrCell, rwCell, burnCell, badge)
 		writeLine(buf, TruncateVisible(row, 76))
 
 		if budget.proxyLineCost >= 2 {
-			// Show the bottleneck meter bar (highest % of RPM / TPM / RPD).
-			bLabel, bCur, bLim, bPct := "RPM", m.RPM, lim.RPM, rpmPct
-			if tpmPct >= bPct && lim.TPM > 0 {
-				bLabel, bCur, bLim, bPct = "TPM", m.TPM, lim.TPM, tpmPct
+			// Bottleneck capacity bar + 4-way token split (Uncached, Cached, Visible Output, Thinking).
+			bLabel, bCur, bLim, bPct := "TPM", m.TPM, lim.TPM, tpmPct
+			if rpmPct > bPct && lim.RPM > 0 {
+				bLabel, bCur, bLim, bPct = "RPM", m.RPM, lim.RPM, rpmPct
 			}
-			if rpdPct >= bPct && lim.RPD > 0 {
+			if rpdPct > bPct && lim.RPD > 0 {
 				bLabel, bCur, bLim, bPct = "RPD", m.RPD, lim.RPD, rpdPct
 			}
-			rpmLeft := max(0, lim.RPM-m.RPM)
-			barLine := fmt.Sprintf("   ↳ %s %s %3d%%  │  RPM left: %d  │  In: %s Out: %s",
-				bLabel, RenderBar(bCur, bLim, 16), bPct, rpmLeft, FormatCount(m.PromptTokens), FormatCount(m.OutputTokens))
+			uncachedPrompt := max(0, m.PromptTokens-m.CachedTokens)
+			visibleOut := max(0, m.OutputTokens-m.ThoughtsTokens)
+			barLine := fmt.Sprintf("   ↳ %s %s %3d%% │ Unc:%s Cache:%s(95%%) Out:%s Thk:%s",
+				bLabel, RenderBar(bCur, bLim, 10), bPct,
+				FormatCount(uncachedPrompt), FormatCount(m.CachedTokens),
+				FormatCount(visibleOut), FormatCount(m.ThoughtsTokens))
 			writeLine(buf, TruncateVisible(barLine, 76))
 		}
 	}
 }
 
 func formatResetCountdown(nextReset, now time.Time) string {
+	if nextReset.IsZero() {
+		return "--"
+	}
 	d := nextReset.Sub(now)
 	if d < 0 {
 		d = 0
@@ -940,39 +1043,74 @@ func formatResetCountdown(nextReset, now time.Time) string {
 	days := int(d / (24 * time.Hour))
 	hours := int((d % (24 * time.Hour)) / time.Hour)
 	if days > 0 {
-		return fmt.Sprintf("%dd %dh", days, hours)
+		return fmt.Sprintf("%dd%02dh", days, hours)
 	}
 	mins := int((d % time.Hour) / time.Minute)
-	return fmt.Sprintf("%dh %dm", hours, mins)
+	return fmt.Sprintf("%dh%02dm", hours, mins)
 }
 
-// renderAntigravitySection renders the observed Antigravity 5h/7d usage track on the unified single screen.
+func formatPoolGroupName(raw string) string {
+	clean := strings.TrimSpace(terminal.SanitizeTerminalString(raw))
+	lower := strings.ToLower(clean)
+	switch {
+	case strings.Contains(lower, "gemini"):
+		return "Gemini pool"
+	case strings.Contains(lower, "claude") || strings.Contains(lower, "gpt"):
+		return "Claude/GPT pool"
+	case clean == "":
+		return "Model pool"
+	default:
+		if VisibleWidth(clean) > 15 {
+			return TruncateVisible(clean, 14) + "…"
+		}
+		return clean
+	}
+}
+
+func formatAgyUnavailableLine(q stats.AntigravityQuotaSnapshot) string {
+	reason := strings.TrimSpace(terminal.SanitizeTerminalString(q.Reason))
+	if reason == "" {
+		return " agy /usage: unavailable (local transcript burn only)"
+	}
+	return fmt.Sprintf(" agy /usage: unavailable (local transcript burn only — %s)", reason)
+}
+
+// renderAntigravitySection renders official `agy /usage` pooled percentages and local transcript burn.
 func renderAntigravitySection(buf *strings.Builder, snap stats.DashboardSnapshot, ordered []modelOrder, budget layoutBudget, scrollOffset int, focused bool, showFocusMarker bool, now time.Time) {
-	if len(ordered) == 0 {
-		writeLine(buf, " ANTIGRAVITY · no current activity (passive local transcript watcher)")
+	hasQuotas := snap.AntigravityQuotas.Available && len(snap.AntigravityQuotas.Groups) > 0
+	if len(ordered) == 0 && !hasQuotas {
+		msg := " ANTIGRAVITY · no current activity (agy /usage + local transcript watcher)"
+		if snap.AntigravityQuotas.Reason != "" {
+			msg = fmt.Sprintf(" ANTIGRAVITY · no activity (%s)", terminal.SanitizeTerminalString(snap.AntigravityQuotas.Reason))
+		}
+		writeLine(buf, TruncateVisible(msg, 76))
 		return
 	}
 
-	turns5h, tok5h, prompt5h, cached5h := 0, 0, 0, 0
-	turns7d, tok7d, prompt7d, cached7d := 0, 0, 0, 0
+	turns5h, tok5h, prompt5h, cached5h, liveTPM := 0, 0, 0, 0, 0
 	for _, o := range ordered {
 		m := o.m
 		turns5h += m.Window5hTurns
 		tok5h += m.Window5hTokens
 		prompt5h += m.Window5hPrompt
 		cached5h += m.Window5hCached
-		turns7d += m.Window7dTurns
-		tok7d += m.Window7dTokens
-		prompt7d += m.Window7dPrompt
-		cached7d += m.Window7dCached
+		liveTPM += m.TPM
 	}
-	dispPrompt, dispCached := prompt5h, cached5h
-	if dispPrompt == 0 {
-		dispPrompt, dispCached = prompt7d, cached7d
+	if tok5h == 0 {
+		for _, o := range ordered {
+			turns5h += o.m.Window7dTurns
+			tok5h += o.m.Window7dTokens
+			prompt5h += o.m.Window7dPrompt
+			cached5h += o.m.Window7dCached
+		}
+	}
+	avgBurn := liveTPM
+	if avgBurn == 0 && tok5h > 0 {
+		avgBurn = max(1, tok5h/300) // 5h = 300 minutes
 	}
 	cachePct := 0
-	if dispPrompt > 0 && dispCached > 0 {
-		cachePct = min(100, max(0, int(float64(dispCached)/float64(dispPrompt)*100)))
+	if prompt5h > 0 && cached5h > 0 {
+		cachePct = min(100, max(0, int(float64(cached5h)/float64(prompt5h)*100)))
 	}
 
 	offset := ClampScrollOffset(scrollOffset, len(ordered), budget.agyRows)
@@ -983,56 +1121,69 @@ func renderAntigravitySection(buf *strings.Builder, snap stats.DashboardSnapshot
 	if showFocusMarker && focused {
 		prefix = "▸"
 	}
-	weekLabel := "7d"
-	if snap.AntigravityAnchored {
-		weekLabel = "wk"
+	leftHead := prefix + "ANTIGRAVITY (agy /usage)"
+	if !hasQuotas {
+		leftHead = prefix + "ANTIGRAVITY (transcripts)"
 	}
-	leftHead := prefix + "ANTIGRAVITY (Separate Quota)"
-	rightHead := fmt.Sprintf("5h: %dt %s │ %s: %dt %s │ %d%% cache", turns5h, FormatCount(tok5h), weekLabel, turns7d, FormatCount(tok7d), cachePct)
-	if scrollTag != "" && budget.tier == tierCompact {
-		rightHead = fmt.Sprintf("5h:%s %s:%s %s", FormatCount(tok5h), weekLabel, FormatCount(tok7d), scrollTag)
+	rightHead := fmt.Sprintf("5h burn: %s/m (%dt) │ Cache: %d%%", FormatCount(avgBurn), turns5h, cachePct)
+	if scrollTag != "" {
+		rightHead = fmt.Sprintf("5h:%s/m (%dt) %s", FormatCount(avgBurn), turns5h, scrollTag)
 	}
 	writeLine(buf, FormatRowSplit(leftHead, rightHead, 76))
 
-	if budget.tier >= tierStandard {
-		sharePct := 0
-		if tok7d > 0 && tok5h > 0 {
-			sharePct = min(100, max(0, int(float64(tok5h)/float64(tok7d)*100)))
+	if hasQuotas {
+		limit := min(2, len(snap.AntigravityQuotas.Groups))
+		for i := 0; i < limit; i++ {
+			g := snap.AntigravityQuotas.Groups[i]
+			nameCell := PadRight(formatPoolGroupName(g.GroupName), 15)
+			fiveReset := formatResetCountdown(g.FiveHour.ResetTime, now)
+			wkReset := formatResetCountdown(g.Weekly.ResetTime, now)
+			line := fmt.Sprintf(" %s 5h %s %3d%% (%s) │ Wk %s %3d%% (%s)",
+				nameCell,
+				RenderPoolBar(g.FiveHour.RemainingPercent, 8), g.FiveHour.RemainingPercent, fiveReset,
+				RenderPoolBar(g.Weekly.RemainingPercent, 8), g.Weekly.RemainingPercent, wkReset)
+			writeLine(buf, TruncateVisible(line, 76))
 		}
-		bar := RenderBar(tok5h, max(1, tok7d), 10)
-		var parts []string
-		parts = append(parts, fmt.Sprintf(" 5h/wk %s %3d%%", bar, sharePct))
-		if !snap.Antigravity5hRolloff.IsZero() && snap.Antigravity5hRolloff.After(now) {
-			parts = append(parts, "5h rolloff "+formatResetCountdown(snap.Antigravity5hRolloff, now))
-		}
-		if snap.AntigravityAnchored && !snap.AntigravityNextReset.IsZero() {
-			parts = append(parts, "Wk resets "+formatResetCountdown(snap.AntigravityNextReset, now))
-		} else {
-			parts = append(parts, "7d rolling (/usage)")
-		}
-		subLeft := strings.Join(parts, " │ ")
-		subRight := scrollTag
-		writeLine(buf, FormatRowSplit(subLeft, subRight, 76))
+	} else {
+		writeLine(buf, TruncateVisible(formatAgyUnavailableLine(snap.AntigravityQuotas), 76))
 	}
 
-	writeLine(buf, " MODEL                    5h TURNS   5h TOK   7d TURNS   7d TOK  CACHE")
+	if len(ordered) == 0 {
+		return
+	}
+
+	writeLine(buf, " MODEL                     5h BURN  5h TOK  UNCACHED  CACHED OUT/THK CACHE")
 
 	for i := offset; i < end; i++ {
 		m := ordered[i].m
+		mTok := m.Window5hTokens
+		mPrompt := m.Window5hPrompt
+		mCached := m.Window5hCached
+		mOut := m.Window5hOutput
+		if mTok == 0 {
+			mTok = m.Window7dTokens
+			mPrompt = m.Window7dPrompt
+			mCached = m.Window7dCached
+			mOut = m.Window7dOutput
+		}
+		mUncached := max(0, mPrompt-mCached)
 		mCache := 0
-		if m.Window5hPrompt > 0 && m.Window5hCached > 0 {
-			mCache = min(100, int(float64(m.Window5hCached)/float64(m.Window5hPrompt)*100))
-		} else if m.Window7dPrompt > 0 && m.Window7dCached > 0 {
-			mCache = min(100, int(float64(m.Window7dCached)/float64(m.Window7dPrompt)*100))
+		if mPrompt > 0 && mCached > 0 {
+			mCache = min(100, int(float64(mCached)/float64(mPrompt)*100))
+		}
+		mBurn := m.TPM
+		if mBurn == 0 && mTok > 0 {
+			mBurn = max(1, mTok/300)
 		}
 
 		modelCell := formatModelCell(m.Name, 24)
-		row := fmt.Sprintf(" %s %8d  %7s   %8d  %7s   %3d%%",
+		row := fmt.Sprintf(" %s %8s %7s  %8s %7s %7s  %3d%%",
 			modelCell,
-			m.Window5hTurns,
-			FormatCount(m.Window5hTokens),
-			m.Window7dTurns,
-			FormatCount(m.Window7dTokens),
+			FormatCount(mBurn)+"/m",
+			FormatCount(mTok),
+			FormatCount(mUncached),
+			FormatCount(mCached),
+			FormatCount(mOut),
 			mCache,
 		)
 		writeLine(buf, TruncateVisible(row, 76))
@@ -1043,36 +1194,42 @@ func renderAntigravitySection(buf *strings.Builder, snap stats.DashboardSnapshot
 func renderHealthAndFooter(buf *strings.Builder, snap stats.DashboardSnapshot, expandHealth bool, now time.Time) {
 	writeLine(buf, sectionDivider)
 	cleanErr := terminal.SanitizeTerminalString(snap.LastClientError)
-
-	lastIssueStr := "None"
-	if cleanErr != "" {
-		lastIssueStr = fmt.Sprintf("%s (%s ago)", cleanErr, formatAgeShort(now.Sub(snap.LastClientTime)))
-	}
+	retrySec := computeRetryRemaining(snap, now)
+	spend10m := FormatUSD(snap.Spend10mUSD)
+	savedUSD := FormatUSD(snap.CacheSavedUSD)
 
 	if expandHealth {
-		writeLine(buf, TruncateVisible(fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ %d 5xx",
-			snap.Total2xx, snap.Total4xx, snap.Total429, snap.Total5xx), 76))
+		writeLine(buf, TruncateVisible(fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ 10m Spend: %s │ Cache Saved: %s",
+			snap.Total2xx, snap.Total4xx, snap.Total429, spend10m, savedUSD), 76))
 		if snap.Total429 > 0 && !snap.Last429Time.IsZero() && now.Sub(snap.Last429Time) < 5*time.Minute {
-			writeLine(buf, TruncateVisible(" 🛑 429 Quotas: "+config.URLCloudQuotas, 76))
+			retryStr := ""
+			if retrySec > 0 {
+				retryStr = fmt.Sprintf("(%ds) ", retrySec)
+			}
+			writeLine(buf, TruncateVisible(" 🛑 429 Throttle: "+retryStr+"│ "+config.URLCloudQuotas, 76))
 		} else if snap.HasDeprecatedModels {
-			writeLine(buf, TruncateVisible(" ! Deprecated models: "+formatDeprecatedModelsSummary(snap.DeprecatedModels), 76))
+			writeLine(buf, TruncateVisible(" ⚠️ Deprecated models: "+formatDeprecatedModelsSummary(snap.DeprecatedModels), 76))
+		} else if cleanErr != "" {
+			writeLine(buf, TruncateVisible(fmt.Sprintf(" ! Last Error: %s (%s ago)", cleanErr, formatAgeShort(now.Sub(snap.LastClientTime))), 76))
 		} else {
-			writeLine(buf, TruncateVisible(" ! Last Error: "+lastIssueStr, 76))
+			writeLine(buf, TruncateVisible(fmt.Sprintf(" Today Spend: %s │ Rate: %s/hr", FormatUSD(snap.TodaySpendUSD), FormatUSD(snap.CostPerHourUSD)), 76))
 		}
 	} else {
 		var healthLine string
-		if snap.HasDeprecatedModels {
+		switch {
+		case snap.Total429 > 0 && retrySec > 0 && !snap.Last429Time.IsZero() && now.Sub(snap.Last429Time) < 5*time.Minute:
+			healthLine = fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 (Retry %ds) │ 10m Spend: %s",
+				snap.Total2xx, snap.Total4xx, snap.Total429, retrySec, spend10m)
+		case snap.HasDeprecatedModels:
 			depSummary := formatDeprecatedModelsSummary(snap.DeprecatedModels)
-			if cleanErr == "" {
-				healthLine = fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ %d 5xx │ ⚠️ Deprecated: %s",
-					snap.Total2xx, snap.Total4xx, snap.Total429, snap.Total5xx, depSummary)
-			} else {
-				healthLine = fmt.Sprintf(" Health: %d 2xx│%d 4xx│%d 429│%d 5xx │ ⚠️ Deprec: %s │ %s",
-					snap.Total2xx, snap.Total4xx, snap.Total429, snap.Total5xx, depSummary, lastIssueStr)
-			}
-		} else {
-			healthLine = fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ %d 5xx │ Last: %s",
-				snap.Total2xx, snap.Total4xx, snap.Total429, snap.Total5xx, lastIssueStr)
+			healthLine = fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ ⚠️ Deprec: %s │ 10m: %s",
+				snap.Total2xx, snap.Total4xx, snap.Total429, depSummary, spend10m)
+		case cleanErr != "":
+			healthLine = fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ 10m: %s │ ! %s (%s)",
+				snap.Total2xx, snap.Total4xx, snap.Total429, spend10m, cleanErr, formatAgeShort(now.Sub(snap.LastClientTime)))
+		default:
+			healthLine = fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ 10m Spend: %s │ Cache Saved: %s",
+				snap.Total2xx, snap.Total4xx, snap.Total429, spend10m, savedUSD)
 		}
 		writeLine(buf, TruncateVisible(healthLine, 76))
 	}
@@ -1081,8 +1238,8 @@ func renderHealthAndFooter(buf *strings.Builder, snap stats.DashboardSnapshot, e
 }
 
 // RenderActiveDashboard formats the unified single-screen dashboard displaying both
-// AI Studio API limits and Antigravity 5h/7d usage independently, adapting visible model
-// counts and verbosity dynamically to termHeight.
+// AI Studio cost/runway limits and Antigravity `agy /usage` pools + local burn,
+// adapting visible model counts and verbosity dynamically to termHeight.
 func RenderActiveDashboard(snap stats.DashboardSnapshot, view ViewSnapshot, port int, termHeight int, now time.Time) string {
 	h := termHeight
 	if h <= 0 {
@@ -1098,34 +1255,46 @@ func RenderActiveDashboard(snap stats.DashboardSnapshot, view ViewSnapshot, port
 	if !snap.StartTime.IsZero() && now.After(snap.StartTime) {
 		uptime = now.Sub(snap.StartTime)
 	}
-	uptimeStr := fmt.Sprintf("%02dh %02dm", int(uptime.Hours()), int(uptime.Minutes())%60)
+	uptimeStr := fmt.Sprintf("%02dh%02dm", int(uptime.Hours()), int(uptime.Minutes())%60)
 
 	throttled := snap.Total429 > 0 && !snap.Last429Time.IsZero() && now.Sub(snap.Last429Time) < 5*time.Minute
+	retrySec := computeRetryRemaining(snap, now)
 	statusLabel := ansi("\033[32m") + "● NOMINAL" + ansi("\033[0m")
 	if view.IsPaused {
 		statusLabel = ansi("\033[33m") + "⏸ PAUSED" + ansi("\033[0m")
 	} else if throttled {
-		statusLabel = ansi("\033[1;31m") + "🛑 THROTTLED" + ansi("\033[0m")
+		if retrySec > 0 {
+			statusLabel = ansi("\033[1;31m") + fmt.Sprintf("🛑 THROTTLED (%ds)", retrySec) + ansi("\033[0m")
+		} else {
+			statusLabel = ansi("\033[1;31m") + "🛑 THROTTLED" + ansi("\033[0m")
+		}
 	}
 
 	proxyModels := snap.ProxyModels
 	agyModels := snap.AntigravityModels
-	if len(proxyModels) == 0 && len(agyModels) == 0 && len(snap.Models) > 0 {
+	if len(proxyModels) == 0 && len(agyModels) == 0 && len(snap.Models) > 0 && !snap.AntigravityQuotas.Available {
 		proxyModels = snap.Models
 	}
 
 	proxyOrdered := sortModelViews(proxyModels, view.SortBy)
 	agyOrdered := sortAntigravityViews(agyModels, view.SortBy)
 
+	agyPoolLines := 0
+	if snap.AntigravityQuotas.Available && len(snap.AntigravityQuotas.Groups) > 0 {
+		agyPoolLines = min(2, len(snap.AntigravityQuotas.Groups))
+	} else if len(agyOrdered) > 0 {
+		agyPoolLines = 1
+	}
+
 	hasHealthAlert := throttled || snap.HasDeprecatedModels || strings.TrimSpace(snap.LastClientError) != ""
-	budget := computeLayoutBudget(h, view.Density, len(proxyOrdered), len(agyOrdered), hasHealthAlert)
+	budget := computeLayoutBudget(h, view.Density, len(proxyOrdered), len(agyOrdered), agyPoolLines, hasHealthAlert)
 
 	proxyOverflows := len(proxyOrdered) > budget.proxyRows
 	agyOverflows := len(agyOrdered) > budget.agyRows
 	showFocusMarker := proxyOverflows && agyOverflows
 
 	renderCompactHeader(&buf, pName, uptimeStr, statusLabel, port, snap.TargetHost, view.Density)
-	renderAIStudioSection(&buf, proxyOrdered, pName, port, budget, view.AIStudioScroll, view.FocusSection == SectionAIStudio, showFocusMarker, now)
+	renderAIStudioSection(&buf, snap, proxyOrdered, pName, port, budget, view.AIStudioScroll, view.FocusSection == SectionAIStudio, showFocusMarker, now)
 	writeLine(&buf, sectionDivider)
 	renderAntigravitySection(&buf, snap, agyOrdered, budget, view.AntigravityScroll, view.FocusSection == SectionAntigravity, showFocusMarker, now)
 	renderHealthAndFooter(&buf, snap, budget.expandHealth, now)
