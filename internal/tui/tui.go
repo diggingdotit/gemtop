@@ -100,7 +100,7 @@ func RenderBar(current, limit, width int) string {
 		if fill > width {
 			fill = width
 		}
-		return "[" + strings.Repeat("█", fill) + strings.Repeat("░", width-fill) + "]"
+		return "[" + strings.Repeat("█", fill) + strings.Repeat("─", width-fill) + "]"
 	}
 	ratio := float64(current) / float64(limit)
 	if ratio < 0 {
@@ -113,7 +113,7 @@ func RenderBar(current, limit, width int) string {
 	if fill > width {
 		fill = width
 	}
-	return "[" + strings.Repeat("█", fill) + strings.Repeat("░", width-fill) + "]"
+	return "[" + strings.Repeat("█", fill) + strings.Repeat("─", width-fill) + "]"
 }
 
 // RenderStatusBadge provides WCAG 2.1 accessible double-encoded status indicators.
@@ -346,7 +346,7 @@ func RenderSparklineAt(samples []stats.RequestSample, totalBuckets int, now time
 	var sb strings.Builder
 	for _, v := range buckets {
 		if maxTokens == 0 || v == 0 {
-			sb.WriteRune(' ')
+			sb.WriteRune('·')
 			continue
 		}
 		idx := int(float64(v) / float64(maxTokens) * float64(len(runes)-1))
@@ -452,6 +452,7 @@ func RenderHelpOverlay() string {
 	writeLine(&b, MakeBoxRow("RPM: Requests Per Minute (Total API calls in rolling 60s window)"))
 	writeLine(&b, MakeBoxRow("TPM: Tokens Per Minute   (Input + Output tokens in rolling 60s window)"))
 	writeLine(&b, MakeBoxRow("RPD: Requests Per Day    (Daily requests, resets midnight Pacific Time)"))
+	writeLine(&b, MakeBoxRow("AGY: Antigravity 5h/wk   (Optional antigravity_week_start in ~/.gemtop.json)"))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("DIAGNOSTICS:"))
 	writeLine(&b, MakeBoxRow("4xx: Client errors (400 Bad Request, 403 Forbidden, 404 Model Not Found)"))
@@ -489,6 +490,7 @@ func RenderQuotaOverlay() string {
 	writeLine(&b, MakeBoxRow("• Personal Pro/Ultra: 5-hour rolling refill + weekly usage ceiling"))
 	writeLine(&b, MakeBoxRow("• Personal Free/Plus: weekly refresh  |  Workspace: Team / PAYG credits"))
 	writeLine(&b, MakeBoxRow("• Official remaining %: /usage (CLI) or Settings > Models & Usage (App)"))
+	writeLine(&b, MakeBoxRow("• Weekly anchor: set \"antigravity_week_start\" in ~/.gemtop.json"))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("SHARED QUOTA EXCEPTION (BYOK):"))
 	writeLine(&b, MakeBoxRow("• Personal Gemini API key (BYOK) in Antigravity shares AI Studio RPM/TPM"))
@@ -806,6 +808,19 @@ func sortAntigravityViews(models []stats.ModelView, sortBy string) []modelOrder 
 	return ordered
 }
 
+var pacificLoc = func() *time.Location {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		return time.FixedZone("PST", -8*3600)
+	}
+	return loc
+}()
+
+func nextPacificMidnight(now time.Time) time.Time {
+	nowPT := now.In(pacificLoc)
+	return time.Date(nowPT.Year(), nowPT.Month(), nowPT.Day()+1, 0, 0, 0, 0, pacificLoc).UTC()
+}
+
 // renderAIStudioSection renders the AI Studio API quota track on the unified single screen.
 func renderAIStudioSection(buf *strings.Builder, ordered []modelOrder, pName string, port int, budget layoutBudget, scrollOffset int, focused bool, showFocusMarker bool, now time.Time) {
 	if len(ordered) == 0 {
@@ -815,12 +830,19 @@ func renderAIStudioSection(buf *strings.Builder, ordered []modelOrder, pName str
 
 	totRPM, totTPM, totRPD := 0, 0, 0
 	totPrompt, totOutput, totCached := 0, 0, 0
+	peakRPM, peakTPM := 0, 0
 	var samples []stats.RequestSample
 	for _, o := range ordered {
 		m := o.m
 		totRPM += m.RPM
 		totTPM += m.TPM
 		totRPD += m.RPD
+		if m.PeakRPM > peakRPM {
+			peakRPM = m.PeakRPM
+		}
+		if m.PeakTPM > peakTPM {
+			peakTPM = m.PeakTPM
+		}
 		totPrompt += m.PromptTokens
 		totOutput += m.OutputTokens
 		totCached += m.CachedTokens
@@ -839,19 +861,27 @@ func renderAIStudioSection(buf *strings.Builder, ordered []modelOrder, pName str
 	if showFocusMarker && focused {
 		prefix = "▸"
 	}
-	leftHead := prefix + "AI STUDIO API (00:00 PT)"
+	ptReset := formatResetCountdown(nextPacificMidnight(now), now)
+	leftHead := fmt.Sprintf("%sAI STUDIO API (RPD resets %s)", prefix, ptReset)
 	rightHead := fmt.Sprintf("%d RPM · %s TPM · %s RPD · %d%% cache", totRPM, FormatCount(totTPM), FormatCount(totRPD), cachePct)
-	if scrollTag != "" && budget.tier == tierCompact {
-		rightHead = fmt.Sprintf("%d RPM · %s TPM · %s", totRPM, FormatCount(totTPM), scrollTag)
+	if budget.tier == tierCompact {
+		leftHead = fmt.Sprintf("%sAI STUDIO API (PT %s)", prefix, strings.ReplaceAll(ptReset, " ", ""))
+		if scrollTag != "" {
+			rightHead = fmt.Sprintf("%d RPM · %s TPM · %s", totRPM, FormatCount(totTPM), scrollTag)
+		}
 	}
 	writeLine(buf, FormatRowSplit(leftHead, rightHead, 76))
 
 	if budget.tier >= tierStandard {
 		spark := RenderSparklineAt(samples, 10, now)
-		subLeft := fmt.Sprintf(" Activity %s (5m)  │  In: %s  Out: %s", spark, FormatCount(totPrompt), FormatCount(totOutput))
+		subLeft := fmt.Sprintf(" Activity %s (5m) │ Peak: %d RPM / %s TPM", spark, peakRPM, FormatCount(peakTPM))
 		subRight := scrollTag
 		if subRight == "" {
-			subRight = fmt.Sprintf("%d model(s)", len(ordered))
+			if len(ordered) == 1 {
+				subRight = "1 model"
+			} else {
+				subRight = fmt.Sprintf("%d models", len(ordered))
+			}
 		}
 		writeLine(buf, FormatRowSplit(subLeft, subRight, 76))
 	}
@@ -895,16 +925,29 @@ func renderAIStudioSection(buf *strings.Builder, ordered []modelOrder, pName str
 				bLabel, bCur, bLim, bPct = "RPD", m.RPD, lim.RPD, rpdPct
 			}
 			rpmLeft := max(0, lim.RPM-m.RPM)
-			seenStr := formatAgeShort(now.Sub(m.LastSeen))
-			barLine := fmt.Sprintf("   ↳ %s %s %3d%%  │  RPM left: %d  │  Seen: %s",
-				bLabel, RenderBar(bCur, bLim, 20), bPct, rpmLeft, seenStr)
+			barLine := fmt.Sprintf("   ↳ %s %s %3d%%  │  RPM left: %d  │  In: %s Out: %s",
+				bLabel, RenderBar(bCur, bLim, 16), bPct, rpmLeft, FormatCount(m.PromptTokens), FormatCount(m.OutputTokens))
 			writeLine(buf, TruncateVisible(barLine, 76))
 		}
 	}
 }
 
+func formatResetCountdown(nextReset, now time.Time) string {
+	d := nextReset.Sub(now)
+	if d < 0 {
+		d = 0
+	}
+	days := int(d / (24 * time.Hour))
+	hours := int((d % (24 * time.Hour)) / time.Hour)
+	if days > 0 {
+		return fmt.Sprintf("%dd %dh", days, hours)
+	}
+	mins := int((d % time.Hour) / time.Minute)
+	return fmt.Sprintf("%dh %dm", hours, mins)
+}
+
 // renderAntigravitySection renders the observed Antigravity 5h/7d usage track on the unified single screen.
-func renderAntigravitySection(buf *strings.Builder, ordered []modelOrder, budget layoutBudget, scrollOffset int, focused bool, showFocusMarker bool, now time.Time) {
+func renderAntigravitySection(buf *strings.Builder, snap stats.DashboardSnapshot, ordered []modelOrder, budget layoutBudget, scrollOffset int, focused bool, showFocusMarker bool, now time.Time) {
 	if len(ordered) == 0 {
 		writeLine(buf, " ANTIGRAVITY · no current activity (passive local transcript watcher)")
 		return
@@ -912,7 +955,6 @@ func renderAntigravitySection(buf *strings.Builder, ordered []modelOrder, budget
 
 	turns5h, tok5h, prompt5h, cached5h := 0, 0, 0, 0
 	turns7d, tok7d, prompt7d, cached7d := 0, 0, 0, 0
-	var samples []stats.RequestSample
 	for _, o := range ordered {
 		m := o.m
 		turns5h += m.Window5hTurns
@@ -923,7 +965,6 @@ func renderAntigravitySection(buf *strings.Builder, ordered []modelOrder, budget
 		tok7d += m.Window7dTokens
 		prompt7d += m.Window7dPrompt
 		cached7d += m.Window7dCached
-		samples = append(samples, m.History5m...)
 	}
 	dispPrompt, dispCached := prompt5h, cached5h
 	if dispPrompt == 0 {
@@ -942,16 +983,34 @@ func renderAntigravitySection(buf *strings.Builder, ordered []modelOrder, budget
 	if showFocusMarker && focused {
 		prefix = "▸"
 	}
+	weekLabel := "7d"
+	if snap.AntigravityAnchored {
+		weekLabel = "wk"
+	}
 	leftHead := prefix + "ANTIGRAVITY (Separate Quota)"
-	rightHead := fmt.Sprintf("5h: %dt %s │ 7d: %dt %s │ %d%% cache", turns5h, FormatCount(tok5h), turns7d, FormatCount(tok7d), cachePct)
+	rightHead := fmt.Sprintf("5h: %dt %s │ %s: %dt %s │ %d%% cache", turns5h, FormatCount(tok5h), weekLabel, turns7d, FormatCount(tok7d), cachePct)
 	if scrollTag != "" && budget.tier == tierCompact {
-		rightHead = fmt.Sprintf("5h:%s 7d:%s %s", FormatCount(tok5h), FormatCount(tok7d), scrollTag)
+		rightHead = fmt.Sprintf("5h:%s %s:%s %s", FormatCount(tok5h), weekLabel, FormatCount(tok7d), scrollTag)
 	}
 	writeLine(buf, FormatRowSplit(leftHead, rightHead, 76))
 
 	if budget.tier >= tierStandard {
-		spark := RenderSparklineAt(samples, 10, now)
-		subLeft := fmt.Sprintf(" Activity %s (5m)  │  Official %%: /usage (CLI) or Settings > Usage", spark)
+		sharePct := 0
+		if tok7d > 0 && tok5h > 0 {
+			sharePct = min(100, max(0, int(float64(tok5h)/float64(tok7d)*100)))
+		}
+		bar := RenderBar(tok5h, max(1, tok7d), 10)
+		var parts []string
+		parts = append(parts, fmt.Sprintf(" 5h/wk %s %3d%%", bar, sharePct))
+		if !snap.Antigravity5hRolloff.IsZero() && snap.Antigravity5hRolloff.After(now) {
+			parts = append(parts, "5h rolloff "+formatResetCountdown(snap.Antigravity5hRolloff, now))
+		}
+		if snap.AntigravityAnchored && !snap.AntigravityNextReset.IsZero() {
+			parts = append(parts, "Wk resets "+formatResetCountdown(snap.AntigravityNextReset, now))
+		} else {
+			parts = append(parts, "7d rolling (/usage)")
+		}
+		subLeft := strings.Join(parts, " │ ")
 		subRight := scrollTag
 		writeLine(buf, FormatRowSplit(subLeft, subRight, 76))
 	}
@@ -991,14 +1050,14 @@ func renderHealthAndFooter(buf *strings.Builder, snap stats.DashboardSnapshot, e
 	}
 
 	if expandHealth {
-		writeLine(buf, TruncateVisible(fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ %d 5xx │ Last: %s",
-			snap.Total2xx, snap.Total4xx, snap.Total429, snap.Total5xx, lastIssueStr), 76))
+		writeLine(buf, TruncateVisible(fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ %d 5xx",
+			snap.Total2xx, snap.Total4xx, snap.Total429, snap.Total5xx), 76))
 		if snap.Total429 > 0 && !snap.Last429Time.IsZero() && now.Sub(snap.Last429Time) < 5*time.Minute {
 			writeLine(buf, TruncateVisible(" 🛑 429 Quotas: "+config.URLCloudQuotas, 76))
 		} else if snap.HasDeprecatedModels {
-			writeLine(buf, TruncateVisible(" ⚠️ Deprecated models: "+formatDeprecatedModelsSummary(snap.DeprecatedModels), 76))
+			writeLine(buf, TruncateVisible(" ! Deprecated models: "+formatDeprecatedModelsSummary(snap.DeprecatedModels), 76))
 		} else {
-			writeLine(buf, TruncateVisible(" ⚠️ Last Error: "+lastIssueStr, 76))
+			writeLine(buf, TruncateVisible(" ! Last Error: "+lastIssueStr, 76))
 		}
 	} else {
 		var healthLine string
@@ -1018,7 +1077,7 @@ func renderHealthAndFooter(buf *strings.Builder, snap stats.DashboardSnapshot, e
 		writeLine(buf, TruncateVisible(healthLine, 76))
 	}
 
-	buf.WriteString(" [q] Quit  [Space] Pause  [p] Profile  [s] Sort  [v] View  [l] Info  [h]?")
+	buf.WriteString(" [q] Quit [Space] Pause [p] Profile [s] Sort [v] View [l] Quotas [h] Help")
 }
 
 // RenderActiveDashboard formats the unified single-screen dashboard displaying both
@@ -1068,7 +1127,7 @@ func RenderActiveDashboard(snap stats.DashboardSnapshot, view ViewSnapshot, port
 	renderCompactHeader(&buf, pName, uptimeStr, statusLabel, port, snap.TargetHost, view.Density)
 	renderAIStudioSection(&buf, proxyOrdered, pName, port, budget, view.AIStudioScroll, view.FocusSection == SectionAIStudio, showFocusMarker, now)
 	writeLine(&buf, sectionDivider)
-	renderAntigravitySection(&buf, agyOrdered, budget, view.AntigravityScroll, view.FocusSection == SectionAntigravity, showFocusMarker, now)
+	renderAntigravitySection(&buf, snap, agyOrdered, budget, view.AntigravityScroll, view.FocusSection == SectionAntigravity, showFocusMarker, now)
 	renderHealthAndFooter(&buf, snap, budget.expandHealth, now)
 
 	res := buf.String()

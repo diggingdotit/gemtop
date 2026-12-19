@@ -176,7 +176,7 @@ func TestTerminalHeightResponsiveLayout(t *testing.T) {
 
 	// 1. In standard 24-line compact mode (h = 24): all 3 models fit without scrolling.
 	dash24 := RenderActiveDashboard(snap, view, 8080, 24, now)
-	if !strings.Contains(dash24, "AI STUDIO API (00:00 PT)") {
+	if !strings.Contains(dash24, "AI STUDIO API (PT ") {
 		t.Errorf("expected AI STUDIO API header for h=24, got: %s", dash24)
 	}
 	if !strings.Contains(dash24, "gemini-3.8-flash") || !strings.Contains(dash24, "gemini-3.1-pro") || !strings.Contains(dash24, "gemini-3.5-flash") {
@@ -832,21 +832,21 @@ func TestRenderConfiguredTargetHost(t *testing.T) {
 	}
 }
 
-func TestSingleScreenAdaptiveDashboard(t *testing.T) {
-	now := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
-
-	assertGeometry := func(t *testing.T, label, screen string, maxLines int) {
-		t.Helper()
-		lines := strings.Split(screen, "\n")
-		if maxLines > 0 && len(lines) > maxLines {
-			t.Errorf("[%s] exceeded %d lines: got %d\n%s", label, maxLines, len(lines), screen)
-		}
-		for i, line := range lines {
-			if vw := VisibleWidth(line); vw > 76 {
-				t.Errorf("[%s:line %d] exceeded 76 cols (width=%d): %q", label, i+1, vw, StripAnsi(line))
-			}
+func assertGeometry(t *testing.T, label, screen string, maxLines int) {
+	t.Helper()
+	lines := strings.Split(screen, "\n")
+	if maxLines > 0 && len(lines) > maxLines {
+		t.Errorf("[%s] exceeded %d lines: got %d\n%s", label, maxLines, len(lines), screen)
+	}
+	for i, line := range lines {
+		if vw := VisibleWidth(line); vw > 76 {
+			t.Errorf("[%s:line %d] exceeded 76 cols (width=%d): %q", label, i+1, vw, StripAnsi(line))
 		}
 	}
+}
+
+func TestSingleScreenAdaptiveDashboard(t *testing.T) {
+	now := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
 
 	// 1. Antigravity-only: idle AI Studio collapses to 1 line, and Antigravity dynamically displays >3 models on 24 lines.
 	agyOnly := stats.NewGatewayState("paid", false, nil, 4)
@@ -886,7 +886,7 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 	// 2a. Compact (h=24): both sections visible on one screen, isolated metrics.
 	out24 := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 24, now)
 	assertGeometry(t, "BothActive(h=24)", out24, 24)
-	for _, want := range []string{"AI STUDIO API (00:00 PT)", "1 RPM · 600 TPM", "gemini-4-neon", "ANTIGRAVITY (Separate Quota)", "5h: 1t 2k", "gemini-4-carbon-medium"} {
+	for _, want := range []string{"AI STUDIO API (PT 7h0m)", "1 RPM · 600 TPM", "gemini-4-neon", "ANTIGRAVITY (Separate Quota)", "5h: 1t 2k", "gemini-4-carbon-medium"} {
 		if !strings.Contains(out24, want) {
 			t.Errorf("expected %q on unified h=24 screen, got:\n%s", want, out24)
 		}
@@ -1007,9 +1007,48 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 	// 6. Quota explainer overlay fits <= 24 lines, 76 cols, and documents separate quotas + 5h/weekly + BYOK.
 	quota := RenderQuotaOverlay()
 	assertGeometry(t, "QuotaOverlayExplainer", quota, 24)
-	for _, needle := range []string{"AI STUDIO API", "NO weekly quota", "5-hour rolling refill", "BYOK", "/usage"} {
+	for _, needle := range []string{"AI STUDIO API", "NO weekly quota", "5-hour rolling refill", "BYOK", "/usage", "antigravity_week_start"} {
 		if !strings.Contains(quota, needle) {
 			t.Errorf("expected %q in RenderQuotaOverlay, got:\n%s", needle, quota)
 		}
+	}
+}
+
+func TestRenderAntigravityWeeklyAnchorCountdownAndTip(t *testing.T) {
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	state := stats.NewGatewayState("paid", false, nil, 4)
+	state.SetClock(func() time.Time { return now })
+	state.SetSources([]string{"Proxy", "Antigravity"})
+	state.RecordCompletionWithSource("antigravity", "gemini-4-hydrogen", 200, stats.UsageMetadata{
+		PromptTokenCount: 250, CandidatesTokenCount: 50, TotalTokenCount: 300,
+	}, true, 0, "")
+
+	view := NewViewState("tokens").Snapshot()
+
+	// 1. Unset anchor: Standard (h=30) shows non-blocking inline tip; Compact (h=24) stays <=24 lines.
+	outUnset30 := RenderActiveDashboard(state.DashboardView(now), view, 8080, 30, now)
+	assertGeometry(t, "AgyUnset(h=30)", outUnset30, 30)
+	if !strings.Contains(outUnset30, "7d rolling (/usage)") || !strings.Contains(outUnset30, "5h rolloff 5h 0m") {
+		t.Errorf("expected 7d rolling + 5h rolloff when anchor unset:\n%s", outUnset30)
+	}
+	outUnset24 := RenderActiveDashboard(state.DashboardView(now), view, 8080, 24, now)
+	assertGeometry(t, "AgyUnset(h=24)", outUnset24, 24)
+
+	// 2. Anchored (Thu 14:00 UTC -> next reset Thu 17 Dec 14:00 UTC = 6d 4h away).
+	anchor, err := config.ParseAntigravityWeekStart("Thu 14:00 UTC")
+	if err != nil {
+		t.Fatalf("ParseAntigravityWeekStart error: %v", err)
+	}
+	state.SetAntigravityAnchor(anchor)
+
+	outAnchored30 := RenderActiveDashboard(state.DashboardView(now), view, 8080, 30, now)
+	assertGeometry(t, "AgyAnchored(h=30)", outAnchored30, 30)
+	if !strings.Contains(outAnchored30, "Wk resets 6d 4h") || !strings.Contains(outAnchored30, "5h rolloff 5h 0m") || !strings.Contains(outAnchored30, "wk: 1t") {
+		t.Errorf("expected 'Wk resets 6d 4h', '5h rolloff 5h 0m', and 'wk: 1t' when anchored:\n%s", outAnchored30)
+	}
+	outAnchored24 := RenderActiveDashboard(state.DashboardView(now), view, 8080, 24, now)
+	assertGeometry(t, "AgyAnchored(h=24)", outAnchored24, 24)
+	if !strings.Contains(outAnchored24, "wk: 1t") {
+		t.Errorf("expected 'wk: 1t' in compact anchored header:\n%s", outAnchored24)
 	}
 }
