@@ -331,14 +331,12 @@ func main() {
 	}
 
 	// Load unified hybrid configuration (Embedded Defaults + ~/.gemtop.json overlay)
-	cfg, cfgErr := config.LoadAppConfig(*flagConfigFile)
+	catalog, cfgErr := config.LoadCatalog(*flagConfigFile)
 	if cfgErr != nil {
 		log.Printf("Warning: failed to load config: %v", cfgErr)
-		var defaultCfg config.AppConfig
-		_ = json.Unmarshal([]byte(config.DefaultConfigJSON), &defaultCfg)
-		cfg = &defaultCfg
-		config.SetCurrentAppConfig(*cfg)
+		catalog = config.NewDefaultCatalog()
 	}
+	cfg := catalog.AppConfig()
 
 	// Apply CLI flag overrides over config file settings (standard precedence)
 	port := cfg.Port
@@ -422,10 +420,9 @@ func main() {
 		targetStr = "https://generativelanguage.googleapis.com"
 	}
 
-	config.InitProfiles()
-	config.LoadCustomProfiles(*flagProfilesFile)
-	config.ApplyOverride(activeProfile, *flagOverride)
-	driftDetected, driftLegacyModels, driftBaselineMajor := config.GetDriftStatus()
+	catalog.LoadCustomProfiles(*flagProfilesFile)
+	catalog.ApplyOverride(activeProfile, *flagOverride)
+	driftDetected, driftLegacyModels, driftBaselineMajor := catalog.DriftStatus()
 
 	// Multi-instance state isolation: defaults to ~/.gemtop-state.json (or ~/.gemtop-state-<port>.json for non-default ports)
 	stateFilePath := config.ResolveStateFilePath(*flagStateFile, port)
@@ -436,11 +433,13 @@ func main() {
 	}
 
 	gatewayState := stats.NewGatewayState(activeProfile, driftDetected, driftLegacyModels, driftBaselineMajor)
+	gatewayState.SetCatalog(catalog)
 	if cfg.AntigravityWeekStart != "" {
 		anchor, err := config.ParseAntigravityWeekStart(cfg.AntigravityWeekStart)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: ignoring invalid antigravity_week_start (%v); using rolling 7d window\n", err)
 		} else if anchor.Set {
+			catalog.SetWeeklyAnchor(anchor)
 			gatewayState.SetAntigravityAnchor(anchor)
 		}
 	}
@@ -473,7 +472,7 @@ func main() {
 
 	if *flagPlain {
 		gatewayState.OnCompletion = func(model string, statusCode int, _ stats.UsageMetadata, _ bool) {
-			tui.PrintPlainLog(gatewayState, model, statusCode)
+			tui.PrintPlainLog(gatewayState, catalog, model, statusCode)
 		}
 	}
 
@@ -507,7 +506,7 @@ func main() {
 		timeoutSec = *flagTimeout
 	}
 
-	proxyHandler := proxy.NewGatewayReverseProxy(targetURL, time.Duration(timeoutSec)*time.Second, gatewayState, config.GetProfileAPIKey)
+	proxyHandler := proxy.NewGatewayReverseProxy(targetURL, time.Duration(timeoutSec)*time.Second, gatewayState, catalog)
 
 	handler := newGatewayHandler(proxyHandler, cfg.AllowedHosts, gatewayState, port)
 
@@ -587,7 +586,7 @@ func main() {
 			defer terminal.RestoreTerminal()
 			defer terminal.RecoverWithTerminalRestore("main loop", nil)
 			fmt.Print("\033[?1049h\033[?25l") // Enter alternate screen buffer and hide cursor.
-			go tui.HandleKeypresses(gatewayState, viewState, cancel, triggerRender)
+			go tui.HandleKeypresses(gatewayState, viewState, catalog, cancel, triggerRender)
 		}
 	}
 
@@ -630,9 +629,9 @@ func main() {
 			dashSnap := gatewayState.DashboardView(now)
 			hasQuotas := dashSnap.AntigravityQuotas.Available && len(dashSnap.AntigravityQuotas.Groups) > 0
 			if len(dashSnap.ProxyModels) == 0 && len(dashSnap.AntigravityModels) == 0 && len(dashSnap.Models) == 0 && !hasQuotas {
-				output = tui.RenderEmptyState(dashSnap, port)
+				output = tui.RenderEmptyState(dashSnap, catalog, port)
 			} else {
-				output = tui.RenderActiveDashboard(dashSnap, vs, port, h, now)
+				output = tui.RenderActiveDashboard(dashSnap, vs, catalog, port, h, now)
 			}
 		}
 

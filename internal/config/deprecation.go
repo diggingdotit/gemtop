@@ -162,16 +162,19 @@ func EvaluateModelDeprecation(modelName string, activeDefaults map[string]Profil
 	return evaluateDeprecationWithBaseline(modelName, buildDeprecationBaseline(activeDefaults))
 }
 
-// ModelDeprecationInfo reports whether modelName is deprecated or legacy against gemtop's
+// ModelDeprecationInfo reports whether modelName is deprecated or legacy against the catalog's
 // embedded active baseline and returns any recommended replacement model ID.
-func ModelDeprecationInfo(modelName string) (deprecated bool, replacement string) {
-	return evaluateDeprecationWithBaseline(modelName, embeddedDepBaseline)
+func (c *Catalog) ModelDeprecationInfo(modelName string) (deprecated bool, replacement string) {
+	c.mu.RLock()
+	baseline := c.embeddedDepBaseline
+	c.mu.RUnlock()
+	return evaluateDeprecationWithBaseline(modelName, baseline)
 }
 
-// IsModelDeprecated reports whether modelName is deprecated or legacy against gemtop's
+// IsModelDeprecated reports whether modelName is deprecated or legacy against the catalog's
 // embedded active baseline.
-func IsModelDeprecated(modelName string) bool {
-	dep, _ := ModelDeprecationInfo(modelName)
+func (c *Catalog) IsModelDeprecated(modelName string) bool {
+	dep, _ := c.ModelDeprecationInfo(modelName)
 	return dep
 }
 
@@ -187,8 +190,8 @@ func computeMaxMajor(profs map[string]Profile) int {
 	return maxMaj
 }
 
-func recomputeDriftLocked(profs map[string]Profile) {
-	driftBaselineMajor = computeMaxMajor(embeddedDefaultProfiles)
+func (c *Catalog) recomputeDriftLocked(profs map[string]Profile) {
+	c.driftBaselineMajor = computeMaxMajor(c.embeddedDefaultProfiles)
 	seen := make(map[string]bool)
 	var offending []string
 	for _, prof := range profs {
@@ -197,24 +200,24 @@ func recomputeDriftLocked(profs map[string]Profile) {
 			if norm == "" || seen[norm] {
 				continue
 			}
-			if dep, _ := evaluateDeprecationWithBaseline(norm, embeddedDepBaseline); dep {
+			if dep, _ := evaluateDeprecationWithBaseline(norm, c.embeddedDepBaseline); dep {
 				seen[norm] = true
 				offending = append(offending, norm)
 			}
 		}
 	}
 	sort.Strings(offending)
-	driftDetected = len(offending) > 0
-	driftLegacyModels = offending
+	c.driftDetected = len(offending) > 0
+	c.driftLegacyModels = offending
 }
 
-// GetDriftStatus returns thread-safe, deterministically sorted model drift/deprecation findings.
-func GetDriftStatus() (detected bool, legacyModels []string, baselineMajor int) {
-	profilesLock.RLock()
-	defer profilesLock.RUnlock()
+// DriftStatus returns thread-safe, deterministically sorted model drift/deprecation findings.
+func (c *Catalog) DriftStatus() (detected bool, legacyModels []string, baselineMajor int) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	var cp []string
-	if len(driftLegacyModels) > 0 {
-		cp = append([]string(nil), driftLegacyModels...)
+	if len(c.driftLegacyModels) > 0 {
+		cp = append([]string(nil), c.driftLegacyModels...)
 	}
-	return driftDetected, cp, driftBaselineMajor
+	return c.driftDetected, cp, c.driftBaselineMajor
 }

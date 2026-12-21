@@ -36,13 +36,19 @@ const (
 
 var keySanitizer = regexp.MustCompile(`(?i)([?&](?:key|api_key|apikey|access_token)=)[^&\s#]*`)
 
-// NewGatewayReverseProxy constructs a configured httputil.ReverseProxy using the Go 1.22+ Rewrite hook.
-func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *stats.GatewayState, keyProvider ...func(profile string) string) *httputil.ReverseProxy {
-	var getKey func(profile string) string
-	if len(keyProvider) > 0 {
-		getKey = keyProvider[0]
-	}
+// KeyProvider resolves an optional fallback API key for the active profile.
+type KeyProvider interface {
+	ProfileAPIKey(profileName string) string
+}
 
+// KeyProviderFunc adapts a function to KeyProvider.
+type KeyProviderFunc func(profileName string) string
+
+// ProfileAPIKey calls f(profileName).
+func (f KeyProviderFunc) ProfileAPIKey(profileName string) string { return f(profileName) }
+
+// NewGatewayReverseProxy constructs a configured httputil.ReverseProxy using the Go 1.22+ Rewrite hook.
+func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *stats.GatewayState, keyProvider KeyProvider) *httputil.ReverseProxy {
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(targetURL)
@@ -56,8 +62,8 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *st
 					activeProfile := state.ActiveProfile()
 
 					keyToInject := ""
-					if getKey != nil {
-						keyToInject = getKey(activeProfile)
+					if keyProvider != nil {
+						keyToInject = keyProvider.ProfileAPIKey(activeProfile)
 					}
 					if keyToInject == "" {
 						keyToInject = os.Getenv("GEMINI_API_KEY")

@@ -149,12 +149,20 @@ type GatewayState struct {
 	OnClear              func()
 
 	nowFn              func() time.Time
+	catalog            PricingAndDeprecationCatalog
 	antigravityBuckets map[hourlyKey]*HourlyBucket
 	antigravityAnchor  config.WeeklyAnchor
 	antigravityQuotas  AntigravityQuotaSnapshot
 	configDeprecated   []string
 	configCaptured     bool
 	liveDeprecated     map[string]bool
+}
+
+// PricingAndDeprecationCatalog provides model deprecation and USD pricing lookups
+// for GatewayState without coupling stats to package-level config globals.
+type PricingAndDeprecationCatalog interface {
+	IsModelDeprecated(modelName string) bool
+	EstimateTokenCostUSD(profileName, modelName string, uncachedPrompt, cachedPrompt, outputIncludingThoughts int) (spendUSD, savedUSD float64)
 }
 
 // ModelView is an immutable per-model telemetry snapshot used by TUI renderers.
@@ -361,9 +369,28 @@ func NewGatewayState(profile string, driftDetected bool, driftLegacyModels []str
 		DeprecatedModels:     cleanDep,
 		BaselineMajorVersion: driftBaselineMajor,
 		nowFn:                time.Now,
+		catalog:              config.NewDefaultCatalog(),
 		configDeprecated:     cfgDep,
 		configCaptured:       true,
 	}
+}
+
+// SetCatalog injects an explicit PricingAndDeprecationCatalog (such as *config.Catalog) into GatewayState.
+func (s *GatewayState) SetCatalog(cat PricingAndDeprecationCatalog) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cat == nil {
+		s.catalog = config.NewDefaultCatalog()
+		return
+	}
+	s.catalog = cat
+}
+
+func (s *GatewayState) catalogLocked() PricingAndDeprecationCatalog {
+	if s.catalog != nil {
+		return s.catalog
+	}
+	return config.NewDefaultCatalog()
 }
 
 // SetClock overrides the clock used by GatewayState (primarily for deterministic testing).
@@ -513,7 +540,7 @@ func (s *GatewayState) flagModelIfDeprecatedLocked(modelName string) {
 	if norm == "" || norm == config.ModelIDSystemOrMeta || !config.IsValidModelID(norm) {
 		return
 	}
-	if !config.IsModelDeprecated(norm) {
+	if !s.catalogLocked().IsModelDeprecated(norm) {
 		return
 	}
 	if s.liveDeprecated == nil {
@@ -790,7 +817,7 @@ func (s *GatewayState) RecordCompletionWithSource(source, modelName string, stat
 		}
 		tokensAdded = total
 		uncachedPrompt := max(0, prompt-cached)
-		reqSpendUSD, reqSavedUSD = config.EstimateTokenCostUSD(s.CurrentProfile, cleanModel, uncachedPrompt, cached, output)
+		reqSpendUSD, reqSavedUSD = s.catalogLocked().EstimateTokenCostUSD(s.CurrentProfile, cleanModel, uncachedPrompt, cached, output)
 	}
 
 	if shouldTrackModelInActiveView(statusCode, zeroQuota) {
@@ -923,9 +950,12 @@ func (s *GatewayState) recalculateWindowsLocked(now time.Time) {
 	recalculateModelMap(s.AntigravityModels, now)
 }
 
-func cloneModelViews(src map[string]*ModelStats, activeProfile string) []ModelView {
+func cloneModelViews(src map[string]*ModelStats, activeProfile string, cat PricingAndDeprecationCatalog) []ModelView {
 	if len(src) == 0 {
 		return nil
+	}
+	if cat == nil {
+		cat = config.NewDefaultCatalog()
 	}
 	isFree := strings.EqualFold(strings.TrimSpace(activeProfile), "free")
 	out := make([]ModelView, 0, len(src))
@@ -943,14 +973,14 @@ func cloneModelViews(src map[string]*ModelStats, activeProfile string) []ModelVi
 			spend10m = 0
 			costPerHr = 0
 			uncached := max(0, m.PromptTokens-m.CachedTokens)
-			_, savedUSD = config.EstimateTokenCostUSD("free", m.Name, uncached, m.CachedTokens, m.OutputTokens)
+			_, savedUSD = cat.EstimateTokenCostUSD("free", m.Name, uncached, m.CachedTokens, m.OutputTokens)
 		} else if spendUSD == 0 && m.TotalTokens > 0 {
 			// Restored same-day DiskState or synthetic test structs may lack cached spend fields.
 			uncached := max(0, m.PromptTokens-m.CachedTokens)
 			if m.PromptTokens == 0 && m.OutputTokens == 0 {
 				uncached = m.TotalTokens
 			}
-			spendUSD, savedUSD = config.EstimateTokenCostUSD(activeProfile, m.Name, uncached, m.CachedTokens, m.OutputTokens)
+			spendUSD, savedUSD = cat.EstimateTokenCostUSD(activeProfile, m.Name, uncached, m.CachedTokens, m.OutputTokens)
 		}
 		out = append(out, ModelView{
 			Name:                m.Name,
@@ -1048,7 +1078,7 @@ func (s *GatewayState) buildAntigravityModelViewsLocked(now time.Time) ([]ModelV
 	}
 
 	byModel := make(map[string]*ModelView, len(s.AntigravityModels))
-	for _, mv := range cloneModelViews(s.AntigravityModels, s.CurrentProfile) {
+	for _, mv := range cloneModelViews(s.AntigravityModels, s.CurrentProfile, s.catalogLocked()) {
 		mvCopy := mv
 		byModel[mv.Name] = &mvCopy
 	}
@@ -1237,11 +1267,12 @@ func (s *GatewayState) DashboardView(now time.Time) DashboardSnapshot {
 		sourcesCopy = append([]string(nil), s.Sources...)
 	}
 
-	allModels := cloneModelViews(s.Models, s.CurrentProfile)
-	proxyModels := cloneModelViews(s.ProxyModels, s.CurrentProfile)
+	cat := s.catalogLocked()
+	allModels := cloneModelViews(s.Models, s.CurrentProfile, cat)
+	proxyModels := cloneModelViews(s.ProxyModels, s.CurrentProfile, cat)
 	agyModels, anchored, nextReset, rolloff5h := s.buildAntigravityModelViewsLocked(now)
 	if len(proxyModels) == 0 && len(agyModels) == 0 && len(allModels) > 0 {
-		proxyModels = cloneModelViews(s.Models, s.CurrentProfile)
+		proxyModels = cloneModelViews(s.Models, s.CurrentProfile, cat)
 	}
 
 	var todaySpend, spend10m, cacheSaved, costPerHr float64
@@ -1281,11 +1312,11 @@ func (s *GatewayState) DashboardView(now time.Time) DashboardSnapshot {
 	}
 }
 
-func buildSourceSummary(models map[string]*ModelStats, activeProfile string) SourceSummary {
+func buildSourceSummary(models map[string]*ModelStats, activeProfile string, cat PricingAndDeprecationCatalog) SourceSummary {
 	summary := SourceSummary{
 		Models: make(map[string]ModelSnapshot, len(models)),
 	}
-	for _, mv := range cloneModelViews(models, activeProfile) {
+	for _, mv := range cloneModelViews(models, activeProfile, cat) {
 		summary.TotalRequests += mv.TotalReqs
 		summary.TotalTokens += mv.TotalTokens
 		summary.PromptTokens += mv.PromptTokens
@@ -1374,7 +1405,8 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 		Last429RetryIn:      retryRemainingSec,
 	}
 
-	for _, mv := range cloneModelViews(s.Models, s.CurrentProfile) {
+	cat := s.catalogLocked()
+	for _, mv := range cloneModelViews(s.Models, s.CurrentProfile, cat) {
 		snap.TotalRequests += mv.TotalReqs
 		snap.TotalTokens += mv.TotalTokens
 		snap.PromptTokens += mv.PromptTokens
@@ -1418,10 +1450,10 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 	if len(s.ProxyModels) > 0 || len(s.AntigravityModels) > 0 || len(s.antigravityBuckets) > 0 {
 		snap.SourcesBreakdown = make(map[string]SourceSummary, 2)
 		if len(s.ProxyModels) > 0 {
-			snap.SourcesBreakdown[config.SourceProxy] = buildSourceSummary(s.ProxyModels, s.CurrentProfile)
+			snap.SourcesBreakdown[config.SourceProxy] = buildSourceSummary(s.ProxyModels, s.CurrentProfile, cat)
 		}
 		if len(s.AntigravityModels) > 0 || len(s.antigravityBuckets) > 0 {
-			agySummary := buildSourceSummary(s.AntigravityModels, s.CurrentProfile)
+			agySummary := buildSourceSummary(s.AntigravityModels, s.CurrentProfile, cat)
 			agyViews, anchored, nextReset, rolloff5h := s.buildAntigravityModelViewsLocked(now)
 			for _, mv := range agyViews {
 				agySummary.Window5hTurns += mv.Window5hTurns

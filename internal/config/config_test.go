@@ -16,15 +16,14 @@ import (
 )
 
 func TestProfileOverrides(t *testing.T) {
-	cfg, err := LoadAppConfig("nonexistent-file.json")
+	t.Parallel()
+	cat, err := LoadCatalog("nonexistent-file.json")
 	if err != nil {
 		t.Fatalf("failed to load default config: %v", err)
 	}
-	SetCurrentAppConfig(*cfg)
-	InitProfiles()
-	ApplyOverride("paid", "gemini-3.8-flash:rpm=45,tpm=3000000,rpd=5000")
+	cat.ApplyOverride("paid", "gemini-3.8-flash:rpm=45,tpm=3000000,rpd=5000")
 
-	limits := GetLimitsForModel("paid", "gemini-3.8-flash")
+	limits := cat.LimitsForModel("paid", "gemini-3.8-flash")
 	if limits.RPM != 45 {
 		t.Errorf("expected RPM 45, got %d", limits.RPM)
 	}
@@ -37,10 +36,12 @@ func TestProfileOverrides(t *testing.T) {
 }
 
 func TestLoadAppConfigEmbeddedDefaults(t *testing.T) {
-	cfg, err := LoadAppConfig("/nonexistent/path/to/.gemtop.json")
+	t.Parallel()
+	cat, err := LoadCatalog("/nonexistent/path/to/.gemtop.json")
 	if err != nil {
 		t.Fatalf("unexpected error loading embedded config: %v", err)
 	}
+	cfg := cat.AppConfig()
 	if cfg.Port != 8080 {
 		t.Errorf("expected default port 8080, got %d", cfg.Port)
 	}
@@ -145,10 +146,11 @@ func TestLoadAppConfigUserFileOverlay(t *testing.T) {
 		t.Fatalf("failed to write test config file: %v", err)
 	}
 
-	cfg, err := LoadAppConfig(customPath)
+	cat, err := LoadCatalog(customPath)
 	if err != nil {
 		t.Fatalf("failed to load custom app config: %v", err)
 	}
+	cfg := cat.AppConfig()
 	if cfg.Port != 9090 {
 		t.Errorf("expected port 9090, got %d", cfg.Port)
 	}
@@ -198,7 +200,7 @@ func TestConfigurationDriftDetector(t *testing.T) {
 		t.Fatalf("failed to write legacy test config: %v", err)
 	}
 
-	_, err := LoadAppConfig(legacyConfigPath)
+	cat, err := LoadCatalog(legacyConfigPath)
 	if err != nil {
 		t.Fatalf("failed to load app config: %v", err)
 	}
@@ -209,7 +211,7 @@ func TestConfigurationDriftDetector(t *testing.T) {
 	}
 	wantBaseline := computeMaxMajor(defaultCfg.Profiles)
 
-	detected, legacyModels, baselineMajor := GetDriftStatus()
+	detected, legacyModels, baselineMajor := cat.DriftStatus()
 	if !detected {
 		t.Errorf("expected driftDetected to be true when legacy models are configured")
 	}
@@ -328,10 +330,11 @@ func TestSaveAppConfigNonDestructiveDrift(t *testing.T) {
 	}
 
 	// Verify embedded baseline defaults remain intact
-	loadedCfg, err := LoadAppConfig(configPath)
+	loadedCat, err := LoadCatalog(configPath)
 	if err != nil {
-		t.Fatalf("LoadAppConfig failed after save: %v", err)
+		t.Fatalf("LoadCatalog failed after save: %v", err)
 	}
+	loadedCfg := loadedCat.AppConfig()
 
 	var defaultCfg AppConfig
 	if err := json.Unmarshal([]byte(DefaultConfigJSON), &defaultCfg); err != nil {
@@ -339,7 +342,7 @@ func TestSaveAppConfigNonDestructiveDrift(t *testing.T) {
 	}
 	wantBaseline := computeMaxMajor(defaultCfg.Profiles)
 
-	_, _, driftBaselineMajor := GetDriftStatus()
+	_, _, driftBaselineMajor := loadedCat.DriftStatus()
 	if driftBaselineMajor != wantBaseline {
 		t.Errorf("expected driftBaselineMajor to remain %d, got %d", wantBaseline, driftBaselineMajor)
 	}
@@ -432,11 +435,13 @@ func TestExtractGeminiMajorVersion(t *testing.T) {
 }
 
 func TestTimeoutConfiguration(t *testing.T) {
+	t.Parallel()
 	// Test default embedded timeout is 60s
-	cfg, err := LoadAppConfig("/nonexistent/path")
+	cat, err := LoadCatalog("/nonexistent/path")
 	if err != nil {
 		t.Fatalf("failed to load embedded config: %v", err)
 	}
+	cfg := cat.AppConfig()
 	if cfg.TimeoutSeconds != 60 {
 		t.Errorf("expected default timeout 60s, got %d", cfg.TimeoutSeconds)
 	}
@@ -449,10 +454,11 @@ func TestTimeoutConfiguration(t *testing.T) {
 		t.Fatalf("failed to write custom config: %v", err)
 	}
 
-	customCfg, err := LoadAppConfig(customPath)
+	customCat, err := LoadCatalog(customPath)
 	if err != nil {
 		t.Fatalf("failed to load custom config: %v", err)
 	}
+	customCfg := customCat.AppConfig()
 	if customCfg.TimeoutSeconds != 120 {
 		t.Errorf("expected overridden timeout 120s, got %d", customCfg.TimeoutSeconds)
 	}
@@ -513,12 +519,8 @@ func TestResolveStateFilePath(t *testing.T) {
 }
 
 func TestGetProfileAPIKey(t *testing.T) {
-	SetCurrentAppConfig(AppConfig{})
-	InitProfiles()
-	t.Cleanup(func() {
-		SetCurrentAppConfig(AppConfig{})
-		InitProfiles()
-	})
+	t.Parallel()
+	cat := NewDefaultCatalog()
 
 	tmpDir := t.TempDir()
 	profilesPath := filepath.Join(tmpDir, "profiles.json")
@@ -537,28 +539,31 @@ func TestGetProfileAPIKey(t *testing.T) {
 		t.Fatalf("failed to write profiles file: %v", err)
 	}
 
-	LoadCustomProfiles(profilesPath)
+	cat.LoadCustomProfiles(profilesPath)
 
-	if got := GetProfileAPIKey("keyed"); got != "dummy-profile-secret" {
-		t.Errorf("GetProfileAPIKey(keyed) = %q; want %q", got, "dummy-profile-secret")
+	if got := cat.ProfileAPIKey("keyed"); got != "dummy-profile-secret" {
+		t.Errorf("ProfileAPIKey(keyed) = %q; want %q", got, "dummy-profile-secret")
 	}
-	if got := GetProfileAPIKey("keyless"); got != "" {
-		t.Errorf("GetProfileAPIKey(keyless) = %q; want empty string", got)
+	if got := cat.ProfileAPIKey("keyless"); got != "" {
+		t.Errorf("ProfileAPIKey(keyless) = %q; want empty string", got)
 	}
-	if got := GetProfileAPIKey("does-not-exist"); got != "" {
-		t.Errorf("GetProfileAPIKey(does-not-exist) = %q; want empty string", got)
+	if got := cat.ProfileAPIKey("does-not-exist"); got != "" {
+		t.Errorf("ProfileAPIKey(does-not-exist) = %q; want empty string", got)
 	}
 
 	// Verify top-level appConfig.APIKey fallback when profile lacks a dedicated key.
-	SetCurrentAppConfig(AppConfig{APIKey: "dummy-top-level-fallback"})
-	if got := GetProfileAPIKey("keyed"); got != "dummy-profile-secret" {
+	cfgWithKey := cat.AppConfig()
+	cfgWithKey.APIKey = "dummy-top-level-fallback"
+	cat.SetAppConfig(cfgWithKey)
+	cat.LoadCustomProfiles(profilesPath)
+	if got := cat.ProfileAPIKey("keyed"); got != "dummy-profile-secret" {
 		t.Errorf("profile key should take precedence over top-level key, got %q", got)
 	}
-	if got := GetProfileAPIKey("keyless"); got != "dummy-top-level-fallback" {
-		t.Errorf("GetProfileAPIKey(keyless) = %q; want dummy-top-level-fallback", got)
+	if got := cat.ProfileAPIKey("keyless"); got != "dummy-top-level-fallback" {
+		t.Errorf("ProfileAPIKey(keyless) = %q; want dummy-top-level-fallback", got)
 	}
-	if got := GetProfileAPIKey("does-not-exist"); got != "dummy-top-level-fallback" {
-		t.Errorf("GetProfileAPIKey(does-not-exist) = %q; want dummy-top-level-fallback", got)
+	if got := cat.ProfileAPIKey("does-not-exist"); got != "dummy-top-level-fallback" {
+		t.Errorf("ProfileAPIKey(does-not-exist) = %q; want dummy-top-level-fallback", got)
 	}
 
 	// Verify malformed ~/.gemtop.json returns a descriptive parse error rather than silently succeeding.
@@ -566,8 +571,8 @@ func TestGetProfileAPIKey(t *testing.T) {
 	if err := os.WriteFile(badConfigPath, []byte(`{"port": 8080,}`), 0600); err != nil {
 		t.Fatalf("failed to write malformed config: %v", err)
 	}
-	if _, err := LoadAppConfig(badConfigPath); err == nil {
-		t.Errorf("expected LoadAppConfig to return error on malformed JSON file")
+	if _, err := LoadCatalog(badConfigPath); err == nil {
+		t.Errorf("expected LoadCatalog to return error on malformed JSON file")
 	}
 }
 
@@ -663,8 +668,9 @@ func TestEvaluateModelDeprecationFutureSchemes(t *testing.T) {
 		{"gemini-2.5-pro", true, ""},
 		{"gemini-1.5-flash", true, ""},
 	}
+	cat := NewDefaultCatalog()
 	for _, tc := range embeddedCases {
-		dep, rep := ModelDeprecationInfo(tc.model)
+		dep, rep := cat.ModelDeprecationInfo(tc.model)
 		if dep != tc.wantDeprecated || rep != tc.wantReplacement {
 			t.Errorf("ModelDeprecationInfo(%q) = (%v, %q); want (%v, %q)",
 				tc.model, dep, rep, tc.wantDeprecated, tc.wantReplacement)
@@ -722,62 +728,50 @@ func TestEvaluateModelDeprecationFutureSchemes(t *testing.T) {
 }
 
 func TestGetLimitsForModelResolutionChain(t *testing.T) {
-	cfg, err := LoadAppConfig("/nonexistent/path/to/.gemtop.json")
+	t.Parallel()
+	cat, err := LoadCatalog("/nonexistent/path/to/.gemtop.json")
 	if err != nil {
-		t.Fatalf("LoadAppConfig failed: %v", err)
+		t.Fatalf("LoadCatalog failed: %v", err)
 	}
-	SetCurrentAppConfig(*cfg)
-	InitProfiles()
-	t.Cleanup(func() {
-		cleanCfg, _ := LoadAppConfig("/nonexistent/path/to/.gemtop.json")
-		SetCurrentAppConfig(*cleanCfg)
-		InitProfiles()
-	})
 
 	// 1. Exact match with normalization.
-	if lim := GetLimitsForModel("paid", "models/GEMINI-4-CARBON"); lim.RPM != 360 || lim.TPM != 2000000 {
+	if lim := cat.LimitsForModel("paid", "models/GEMINI-4-CARBON"); lim.RPM != 360 || lim.TPM != 2000000 {
 		t.Errorf("normalized exact match failed: %+v", lim)
 	}
 
 	// 2. Snapshot <key>-* prefix match (and longest prefix tie-breaking).
-	if lim := GetLimitsForModel("free", "gemini-4-carbon-001"); lim.RPM != 2 || lim.TPM != 32000 || lim.RPD != 50 {
+	if lim := cat.LimitsForModel("free", "gemini-4-carbon-001"); lim.RPM != 2 || lim.TPM != 32000 || lim.RPD != 50 {
 		t.Errorf("expected gemini-4-carbon-001 to inherit gemini-4-carbon free limits, got %+v", lim)
 	}
-	ApplyOverride("paid", "gemini-5-flash:rpm=800,tpm=3000000,rpd=0")
-	ApplyOverride("paid", "gemini-5-flash-lite:rpm=2000,tpm=8000000,rpd=0")
-	if lim := GetLimitsForModel("paid", "gemini-5-flash-lite-preview-09"); lim.RPM != 2000 || lim.TPM != 8000000 {
+	cat.ApplyOverride("paid", "gemini-5-flash:rpm=800,tpm=3000000,rpd=0")
+	cat.ApplyOverride("paid", "gemini-5-flash-lite:rpm=2000,tpm=8000000,rpd=0")
+	if lim := cat.LimitsForModel("paid", "gemini-5-flash-lite-preview-09"); lim.RPM != 2000 || lim.TPM != 8000000 {
 		t.Errorf("expected longest prefix gemini-5-flash-lite to win, got %+v", lim)
 	}
 
 	// 3. Deprecated model Replacement limits (gemini-4-argon -> gemini-4-carbon).
-	if lim := GetLimitsForModel("paid", "gemini-4-argon"); lim.RPM != 360 || lim.TPM != 2000000 {
+	if lim := cat.LimitsForModel("paid", "gemini-4-argon"); lim.RPM != 360 || lim.TPM != 2000000 {
 		t.Errorf("expected deprecated gemini-4-argon paid limits from replacement gemini-4-carbon, got %+v", lim)
 	}
-	if lim := GetLimitsForModel("free", "gemini-4-argon-001"); lim.RPM != 2 || lim.TPM != 32000 || lim.RPD != 50 {
+	if lim := cat.LimitsForModel("free", "gemini-4-argon-001"); lim.RPM != 2 || lim.TPM != 32000 || lim.RPD != 50 {
 		t.Errorf("expected deprecated gemini-4-argon-001 free limits from replacement gemini-4-carbon, got %+v", lim)
 	}
 
 	// 4. Tier fallback for brand-new unlisted Gemini 5+ models.
-	if lim := GetLimitsForModel("paid", "gemini-5-ultra"); lim.RPM != 1000 || lim.TPM != 4000000 || lim.RPD != 0 {
+	if lim := cat.LimitsForModel("paid", "gemini-5-ultra"); lim.RPM != 1000 || lim.TPM != 4000000 || lim.RPD != 0 {
 		t.Errorf("expected paid tier fallback for unlisted gemini-5-ultra, got %+v", lim)
 	}
-	if lim := GetLimitsForModel("free", "gemini-5-ultra"); lim.RPM != 15 || lim.TPM != 1000000 || lim.RPD != 1500 {
+	if lim := cat.LimitsForModel("free", "gemini-5-ultra"); lim.RPM != 15 || lim.TPM != 1000000 || lim.RPD != 1500 {
 		t.Errorf("expected free tier fallback for unlisted gemini-5-ultra, got %+v", lim)
 	}
 }
 
 func TestApplyOverrideEdgeCasesDeepCopyAndDrift(t *testing.T) {
-	cfg, err := LoadAppConfig("/nonexistent/path/to/.gemtop.json")
+	t.Parallel()
+	cat, err := LoadCatalog("/nonexistent/path/to/.gemtop.json")
 	if err != nil {
-		t.Fatalf("LoadAppConfig failed: %v", err)
+		t.Fatalf("LoadCatalog failed: %v", err)
 	}
-	SetCurrentAppConfig(*cfg)
-	InitProfiles()
-	t.Cleanup(func() {
-		cleanCfg, _ := LoadAppConfig("/nonexistent/path/to/.gemtop.json")
-		SetCurrentAppConfig(*cleanCfg)
-		InitProfiles()
-	})
 
 	// 1. Custom profile with nil Models map in JSON must not panic on ApplyOverride.
 	tmpDir := t.TempDir()
@@ -785,28 +779,28 @@ func TestApplyOverrideEdgeCasesDeepCopyAndDrift(t *testing.T) {
 	if err := os.WriteFile(profilesPath, []byte(`{"nilprof": {"description": "Nil Models Map", "models": null}}`), 0600); err != nil {
 		t.Fatalf("failed to write custom profiles: %v", err)
 	}
-	LoadCustomProfiles(profilesPath)
-	ApplyOverride("nilprof", "gemini-5-pro:rpm=75")
-	if lim := GetLimitsForModel("nilprof", "gemini-5-pro"); lim.RPM != 75 || lim.TPM != 4000000 {
+	cat.LoadCustomProfiles(profilesPath)
+	cat.ApplyOverride("nilprof", "gemini-5-pro:rpm=75")
+	if lim := cat.LimitsForModel("nilprof", "gemini-5-pro"); lim.RPM != 75 || lim.TPM != 4000000 {
 		t.Errorf("expected partial override on nilprof to set RPM=75 and preserve baseline TPM=4000000, got %+v", lim)
 	}
 
 	// 2. Partial override on free tier unlisted Gemini 5+ model preserves free baseline TPM and RPD.
-	ApplyOverride("free", "gemini-5-pro:rpm=25")
-	if lim := GetLimitsForModel("free", "gemini-5-pro"); lim.RPM != 25 || lim.TPM != 1000000 || lim.RPD != 1500 {
+	cat.ApplyOverride("free", "gemini-5-pro:rpm=25")
+	if lim := cat.LimitsForModel("free", "gemini-5-pro"); lim.RPM != 25 || lim.TPM != 1000000 || lim.RPD != 1500 {
 		t.Errorf("expected partial free override to preserve TPM=1000000 and RPD=1500, got %+v", lim)
 	}
 
-	// 3. InitProfiles deep-copy guarantee: ApplyOverride must not mutate appConfig.Profiles.
-	appSnap := GetCurrentAppConfig()
+	// 3. Deep-copy guarantee: ApplyOverride must not mutate appConfig.Profiles.
+	appSnap := cat.AppConfig()
 	if _, mutated := appSnap.Profiles["free"].Models["gemini-5-pro"]; mutated {
 		t.Errorf("ApplyOverride mutated appConfig.Profiles map due to shallow copy")
 	}
 
 	// 4. Drift re-evaluation after LoadCustomProfiles and ApplyOverride with deterministic sorting.
-	InitProfiles()
-	if detected, models, _ := GetDriftStatus(); detected || len(models) != 0 {
-		t.Fatalf("expected clean drift status after InitProfiles, got detected=%v models=%v", detected, models)
+	freshCat := NewDefaultCatalog()
+	if detected, models, _ := freshCat.DriftStatus(); detected || len(models) != 0 {
+		t.Fatalf("expected clean drift status on fresh catalog, got detected=%v models=%v", detected, models)
 	}
 
 	legacyProfilesPath := filepath.Join(tmpDir, "legacy-profiles.json")
@@ -820,13 +814,13 @@ func TestApplyOverrideEdgeCasesDeepCopyAndDrift(t *testing.T) {
 	}`), 0600); err != nil {
 		t.Fatalf("failed to write legacy profiles: %v", err)
 	}
-	LoadCustomProfiles(legacyProfilesPath)
-	ApplyOverride("paid", "models/GEMINI-4-ARGON:rpm=10")
+	freshCat.LoadCustomProfiles(legacyProfilesPath)
+	freshCat.ApplyOverride("paid", "models/GEMINI-4-ARGON:rpm=10")
 
-	detected, depModels, _ := GetDriftStatus()
+	detected, depModels, _ := freshCat.DriftStatus()
 	wantSorted := []string{"gemini-3.8-flash", "gemini-4-argon", "gemini-pro"}
 	if !detected || !reflect.DeepEqual(depModels, wantSorted) {
-		t.Errorf("GetDriftStatus() after custom profiles + override = (%v, %v); want (true, %v)", detected, depModels, wantSorted)
+		t.Errorf("DriftStatus() after custom profiles + override = (%v, %v); want (true, %v)", detected, depModels, wantSorted)
 	}
 
 	// 5. Concurrent access safety under -race.
@@ -837,11 +831,11 @@ func TestApplyOverrideEdgeCasesDeepCopyAndDrift(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < 25; i++ {
 				if id%2 == 0 {
-					ApplyOverride("paid", fmt.Sprintf("gemini-5-flash:rpm=%d", 100+i))
+					freshCat.ApplyOverride("paid", fmt.Sprintf("gemini-5-flash:rpm=%d", 100+i))
 				} else {
-					_ = GetLimitsForModel("paid", "gemini-5-flash")
-					_, _, _ = GetDriftStatus()
-					_ = GetSortedProfileNames()
+					_ = freshCat.LimitsForModel("paid", "gemini-5-flash")
+					_, _, _ = freshCat.DriftStatus()
+					_ = freshCat.SortedProfileNames()
 				}
 			}
 		}(g)
@@ -1045,11 +1039,12 @@ func TestDefaultConfigLivePublicDocs(t *testing.T) {
 }
 
 func TestLoadAppConfigRejectsOversizedAndNonRegularFiles(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 
 	// 1. Directory path must be rejected as non-regular file.
-	if _, err := LoadAppConfig(tmpDir); err == nil {
-		t.Errorf("expected LoadAppConfig to reject directory path %s", tmpDir)
+	if _, err := LoadCatalog(tmpDir); err == nil {
+		t.Errorf("expected LoadCatalog to reject directory path %s", tmpDir)
 	}
 
 	// 2. Oversized config (> maxConfigFileBytes) must be rejected before JSON parsing.
@@ -1061,15 +1056,15 @@ func TestLoadAppConfigRejectsOversizedAndNonRegularFiles(t *testing.T) {
 	if err := os.WriteFile(oversizedPath, payload, 0600); err != nil {
 		t.Fatalf("failed to write oversized config: %v", err)
 	}
-	if _, err := LoadAppConfig(oversizedPath); err == nil {
-		t.Errorf("expected LoadAppConfig to reject file exceeding %d bytes", maxConfigFileBytes)
+	if _, err := LoadCatalog(oversizedPath); err == nil {
+		t.Errorf("expected LoadCatalog to reject file exceeding %d bytes", maxConfigFileBytes)
 	}
 
 	// 3. LoadCustomProfiles must skip oversized files cleanly without mutating existing profiles.
-	InitProfiles()
-	before := GetSortedProfileNames()
-	LoadCustomProfiles(oversizedPath)
-	after := GetSortedProfileNames()
+	cat := NewDefaultCatalog()
+	before := cat.SortedProfileNames()
+	cat.LoadCustomProfiles(oversizedPath)
+	after := cat.SortedProfileNames()
 	if !reflect.DeepEqual(before, after) {
 		t.Errorf("LoadCustomProfiles mutated profiles on oversized file: before=%v after=%v", before, after)
 	}
@@ -1178,33 +1173,29 @@ func TestWeeklyAnchorWindowBounds(t *testing.T) {
 }
 
 func TestGetPricingAndEstimateTokenCostUSD(t *testing.T) {
-	cfg, err := LoadAppConfig("/nonexistent/path/to/.gemtop.json")
+	t.Parallel()
+	cat, err := LoadCatalog("/nonexistent/path/to/.gemtop.json")
 	if err != nil {
-		t.Fatalf("LoadAppConfig failed: %v", err)
+		t.Fatalf("LoadCatalog failed: %v", err)
 	}
-	SetCurrentAppConfig(*cfg)
-	t.Cleanup(func() {
-		cleanCfg, _ := LoadAppConfig("/nonexistent/path/to/.gemtop.json")
-		SetCurrentAppConfig(*cleanCfg)
-	})
 
 	// 1. Exact and prefix pricing resolution for Gemini 4 tiers.
-	hRate := GetPricingForModel("gemini-4-hydrogen")
+	hRate := cat.PricingForModel("gemini-4-hydrogen")
 	if hRate.InputPer1M != 1.50 || hRate.CachedInputPer1M != 0.075 || hRate.OutputPer1M != 7.50 {
 		t.Errorf("unexpected hydrogen rates: %+v", hRate)
 	}
-	cRate := GetPricingForModel("models/GEMINI-4-CARBON-001")
+	cRate := cat.PricingForModel("models/GEMINI-4-CARBON-001")
 	if cRate.InputPer1M != 4.00 || cRate.CachedInputPer1M != 0.20 || cRate.OutputPer1M != 20.00 {
 		t.Errorf("unexpected carbon snapshot rates: %+v", cRate)
 	}
 	// Unknown model falls back to Neon baseline ($3.00 / $0.15 / $15.00).
-	uRate := GetPricingForModel("gemini-5-unlisted-exp")
+	uRate := cat.PricingForModel("gemini-5-unlisted-exp")
 	if uRate.InputPer1M != 3.00 || uRate.CachedInputPer1M != 0.15 || uRate.OutputPer1M != 15.00 {
 		t.Errorf("unexpected fallback rates: %+v", uRate)
 	}
 
 	// 2. Paid cost + cache savings calculation (1M uncached @ $3 + 2M cached @ $0.15 + 1M out @ $15 = $18.30 spend, $5.70 saved).
-	spend, saved := EstimateTokenCostUSD("paid", "gemini-4-neon", 1_000_000, 2_000_000, 1_000_000)
+	spend, saved := cat.EstimateTokenCostUSD("paid", "gemini-4-neon", 1_000_000, 2_000_000, 1_000_000)
 	if spend < 18.299 || spend > 18.301 {
 		t.Errorf("paid spendUSD = %f; want 18.30", spend)
 	}
@@ -1213,7 +1204,7 @@ func TestGetPricingAndEstimateTokenCostUSD(t *testing.T) {
 	}
 
 	// 3. Free tier reports $0.00 spend and full list value saved ($3*3M + $15*1M = $24.00).
-	freeSpend, freeSaved := EstimateTokenCostUSD("free", "gemini-4-neon", 1_000_000, 2_000_000, 1_000_000)
+	freeSpend, freeSaved := cat.EstimateTokenCostUSD("free", "gemini-4-neon", 1_000_000, 2_000_000, 1_000_000)
 	if freeSpend != 0 {
 		t.Errorf("free spendUSD = %f; want 0", freeSpend)
 	}
@@ -1221,7 +1212,7 @@ func TestGetPricingAndEstimateTokenCostUSD(t *testing.T) {
 		t.Errorf("free savedUSD = %f; want 24.00", freeSaved)
 	}
 
-	// 4. User config pricing overlay overrides default model rates.
+	// 4. User config pricing overlay overrides default model rates without affecting other Catalog instances.
 	tmpDir := t.TempDir()
 	customPath := filepath.Join(tmpDir, ".gemtop.json")
 	if err := os.WriteFile(customPath, []byte(`{
@@ -1231,12 +1222,16 @@ func TestGetPricingAndEstimateTokenCostUSD(t *testing.T) {
 	}`), 0600); err != nil {
 		t.Fatalf("failed to write custom pricing config: %v", err)
 	}
-	if _, err := LoadAppConfig(customPath); err != nil {
-		t.Fatalf("LoadAppConfig custom pricing failed: %v", err)
+	overlaidCat, err := LoadCatalog(customPath)
+	if err != nil {
+		t.Fatalf("LoadCatalog custom pricing failed: %v", err)
 	}
-	ov := GetPricingForModel("gemini-4-neon")
+	ov := overlaidCat.PricingForModel("gemini-4-neon")
 	if ov.InputPer1M != 2.50 || ov.OutputPer1M != 12.50 {
 		t.Errorf("expected overridden neon pricing, got %+v", ov)
+	}
+	if orig := cat.PricingForModel("gemini-4-neon"); orig.InputPer1M != 3.00 {
+		t.Errorf("isolated catalog pricing was unexpectedly mutated: %+v", orig)
 	}
 }
 

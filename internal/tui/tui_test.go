@@ -14,8 +14,8 @@ import (
 	"gemtop/internal/stats"
 )
 
-func init() {
-	config.InitProfiles()
+func testCatalog() *config.Catalog {
+	return config.NewDefaultCatalog()
 }
 
 func TestStatusBadgeFormatting(t *testing.T) {
@@ -85,10 +85,10 @@ func TestBoxAlignmentAndWidths(t *testing.T) {
 		name string
 		text string
 	}{
-		{"EmptyState", RenderEmptyState(snap, 8080)},
+		{"EmptyState", RenderEmptyState(snap, testCatalog(), 8080)},
 		{"HelpOverlay", RenderHelpOverlay()},
 		{"QuotaOverlay", RenderQuotaOverlay()},
-		{"ActiveDashboard", RenderActiveDashboard(snap, view, 8080, 24, now)},
+		{"ActiveDashboard", RenderActiveDashboard(snap, view, testCatalog(), 8080, 24, now)},
 	}
 
 	for _, sc := range screens {
@@ -121,7 +121,7 @@ func TestVersionBanner(t *testing.T) {
 		StartTime:      now,
 	}
 
-	empty := RenderEmptyState(state.DashboardView(now), 8080)
+	empty := RenderEmptyState(state.DashboardView(now), testCatalog(), 8080)
 	if !strings.Contains(empty, config.AppVersionBanner) {
 		t.Errorf("expected empty state to feature %s banner, got: %s", config.AppVersionBanner, empty)
 	}
@@ -130,7 +130,7 @@ func TestVersionBanner(t *testing.T) {
 		Name:     "gemini-3.8-flash",
 		LastSeen: now,
 	}
-	active := RenderActiveDashboard(state.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 24, now)
+	active := RenderActiveDashboard(state.DashboardView(now), NewViewState("tokens").Snapshot(), testCatalog(), 8080, 24, now)
 	if !strings.Contains(active, "gemtop v"+config.AppVersion) {
 		t.Errorf("expected active dashboard to feature gemtop v%s header, got: %s", config.AppVersion, active)
 	}
@@ -175,7 +175,7 @@ func TestTerminalHeightResponsiveLayout(t *testing.T) {
 	view := NewViewState("tokens").Snapshot()
 
 	// 1. In standard 24-line compact mode (h = 24): all 3 models fit without scrolling.
-	dash24 := RenderActiveDashboard(snap, view, 8080, 24, now)
+	dash24 := RenderActiveDashboard(snap, view, testCatalog(), 8080, 24, now)
 	if !strings.Contains(dash24, "AI STUDIO API (PT ") {
 		t.Errorf("expected AI STUDIO API header for h=24, got: %s", dash24)
 	}
@@ -195,7 +195,7 @@ func TestTerminalHeightResponsiveLayout(t *testing.T) {
 	}
 
 	// 2. In standard mode (h = 30): adds burn sparkline, runway, cache%, and thk% subline.
-	dash30 := RenderActiveDashboard(snap, view, 8080, 30, now)
+	dash30 := RenderActiveDashboard(snap, view, testCatalog(), 8080, 30, now)
 	if !strings.Contains(dash30, " Burn ") || !strings.Contains(dash30, "Runway:") || !strings.Contains(dash30, "Cache ") || !strings.Contains(dash30, "Thk ") {
 		t.Errorf("expected standard-tier burn/runway subline for h=30, got: %s", dash30)
 	}
@@ -204,7 +204,7 @@ func TestTerminalHeightResponsiveLayout(t *testing.T) {
 	}
 
 	// 3. In detailed mode (h = 38): adds bottleneck capacity bar and 4-way token split.
-	dash38 := RenderActiveDashboard(snap, view, 8080, 38, now)
+	dash38 := RenderActiveDashboard(snap, view, testCatalog(), 8080, 38, now)
 	if !strings.Contains(dash38, "↳ ") || !strings.Contains(dash38, "Unc:") || !strings.Contains(dash38, "Cache:") || !strings.Contains(dash38, "Thk:") {
 		t.Errorf("expected detailed-tier bottleneck capacity bar and 4-way split for h=38, got: %s", dash38)
 	}
@@ -240,7 +240,7 @@ func TestActiveDashboardLineBudget(t *testing.T) {
 		}
 
 		now := time.Now()
-		out := RenderActiveDashboard(state.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 24, now)
+		out := RenderActiveDashboard(state.DashboardView(now), NewViewState("tokens").Snapshot(), testCatalog(), 8080, 24, now)
 		lines := strings.Split(out, "\n")
 		if len(lines) > 24 {
 			t.Fatalf("with %d models, h=24 produced %d lines (must never exceed 24):\n%s", numModels, len(lines), out)
@@ -299,7 +299,7 @@ func TestPrintPlainLogConcurrentRace(t *testing.T) {
 					return
 				default:
 					buf.Reset()
-					FprintPlainLog(&buf, state, modelName, 200)
+					FprintPlainLog(&buf, state, testCatalog(), modelName, 200)
 				}
 			}
 		}()
@@ -316,7 +316,7 @@ func TestDashboardHeaderTelemetrySources(t *testing.T) {
 	state := stats.NewGatewayState("paid", false, nil, 4)
 	state.SetSources([]string{"Proxy", "Antigravity"})
 
-	empty := RenderEmptyState(state.DashboardView(now), 8080)
+	empty := RenderEmptyState(state.DashboardView(now), testCatalog(), 8080)
 	if !strings.Contains(empty, "Sources: Proxy + Antigravity") {
 		t.Errorf("expected Sources: Proxy + Antigravity in empty state:\n%s", empty)
 	}
@@ -328,7 +328,7 @@ func TestDashboardHeaderTelemetrySources(t *testing.T) {
 		PromptTokenCount: 500, CachedContentTokenCount: 250, CandidatesTokenCount: 100, TotalTokenCount: 600,
 	}, true, 0, "")
 
-	dash := RenderActiveDashboard(state.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 24, now)
+	dash := RenderActiveDashboard(state.DashboardView(now), NewViewState("tokens").Snapshot(), testCatalog(), 8080, 24, now)
 	if !strings.Contains(dash, "AI STUDIO API") || !strings.Contains(dash, "ANTIGRAVITY") {
 		t.Errorf("expected both AI Studio and Antigravity sections on single screen:\n%s", dash)
 	}
@@ -363,12 +363,12 @@ func Test80x24GeometryAndDeprecationWarnings(t *testing.T) {
 
 	// 1. Empty state without deprecation.
 	cleanEmpty := stats.NewGatewayState("paid", false, nil, 4)
-	outCleanEmpty := RenderEmptyState(cleanEmpty.DashboardView(now), 8080)
+	outCleanEmpty := RenderEmptyState(cleanEmpty.DashboardView(now), testCatalog(), 8080)
 	assertMaxGeometry(t, "EmptyState(clean)", outCleanEmpty, 24, 76)
 
 	// 2. Empty state with single deprecated model + replacement hint.
 	depEmpty := stats.NewGatewayState("paid", true, []string{"gemini-4-argon"}, 4)
-	outDepEmpty := RenderEmptyState(depEmpty.DashboardView(now), 8080)
+	outDepEmpty := RenderEmptyState(depEmpty.DashboardView(now), testCatalog(), 8080)
 	assertMaxGeometry(t, "EmptyState(gemini-4-argon)", outDepEmpty, 24, 76)
 	if !strings.Contains(outDepEmpty, "gemini-4-argon ➔ gemini-4-carbon") {
 		t.Errorf("expected replacement hint 'gemini-4-argon ➔ gemini-4-carbon' in empty state:\n%s", outDepEmpty)
@@ -384,7 +384,7 @@ func Test80x24GeometryAndDeprecationWarnings(t *testing.T) {
 		[]string{"gemini-1.0-pro", "gemini-1.5-flash", "gemini-2.0-flash", "gemini-3.0-flash", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-argon", "gemini-pro"},
 		4,
 	)
-	outManyEmpty := RenderEmptyState(manyDep.DashboardView(now), 8080)
+	outManyEmpty := RenderEmptyState(manyDep.DashboardView(now), testCatalog(), 8080)
 	assertMaxGeometry(t, "EmptyState(manyDep+longProfile)", outManyEmpty, 24, 76)
 
 	// 4. Active dashboard at h=24 and h=30 with live deprecated traffic, Gemini 5+, long model ID, and LastClientError.
@@ -399,7 +399,7 @@ func Test80x24GeometryAndDeprecationWarnings(t *testing.T) {
 	activeState.RecordCompletion(longModel, 404, stats.UsageMetadata{}, false, 0, "404 Not Found (model not found)")
 
 	activeSnap := activeState.DashboardView(now)
-	dash24 := RenderActiveDashboard(activeSnap, view, 8080, 24, now)
+	dash24 := RenderActiveDashboard(activeSnap, view, testCatalog(), 8080, 24, now)
 	assertMaxGeometry(t, "ActiveDashboard(h=24,deprecated+long)", dash24, 24, 76)
 	plain24 := StripAnsi(dash24)
 	if !strings.Contains(plain24, "[DEP]") {
@@ -412,7 +412,7 @@ func Test80x24GeometryAndDeprecationWarnings(t *testing.T) {
 		t.Errorf("expected footer keybindings intact on row <=24 in h=24:\n%s", plain24)
 	}
 
-	dash38 := RenderActiveDashboard(activeSnap, view, 8080, 38, now)
+	dash38 := RenderActiveDashboard(activeSnap, view, testCatalog(), 8080, 38, now)
 	assertMaxGeometry(t, "ActiveDashboard(h=38,deprecated+long)", dash38, 38, 76)
 	plain38 := StripAnsi(dash38)
 	if !strings.Contains(plain38, "Deprecated models:") || !strings.Contains(plain38, "gemini-4-argon") {
@@ -503,7 +503,7 @@ func TestCachingHitRateDenominator(t *testing.T) {
 		}}
 		snap := stats.DashboardSnapshot{Profile: "paid"}
 		budget := computeLayoutBudget(30, DensityAuto, 1, 0, 0, false)
-		renderAIStudioSection(&buf, snap, ordered, "paid", 8080, budget, 0, true, false, now)
+		renderAIStudioSection(&buf, snap, ordered, testCatalog(), "paid", 8080, budget, 0, true, false, now)
 		out := buf.String()
 		if !strings.Contains(out, tc.want) {
 			t.Errorf("for prompt=%d cached=%d, expected %q in:\n%s", tc.prompt, tc.cached, tc.want, out)
@@ -559,7 +559,7 @@ func TestDashboardViewportScrolling(t *testing.T) {
 		}
 		vs := NewViewState("tokens")
 		vs.SetScrollOffset(offset)
-		return RenderActiveDashboard(st.DashboardView(now), vs.Snapshot(), 8080, h, now)
+		return RenderActiveDashboard(st.DashboardView(now), vs.Snapshot(), testCatalog(), 8080, h, now)
 	}
 
 	// 1. Top of list (offset=0, h=24 with 20 models -> dynamic page size ~15 out of 20)
@@ -630,7 +630,7 @@ func TestHandleKeypressesScrollingAndEscapeSequences(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		trigger := make(chan struct{}, 16)
-		HandleKeypressesFromReader(bytes.NewReader(input), state, view, cancel, trigger, func() int { return 2 })
+		HandleKeypressesFromReader(bytes.NewReader(input), state, view, testCatalog(), cancel, trigger, func() int { return 2 })
 		_ = ctx
 	}
 
@@ -701,7 +701,7 @@ func TestHandleKeypressesScrollingAndEscapeSequences(t *testing.T) {
 	{
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		HandleKeypressesFromReader(bytes.NewReader([]byte("k")), state, view, cancel, nil, func() int { return 3 })
+		HandleKeypressesFromReader(bytes.NewReader([]byte("k")), state, view, testCatalog(), cancel, nil, func() int { return 3 })
 		_ = ctx
 	}
 	if got := view.Snapshot().ScrollOffset; got != 1 {
@@ -713,7 +713,7 @@ func TestHandleKeypressesScrollingAndEscapeSequences(t *testing.T) {
 	{
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		HandleKeypressesFromReader(bytes.NewReader([]byte{12}), state, view, cancel, trigger, func() int { return 3 })
+		HandleKeypressesFromReader(bytes.NewReader([]byte{12}), state, view, testCatalog(), cancel, trigger, func() int { return 3 })
 		_ = ctx
 	}
 	select {
@@ -764,7 +764,7 @@ func TestDashboardConcurrentRenderAndScrollRace(t *testing.T) {
 			case <-stop:
 				return
 			default:
-				HandleKeypressesFromReader(bytes.NewReader(keys), state, view, cancel, nil, func() int { return 2 })
+				HandleKeypressesFromReader(bytes.NewReader(keys), state, view, testCatalog(), cancel, nil, func() int { return 2 })
 				_ = ctx
 			}
 		}
@@ -784,7 +784,7 @@ func TestDashboardConcurrentRenderAndScrollRace(t *testing.T) {
 					h = 30
 				}
 				now := time.Now()
-				out := RenderActiveDashboard(state.DashboardView(now), view.Snapshot(), 8080, h, now)
+				out := RenderActiveDashboard(state.DashboardView(now), view.Snapshot(), testCatalog(), 8080, h, now)
 				if h == 24 && len(strings.Split(out, "\n")) > 24 {
 					t.Errorf("concurrent h=24 render exceeded 24 lines")
 					return
@@ -814,7 +814,7 @@ func TestRenderConfiguredTargetHost(t *testing.T) {
 	state.SetTargetHost("proxy.internal:8443")
 	view := NewViewState("tokens").Snapshot()
 
-	empty := RenderEmptyState(state.DashboardView(now), 8080)
+	empty := RenderEmptyState(state.DashboardView(now), testCatalog(), 8080)
 	if !strings.Contains(empty, "http://localhost:8080 ➔ proxy.internal:8443") {
 		t.Errorf("expected custom TargetHost in empty state, got:\n%s", empty)
 	}
@@ -825,7 +825,7 @@ func TestRenderConfiguredTargetHost(t *testing.T) {
 	}
 
 	state.RecordCompletion("gemini-4-neon", 200, stats.UsageMetadata{PromptTokenCount: 10, CandidatesTokenCount: 5, TotalTokenCount: 15}, true, 0, "")
-	active := RenderActiveDashboard(state.DashboardView(now), view, 8080, 24, now)
+	active := RenderActiveDashboard(state.DashboardView(now), view, testCatalog(), 8080, 24, now)
 	if !strings.Contains(active, ":8080 ➔ proxy.internal:8443") {
 		t.Errorf("expected custom TargetHost in active dashboard, got:\n%s", active)
 	}
@@ -835,7 +835,7 @@ func TestRenderConfiguredTargetHost(t *testing.T) {
 
 	// Control characters in TargetHost must be sanitized.
 	state.SetTargetHost("evil\x1b[31m.example.com")
-	sanitized := RenderActiveDashboard(state.DashboardView(now), view, 8080, 24, now)
+	sanitized := RenderActiveDashboard(state.DashboardView(now), view, testCatalog(), 8080, 24, now)
 	if strings.Contains(sanitized, "\x1b[31m.example.com") {
 		t.Errorf("expected ANSI sequence in TargetHost to be sanitized")
 	}
@@ -867,7 +867,7 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 		}, true, 0, "")
 	}
 
-	outAgyOnly := RenderActiveDashboard(agyOnly.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 24, now)
+	outAgyOnly := RenderActiveDashboard(agyOnly.DashboardView(now), NewViewState("tokens").Snapshot(), testCatalog(), 8080, 24, now)
 	assertGeometry(t, "AntigravityOnly(h=24)", outAgyOnly, 24)
 	if !strings.Contains(outAgyOnly, "AI STUDIO API · no current activity") || !strings.Contains(outAgyOnly, "ANTIGRAVITY (transcripts)") {
 		t.Errorf("expected single-screen idle AI Studio + active Antigravity, got:\n%s", outAgyOnly)
@@ -893,7 +893,7 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 	view := NewViewState("tokens")
 
 	// 2a. Compact (h=24): both sections visible on one screen, isolated metrics.
-	out24 := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 24, now)
+	out24 := RenderActiveDashboard(snapBoth, view.Snapshot(), testCatalog(), 8080, 24, now)
 	assertGeometry(t, "BothActive(h=24)", out24, 24)
 	for _, want := range []string{"AI STUDIO API (PT 7h00m)", "$0.00 today ($0.18/hr)", "gemini-4-neon", "ANTIGRAVITY (transcripts)", "5h burn:", "gemini-4-carbon-medium"} {
 		if !strings.Contains(out24, want) {
@@ -902,14 +902,14 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 	}
 
 	// 2b. Standard (h=30): adds 5m burn sparkline, runway, cache%, thk% while keeping <= 30 lines.
-	out30 := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 30, now)
+	out30 := RenderActiveDashboard(snapBoth, view.Snapshot(), testCatalog(), 8080, 30, now)
 	assertGeometry(t, "BothActive(h=30)", out30, 30)
 	if !strings.Contains(out30, " Burn ") || !strings.Contains(out30, "Runway:") || !strings.Contains(out30, "Cache ") {
 		t.Errorf("expected standard-tier burn/runway subline at h=30, got:\n%s", out30)
 	}
 
 	// 2c. Tall / Detailed (h=38): adds AI Studio bottleneck capacity bar and 4-way split while keeping <= 38 lines.
-	out38 := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 38, now)
+	out38 := RenderActiveDashboard(snapBoth, view.Snapshot(), testCatalog(), 8080, 38, now)
 	assertGeometry(t, "BothActive(h=38)", out38, 38)
 	if !strings.Contains(out38, "↳ ") || !strings.Contains(out38, "Unc:") || !strings.Contains(out38, "Thk:") {
 		t.Errorf("expected detailed-tier bottleneck capacity bar and 4-way split at h=38, got:\n%s", out38)
@@ -919,27 +919,27 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	_ = ctx
-	HandleKeypressesFromReader(bytes.NewReader([]byte("v")), both, view, cancel, nil, func() int { return 4 })
+	HandleKeypressesFromReader(bytes.NewReader([]byte("v")), both, view, testCatalog(), cancel, nil, func() int { return 4 })
 	if view.Snapshot().Density != DensityCompact {
 		t.Fatalf("expected 'v' to cycle Auto -> Compact, got %v", view.Snapshot().Density)
 	}
-	out30Compact := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 30, now)
+	out30Compact := RenderActiveDashboard(snapBoth, view.Snapshot(), testCatalog(), 8080, 30, now)
 	assertGeometry(t, "BothActive(h=30,Compact)", out30Compact, 30)
 	if strings.Contains(out30Compact, " Burn ") {
 		t.Errorf("expected forced Compact mode at h=30 to omit Burn subline:\n%s", out30Compact)
 	}
 
-	HandleKeypressesFromReader(bytes.NewReader([]byte("v")), both, view, cancel, nil, func() int { return 4 })
+	HandleKeypressesFromReader(bytes.NewReader([]byte("v")), both, view, testCatalog(), cancel, nil, func() int { return 4 })
 	if view.Snapshot().Density != DensityDetailed {
 		t.Fatalf("expected second 'v' to cycle Compact -> Detailed, got %v", view.Snapshot().Density)
 	}
-	out30Detailed := RenderActiveDashboard(snapBoth, view.Snapshot(), 8080, 30, now)
+	out30Detailed := RenderActiveDashboard(snapBoth, view.Snapshot(), testCatalog(), 8080, 30, now)
 	assertGeometry(t, "BothActive(h=30,Detailed)", out30Detailed, 30)
 	if !strings.Contains(out30Detailed, "↳ ") || !strings.Contains(out30Detailed, "Unc:") {
 		t.Errorf("expected forced Detailed mode at h=30 to show bottleneck bar + 4-way split:\n%s", out30Detailed)
 	}
 
-	HandleKeypressesFromReader(bytes.NewReader([]byte("v")), both, view, cancel, nil, func() int { return 4 })
+	HandleKeypressesFromReader(bytes.NewReader([]byte("v")), both, view, testCatalog(), cancel, nil, func() int { return 4 })
 	if view.Snapshot().Density != DensityAuto {
 		t.Fatalf("expected third 'v' to cycle Detailed -> Auto, got %v", view.Snapshot().Density)
 	}
@@ -958,19 +958,19 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 	snapOverflow := overflow.DashboardView(now)
 	ovView := NewViewState("tokens")
 
-	ovProxyFocus := RenderActiveDashboard(snapOverflow, ovView.Snapshot(), 8080, 24, now)
+	ovProxyFocus := RenderActiveDashboard(snapOverflow, ovView.Snapshot(), testCatalog(), 8080, 24, now)
 	assertGeometry(t, "DualOverflow(AIStudioFocus,h=24)", ovProxyFocus, 24)
 	if !strings.Contains(ovProxyFocus, "▸AI STUDIO API") || strings.Contains(ovProxyFocus, "▸ANTIGRAVITY") {
 		t.Errorf("expected focus marker on AI STUDIO API initially:\n%s", ovProxyFocus)
 	}
 
-	HandleKeypressesFromReader(bytes.NewReader([]byte{9}), overflow, ovView, cancel, nil, func() int { return 2 })
-	HandleKeypressesFromReader(bytes.NewReader([]byte("j")), overflow, ovView, cancel, nil, func() int { return 2 })
+	HandleKeypressesFromReader(bytes.NewReader([]byte{9}), overflow, ovView, testCatalog(), cancel, nil, func() int { return 2 })
+	HandleKeypressesFromReader(bytes.NewReader([]byte("j")), overflow, ovView, testCatalog(), cancel, nil, func() int { return 2 })
 	if ovSnap := ovView.Snapshot(); ovSnap.FocusSection != SectionAntigravity || ovSnap.AntigravityScroll != 1 || ovSnap.AIStudioScroll != 0 {
 		t.Fatalf("expected Tab+j to scroll Antigravity independently (focus=%v agy=%d proxy=%d)",
 			ovSnap.FocusSection, ovSnap.AntigravityScroll, ovSnap.AIStudioScroll)
 	}
-	ovAgyFocus := RenderActiveDashboard(snapOverflow, ovView.Snapshot(), 8080, 24, now)
+	ovAgyFocus := RenderActiveDashboard(snapOverflow, ovView.Snapshot(), testCatalog(), 8080, 24, now)
 	assertGeometry(t, "DualOverflow(AgyFocus,h=24)", ovAgyFocus, 24)
 	if !strings.Contains(ovAgyFocus, "▸ANTIGRAVITY") || strings.Contains(ovAgyFocus, "▸AI STUDIO API") {
 		t.Errorf("expected focus marker to move to ANTIGRAVITY after Tab:\n%s", ovAgyFocus)
@@ -985,7 +985,7 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 	throttledState.RecordCompletionWithSource("proxy", "gemini-secret-403", 403, stats.UsageMetadata{}, false, 0, "403 Forbidden")
 	throttledState.RecordCompletionWithSource("proxy", "gemini-retired-404", 404, stats.UsageMetadata{}, false, 0, "404 Not Found")
 	throttledState.RecordCompletionWithSource("proxy", "gemini-4-neon", 429, stats.UsageMetadata{}, false, 30*time.Second, "429 RESOURCE_EXHAUSTED")
-	out429 := RenderActiveDashboard(throttledState.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 38, now)
+	out429 := RenderActiveDashboard(throttledState.DashboardView(now), NewViewState("tokens").Snapshot(), testCatalog(), 8080, 38, now)
 	assertGeometry(t, "Throttled429(h=38)", out429, 38)
 	if !strings.Contains(out429, "429 Throttle:") || !strings.Contains(out429, config.URLCloudQuotas) {
 		t.Errorf("expected expanded 429 quota URL alert at h=38:\n%s", out429)
@@ -998,7 +998,7 @@ func TestSingleScreenAdaptiveDashboard(t *testing.T) {
 	zeroQuotaState := stats.NewGatewayState("free", false, nil, 4)
 	zeroQuotaState.SetClock(func() time.Time { return now })
 	zeroQuotaState.RecordCompletionWithSource("proxy", "gemini-tier-locked", 429, stats.UsageMetadata{}, false, 0, "429 No Access (limit: 0 on current tier)")
-	outZeroQuota := RenderActiveDashboard(zeroQuotaState.DashboardView(now), NewViewState("tokens").Snapshot(), 8080, 24, now)
+	outZeroQuota := RenderActiveDashboard(zeroQuotaState.DashboardView(now), NewViewState("tokens").Snapshot(), testCatalog(), 8080, 24, now)
 	assertGeometry(t, "ZeroQuota429(h=24)", outZeroQuota, 24)
 	if strings.Contains(outZeroQuota, "THROTTLED") || !strings.Contains(outZeroQuota, "NOMINAL") {
 		t.Errorf("expected NOMINAL (not THROTTLED) on 429 limit: 0:\n%s", outZeroQuota)
@@ -1054,7 +1054,7 @@ func TestRenderAntigravityOfficialPoolsAndCostBurnDashboard(t *testing.T) {
 		Reason:    "agy CLI not found",
 		UpdatedAt: now,
 	})
-	outFallback := RenderActiveDashboard(state.DashboardView(now), NewViewState("cost").Snapshot(), 8080, 24, now)
+	outFallback := RenderActiveDashboard(state.DashboardView(now), NewViewState("cost").Snapshot(), testCatalog(), 8080, 24, now)
 	assertGeometry(t, "AgyFallbackCompact(h=24)", outFallback, 24)
 	if !strings.Contains(outFallback, "agy /usage: unavailable (local transcript burn only") {
 		t.Errorf("expected explicit agy /usage fallback notice, got:\n%s", outFallback)
@@ -1087,7 +1087,7 @@ func TestRenderAntigravityOfficialPoolsAndCostBurnDashboard(t *testing.T) {
 	})
 	state.RecordCompletionWithSource("proxy", "gemini-4-carbon", 429, stats.UsageMetadata{}, false, 25*time.Second, "429 RESOURCE_EXHAUSTED")
 
-	outOfficial24 := RenderActiveDashboard(state.DashboardView(now), NewViewState("cost").Snapshot(), 8080, 24, now)
+	outOfficial24 := RenderActiveDashboard(state.DashboardView(now), NewViewState("cost").Snapshot(), testCatalog(), 8080, 24, now)
 	assertGeometry(t, "AgyOfficial24(h=24)", outOfficial24, 24)
 	for _, needle := range []string{"THROTTLED (25s)", "ANTIGRAVITY (agy /usage)", "Gemini pool", "60%", "3h12m", "78%", "6d04h", "Claude/GPT pool", "92%", "99%"} {
 		if !strings.Contains(outOfficial24, needle) {
@@ -1095,7 +1095,7 @@ func TestRenderAntigravityOfficialPoolsAndCostBurnDashboard(t *testing.T) {
 		}
 	}
 
-	outOfficial38 := RenderActiveDashboard(state.DashboardView(now), NewViewState("cost").Snapshot(), 8080, 38, now)
+	outOfficial38 := RenderActiveDashboard(state.DashboardView(now), NewViewState("cost").Snapshot(), testCatalog(), 8080, 38, now)
 	assertGeometry(t, "AgyOfficial38(h=38)", outOfficial38, 38)
 	for _, needle := range []string{"Saved $", "Cache Saved:", "Unc:", "Cache:", "Thk:"} {
 		if !strings.Contains(outOfficial38, needle) {

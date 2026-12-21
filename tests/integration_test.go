@@ -110,7 +110,7 @@ func TestE2EProxyPipeline(t *testing.T) {
 	}
 
 	upstreamURL, _ := url.Parse(upstream.URL)
-	proxyHandler := proxy.NewGatewayReverseProxy(upstreamURL, 10*time.Second, state)
+	proxyHandler := proxy.NewGatewayReverseProxy(upstreamURL, 10*time.Second, state, nil)
 
 	// Create test HTTP server with full gemtop host & origin guards matching main.go
 	proxyServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
@@ -368,15 +368,15 @@ func TestCustomProfilesLoading(t *testing.T) {
 		t.Fatalf("failed to write custom profile: %v", err)
 	}
 
-	config.InitProfiles()
-	config.LoadCustomProfiles(profileFile)
+	cat := config.NewDefaultCatalog()
+	cat.LoadCustomProfiles(profileFile)
 
-	limitsFlash := config.GetLimitsForModel("ai-course-uk", "gemini-3.8-flash")
+	limitsFlash := cat.LimitsForModel("ai-course-uk", "gemini-3.8-flash")
 	if limitsFlash.RPM != 60 || limitsFlash.TPM != 3000000 || limitsFlash.RPD != 4000 {
 		t.Errorf("custom profile for flash failed: %+v", limitsFlash)
 	}
 
-	limitsPro := config.GetLimitsForModel("ai-course-uk", "gemini-3.1-pro-preview")
+	limitsPro := cat.LimitsForModel("ai-course-uk", "gemini-3.1-pro-preview")
 	if limitsPro.RPM != 15 || limitsPro.TPM != 1000000 || limitsPro.RPD != 500 {
 		t.Errorf("custom profile for pro failed: %+v", limitsPro)
 	}
@@ -407,7 +407,7 @@ func TestPacificMidnightRollover(t *testing.T) {
 
 // TestPlainScreenReaderMode verifies output format for -plain flag.
 func TestPlainScreenReaderMode(t *testing.T) {
-	config.InitProfiles()
+	cat := config.NewDefaultCatalog()
 
 	state := &stats.GatewayState{
 		Models:         make(map[string]*stats.ModelStats),
@@ -422,7 +422,7 @@ func TestPlainScreenReaderMode(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	tui.FprintPlainLog(&out, state, "gemini-3.8-flash", 200)
+	tui.FprintPlainLog(&out, state, cat, "gemini-3.8-flash", 200)
 	outputStr := out.String()
 
 	// Verify accessible -plain log output format: [12:15:00] gemini-3.8-flash: 12/15 RPM (80%), ... Status: WARN.
@@ -438,11 +438,12 @@ func TestLayoutRendersWithoutCrash(t *testing.T) {
 		CurrentProfile: "ai-course-uk",
 		StartTime:      time.Now().Add(-1 * time.Hour),
 	}
+	cat := config.NewDefaultCatalog()
 	view := tui.NewViewState("tokens").Snapshot()
 	now := time.Now()
 
 	// Empty state
-	empty := tui.RenderEmptyState(state.DashboardView(now), 8080)
+	empty := tui.RenderEmptyState(state.DashboardView(now), cat, 8080)
 	if !strings.Contains(empty, "gemtop") || !strings.Contains(empty, "Ready for traffic") {
 		t.Errorf("empty state render failure: %s", empty)
 	}
@@ -470,7 +471,7 @@ func TestLayoutRendersWithoutCrash(t *testing.T) {
 		History5m:     []stats.RequestSample{{Timestamp: now, Tokens: 1000}},
 	}
 
-	active := tui.RenderActiveDashboard(state.DashboardView(now), view, 8080, 24, now)
+	active := tui.RenderActiveDashboard(state.DashboardView(now), view, cat, 8080, 24, now)
 	if !strings.Contains(active, "AI STUDIO API") || !strings.Contains(active, "gemini-3.8-flash") || !strings.Contains(active, "ANTIGRAVITY") {
 		t.Errorf("active dashboard render failure: %s", active)
 	}

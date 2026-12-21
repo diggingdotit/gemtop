@@ -286,7 +286,7 @@ func TestAmbientAPIKeyInjection(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "ambient-test-secret-key-12345")
 
 	state := stats.NewGatewayState("paid", false, nil, 4)
-	proxy := NewGatewayReverseProxy(u, 5*time.Second, state)
+	proxy := NewGatewayReverseProxy(u, 5*time.Second, state, nil)
 
 	frontend := httptest.NewServer(proxy)
 	defer frontend.Close()
@@ -373,7 +373,7 @@ func TestNewGatewayReverseProxyRewrite(t *testing.T) {
 
 	t.Setenv("GEMINI_API_KEY", "rewrite-test-key-54321")
 
-	proxy := NewGatewayReverseProxy(u, 10*time.Second, state)
+	proxy := NewGatewayReverseProxy(u, 10*time.Second, state, nil)
 	frontend := httptest.NewServer(proxy)
 	defer frontend.Close()
 
@@ -422,7 +422,7 @@ func TestNewGatewayReverseProxyCORSHeaders(t *testing.T) {
 	u, _ := url.Parse(backend.URL)
 	state := stats.NewGatewayState("paid", false, nil, 4)
 
-	p := NewGatewayReverseProxy(u, 10*time.Second, state)
+	p := NewGatewayReverseProxy(u, 10*time.Second, state, nil)
 	frontend := httptest.NewServer(p)
 	defer frontend.Close()
 
@@ -465,7 +465,7 @@ func TestNewGatewayReverseProxyCORSHeaders(t *testing.T) {
 	closedURL, _ := url.Parse(closedBackend.URL)
 	closedBackend.Close()
 
-	errProxy := NewGatewayReverseProxy(closedURL, 2*time.Second, state)
+	errProxy := NewGatewayReverseProxy(closedURL, 2*time.Second, state, nil)
 	errFrontend := httptest.NewServer(errProxy)
 	defer errFrontend.Close()
 

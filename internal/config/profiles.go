@@ -54,23 +54,9 @@ func cloneAppConfig(cfg AppConfig) AppConfig {
 	return cp
 }
 
-// InitProfiles populates built-in paid, free, and overlaid quota presets from appConfig
-// using deep-copied model maps and refreshes drift detection state.
-func InitProfiles() {
-	profilesLock.Lock()
-	defer profilesLock.Unlock()
-
-	source := appConfig.Profiles
-	if len(source) == 0 {
-		source = embeddedDefaultProfiles
-	}
-	profiles = cloneProfilesMap(source)
-	recomputeDriftLocked(profiles)
-}
-
 // LoadCustomProfiles loads custom quota profiles from the specified JSON file
-// and refreshes drift detection state.
-func LoadCustomProfiles(filePath string) {
+// into the catalog and refreshes drift detection state.
+func (c *Catalog) LoadCustomProfiles(filePath string) {
 	resolved := ExpandHome(filePath)
 	data, err := fsutil.ReadBoundedRegularFile(resolved, maxConfigFileBytes)
 	if err != nil {
@@ -86,17 +72,17 @@ func LoadCustomProfiles(filePath string) {
 		return
 	}
 
-	profilesLock.Lock()
-	defer profilesLock.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	for name, p := range custom {
-		profiles[name] = cloneProfile(p)
+		c.profiles[name] = cloneProfile(p)
 	}
-	recomputeDriftLocked(profiles)
+	c.recomputeDriftLocked(c.profiles)
 }
 
 // ApplyOverride parses and applies ad-hoc model quota overrides (e.g., "model:rpm=30,tpm=2000000,rpd=3000"),
 // preserving baseline TPM/RPD limits for partial overrides and refreshing drift detection state.
-func ApplyOverride(activeProfile, overrideStr string) {
+func (c *Catalog) ApplyOverride(activeProfile, overrideStr string) {
 	if strings.TrimSpace(overrideStr) == "" {
 		return
 	}
@@ -111,10 +97,10 @@ func ApplyOverride(activeProfile, overrideStr string) {
 	}
 	rules := strings.Split(overrideStr[idx+1:], ",")
 
-	profilesLock.Lock()
-	defer profilesLock.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
-	p, exists := profiles[activeProfile]
+	p, exists := c.profiles[activeProfile]
 	if !exists {
 		p = Profile{Description: "Custom Active Profile", Models: make(map[string]ModelLimits)}
 	} else if p.Models == nil {
@@ -123,7 +109,7 @@ func ApplyOverride(activeProfile, overrideStr string) {
 
 	limits, hasModel := p.Models[model]
 	if !hasModel {
-		limits = resolveLimitsLocked(activeProfile, model)
+		limits = c.resolveLimitsLocked(activeProfile, model)
 	}
 
 	applied := false
@@ -154,14 +140,14 @@ func ApplyOverride(activeProfile, overrideStr string) {
 	}
 
 	p.Models[model] = limits
-	profiles[activeProfile] = p
-	recomputeDriftLocked(profiles)
+	c.profiles[activeProfile] = p
+	c.recomputeDriftLocked(c.profiles)
 }
 
-func resolveLimitsLocked(profileName, modelName string) ModelLimits {
+func (c *Catalog) resolveLimitsLocked(profileName, modelName string) ModelLimits {
 	normModel := NormalizeModelID(modelName)
 
-	if prof, ok := profiles[profileName]; ok {
+	if prof, ok := c.profiles[profileName]; ok {
 		// 1 & 2. Exact match or longest <key>-* snapshot prefix match in active profile.
 		if limits, found := lookupModelOrPrefix(prof.Models, normModel); found {
 			return limits
@@ -182,7 +168,7 @@ func resolveLimitsLocked(profileName, modelName string) ModelLimits {
 		if strings.EqualFold(profileName, "free") {
 			tierKey = "free"
 		}
-		if embProf, ok := embeddedDefaultProfiles[tierKey]; ok {
+		if embProf, ok := c.embeddedDefaultProfiles[tierKey]; ok {
 			if limits, found := lookupModelOrPrefix(embProf.Models, repNorm); found {
 				return limits
 			}
@@ -196,41 +182,41 @@ func resolveLimitsLocked(profileName, modelName string) ModelLimits {
 	return ModelLimits{RPM: 1000, TPM: 4000000, RPD: 0}
 }
 
-// GetLimitsForModel returns quota limits for a model within the given profile using
+// LimitsForModel returns quota limits for a model within the given profile using
 // exact match -> longest <key>-* prefix match -> deprecated Replacement limits -> tier fallback.
-func GetLimitsForModel(profileName, modelName string) ModelLimits {
-	profilesLock.RLock()
-	defer profilesLock.RUnlock()
-	return resolveLimitsLocked(profileName, modelName)
+func (c *Catalog) LimitsForModel(profileName, modelName string) ModelLimits {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.resolveLimitsLocked(profileName, modelName)
 }
 
-// GetProfileDescription returns the human-readable description for a profile.
-func GetProfileDescription(profileName string) string {
-	profilesLock.RLock()
-	defer profilesLock.RUnlock()
-	if p, ok := profiles[profileName]; ok && p.Description != "" {
+// ProfileDescription returns the human-readable description for a profile.
+func (c *Catalog) ProfileDescription(profileName string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if p, ok := c.profiles[profileName]; ok && p.Description != "" {
 		return p.Description
 	}
 	return profileName
 }
 
-// GetProfileAPIKey returns any API key configured specifically for this profile,
+// ProfileAPIKey returns any API key configured specifically for this profile,
 // falling back to the top-level appConfig.APIKey when no profile-specific key is set.
-func GetProfileAPIKey(profileName string) string {
-	profilesLock.RLock()
-	defer profilesLock.RUnlock()
-	if p, ok := profiles[profileName]; ok && p.APIKey != "" {
+func (c *Catalog) ProfileAPIKey(profileName string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if p, ok := c.profiles[profileName]; ok && p.APIKey != "" {
 		return p.APIKey
 	}
-	return appConfig.APIKey
+	return c.appConfig.APIKey
 }
 
-// GetSortedProfileNames returns alphabetically sorted profile names.
-func GetSortedProfileNames() []string {
-	profilesLock.RLock()
-	defer profilesLock.RUnlock()
-	names := make([]string, 0, len(profiles))
-	for k := range profiles {
+// SortedProfileNames returns alphabetically sorted profile names.
+func (c *Catalog) SortedProfileNames() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	names := make([]string, 0, len(c.profiles))
+	for k := range c.profiles {
 		names = append(names, k)
 	}
 	sort.Strings(names)

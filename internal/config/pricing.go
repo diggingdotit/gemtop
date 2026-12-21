@@ -29,30 +29,30 @@ func clonePricingMap(src map[string]ModelPricing) map[string]ModelPricing {
 	return dst
 }
 
-// GetPricingForModel resolves USD per-1M token pricing for a model using exact match,
+// PricingForModel resolves USD per-1M token pricing for a model using exact match,
 // longest <key>-* prefix match, deprecated replacement fallback, or Neon baseline rates.
-func GetPricingForModel(modelName string) ModelPricing {
+func (c *Catalog) PricingForModel(modelName string) ModelPricing {
 	normModel := NormalizeModelID(modelName)
 
-	profilesLock.RLock()
-	defer profilesLock.RUnlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 
-	if p, ok := lookupModelOrPrefix(pricingCatalog, normModel); ok {
+	if p, ok := lookupModelOrPrefix(c.pricing, normModel); ok {
 		return p
 	}
-	if p, ok := lookupModelOrPrefix(embeddedDefaultPricing, normModel); ok {
+	if p, ok := lookupModelOrPrefix(c.embeddedDefaultPricing, normModel); ok {
 		return p
 	}
 	if info, dep := LookupDeprecatedModel(normModel); dep && info.Replacement != "" {
 		repNorm := NormalizeModelID(info.Replacement)
-		if p, ok := lookupModelOrPrefix(pricingCatalog, repNorm); ok {
+		if p, ok := lookupModelOrPrefix(c.pricing, repNorm); ok {
 			return p
 		}
-		if p, ok := lookupModelOrPrefix(embeddedDefaultPricing, repNorm); ok {
+		if p, ok := lookupModelOrPrefix(c.embeddedDefaultPricing, repNorm); ok {
 			return p
 		}
 	}
-	if p, ok := lookupModelOrPrefix(embeddedDefaultPricing, "gemini-4-neon"); ok {
+	if p, ok := lookupModelOrPrefix(c.embeddedDefaultPricing, "gemini-4-neon"); ok {
 		return p
 	}
 	return ModelPricing{InputPer1M: 3.00, CachedInputPer1M: 0.15, OutputPer1M: 15.00}
@@ -61,7 +61,7 @@ func GetPricingForModel(modelName string) ModelPricing {
 // EstimateTokenCostUSD computes USD spend and savings for a single token payload.
 // On the free profile, spendUSD is $0.00 and savedUSD reflects the full API list value saved.
 // On paid/custom profiles, savedUSD tracks prompt-cache savings relative to uncached input pricing.
-func EstimateTokenCostUSD(profileName, modelName string, uncachedPrompt, cachedPrompt, outputIncludingThoughts int) (spendUSD, savedUSD float64) {
+func (c *Catalog) EstimateTokenCostUSD(profileName, modelName string, uncachedPrompt, cachedPrompt, outputIncludingThoughts int) (spendUSD, savedUSD float64) {
 	if uncachedPrompt < 0 {
 		uncachedPrompt = 0
 	}
@@ -71,7 +71,7 @@ func EstimateTokenCostUSD(profileName, modelName string, uncachedPrompt, cachedP
 	if outputIncludingThoughts < 0 {
 		outputIncludingThoughts = 0
 	}
-	rate := GetPricingForModel(modelName)
+	rate := c.PricingForModel(modelName)
 	uncachedUSD := (float64(uncachedPrompt) / 1_000_000.0) * rate.InputPer1M
 	cachedUSD := (float64(cachedPrompt) / 1_000_000.0) * rate.CachedInputPer1M
 	outputUSD := (float64(outputIncludingThoughts) / 1_000_000.0) * rate.OutputPer1M

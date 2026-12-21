@@ -20,6 +20,21 @@ import (
 	"gemtop/internal/terminal"
 )
 
+// QuotaCatalog supplies model quota limits, profile names, and deprecation metadata to the TUI.
+type QuotaCatalog interface {
+	LimitsForModel(profileName, modelName string) config.ModelLimits
+	SortedProfileNames() []string
+	ModelDeprecationInfo(modelName string) (deprecated bool, replacement string)
+	IsModelDeprecated(modelName string) bool
+}
+
+func resolveCatalog(catalog QuotaCatalog) QuotaCatalog {
+	if catalog != nil {
+		return catalog
+	}
+	return config.NewDefaultCatalog()
+}
+
 var (
 	colorMu      sync.RWMutex
 	colorEnabled = true
@@ -395,17 +410,18 @@ func writeLine(b *strings.Builder, s string) {
 	b.WriteByte('\n')
 }
 
-func formatDeprecatedModelsSummary(models []string) string {
+func formatDeprecatedModelsSummary(models []string, catalog QuotaCatalog) string {
 	if len(models) == 0 {
 		return "legacy/deprecated model"
 	}
+	cat := resolveCatalog(catalog)
 	parts := make([]string, 0, len(models))
 	for _, raw := range models {
 		clean := terminal.SanitizeTerminalString(raw)
 		if clean == "" {
 			continue
 		}
-		if _, rep := config.ModelDeprecationInfo(clean); rep != "" && len(models) <= 2 {
+		if _, rep := cat.ModelDeprecationInfo(clean); rep != "" && len(models) <= 2 {
 			parts = append(parts, clean+" ➔ "+rep)
 		} else {
 			parts = append(parts, clean)
@@ -429,7 +445,8 @@ func formatTargetHost(raw string) string {
 
 // RenderEmptyState formats the initial empty state layout when no traffic has been received,
 // fitting strictly within an 80x24 terminal budget (<= 24 lines, <= 76 columns).
-func RenderEmptyState(snap stats.DashboardSnapshot, port int) string {
+func RenderEmptyState(snap stats.DashboardSnapshot, catalog QuotaCatalog, port int) string {
+	cat := resolveCatalog(catalog)
 	pName := terminal.SanitizeTerminalString(snap.Profile)
 	targetHost := formatTargetHost(snap.TargetHost)
 	hasDeprecated := snap.HasDeprecatedModels
@@ -449,7 +466,7 @@ func RenderEmptyState(snap stats.DashboardSnapshot, port int) string {
 	writeLine(&buf, " 👋 Ready for traffic! No requests received yet.")
 
 	if hasDeprecated {
-		summary := formatDeprecatedModelsSummary(depModels)
+		summary := formatDeprecatedModelsSummary(depModels, cat)
 		writeLine(&buf, TruncateVisible(" ⚠️  Deprecated/legacy models configured: "+summary, 76))
 		writeLine(&buf, "    Update config or overrides to use active Gemini models.")
 	} else {
@@ -742,9 +759,9 @@ func ClampScrollOffset(offset, totalItems, pageSize int) int {
 
 const sectionDivider = " ───────────────────────────────────────────────────────────────────────────"
 
-func formatModelCell(rawName string, width int) string {
+func formatModelCell(rawName string, width int, catalog QuotaCatalog) string {
 	clean := terminal.SanitizeTerminalString(rawName)
-	if config.IsModelDeprecated(rawName) {
+	if resolveCatalog(catalog).IsModelDeprecated(rawName) {
 		suffix := " " + ansi("\033[1;33m") + "[DEP]" + ansi("\033[0m")
 		maxName := width - 6 // " [DEP]" is 6 visible chars
 		if maxName < 4 {
@@ -898,7 +915,7 @@ func computeRetryRemaining(snap stats.DashboardSnapshot, now time.Time) int {
 }
 
 // renderAIStudioSection renders the cost- and runway-focused AI Studio API quota track.
-func renderAIStudioSection(buf *strings.Builder, snap stats.DashboardSnapshot, ordered []modelOrder, pName string, port int, budget layoutBudget, scrollOffset int, focused bool, showFocusMarker bool, now time.Time) {
+func renderAIStudioSection(buf *strings.Builder, snap stats.DashboardSnapshot, ordered []modelOrder, catalog QuotaCatalog, pName string, port int, budget layoutBudget, scrollOffset int, focused bool, showFocusMarker bool, now time.Time) {
 	if len(ordered) == 0 {
 		writeLine(buf, TruncateVisible(fmt.Sprintf(" AI STUDIO API · no current activity (proxy http://localhost:%d · [%s])", port, pName), 76))
 		return
@@ -913,7 +930,7 @@ func renderAIStudioSection(buf *strings.Builder, snap stats.DashboardSnapshot, o
 
 	for _, o := range ordered {
 		m := o.m
-		lim := config.GetLimitsForModel(pName, m.Name)
+		lim := catalog.LimitsForModel(pName, m.Name)
 		totTPM += m.TPM
 		totPrompt += m.PromptTokens
 		totOutput += m.OutputTokens
@@ -982,7 +999,7 @@ func renderAIStudioSection(buf *strings.Builder, snap stats.DashboardSnapshot, o
 
 	for i := offset; i < end; i++ {
 		m := ordered[i].m
-		lim := config.GetLimitsForModel(pName, m.Name)
+		lim := catalog.LimitsForModel(pName, m.Name)
 
 		rpmPct := 0
 		if lim.RPM > 0 {
@@ -999,7 +1016,7 @@ func renderAIStudioSection(buf *strings.Builder, snap stats.DashboardSnapshot, o
 		worstPct := max(rpmPct, max(tpmPct, rpdPct))
 
 		runwayText, _, _ := stats.ComputeModelRunway(m, lim)
-		modelCell := formatModelCell(m.Name, 24)
+		modelCell := formatModelCell(m.Name, 24, catalog)
 		rpmCell := PadLeft(fmt.Sprintf("%d%%", rpmPct), 4)
 		tpmCell := PadLeft(fmt.Sprintf("%d%%", tpmPct), 4)
 		rpdCell := PadRight(fmt.Sprintf("%s/%s", FormatCount(m.RPD), FormatRPD(lim.RPD)), 9)
@@ -1076,7 +1093,7 @@ func formatAgyUnavailableLine(q stats.AntigravityQuotaSnapshot) string {
 }
 
 // renderAntigravitySection renders official `agy /usage` pooled percentages and local transcript burn.
-func renderAntigravitySection(buf *strings.Builder, snap stats.DashboardSnapshot, ordered []modelOrder, budget layoutBudget, scrollOffset int, focused bool, showFocusMarker bool, now time.Time) {
+func renderAntigravitySection(buf *strings.Builder, snap stats.DashboardSnapshot, ordered []modelOrder, catalog QuotaCatalog, budget layoutBudget, scrollOffset int, focused bool, showFocusMarker bool, now time.Time) {
 	hasQuotas := snap.AntigravityQuotas.Available && len(snap.AntigravityQuotas.Groups) > 0
 	if len(ordered) == 0 && !hasQuotas {
 		msg := " ANTIGRAVITY · no current activity (agy /usage + local transcript watcher)"
@@ -1176,7 +1193,7 @@ func renderAntigravitySection(buf *strings.Builder, snap stats.DashboardSnapshot
 			mBurn = max(1, mTok/300)
 		}
 
-		modelCell := formatModelCell(m.Name, 24)
+		modelCell := formatModelCell(m.Name, 24, catalog)
 		row := fmt.Sprintf(" %s %8s %7s  %8s %7s %7s  %3d%%",
 			modelCell,
 			FormatCount(mBurn)+"/m",
@@ -1191,7 +1208,7 @@ func renderAntigravitySection(buf *strings.Builder, snap stats.DashboardSnapshot
 }
 
 // renderHealthAndFooter renders the exception-driven health strip and 1-line keybinding footer.
-func renderHealthAndFooter(buf *strings.Builder, snap stats.DashboardSnapshot, expandHealth bool, now time.Time) {
+func renderHealthAndFooter(buf *strings.Builder, snap stats.DashboardSnapshot, catalog QuotaCatalog, expandHealth bool, now time.Time) {
 	writeLine(buf, sectionDivider)
 	cleanErr := terminal.SanitizeTerminalString(snap.LastClientError)
 	retrySec := computeRetryRemaining(snap, now)
@@ -1208,7 +1225,7 @@ func renderHealthAndFooter(buf *strings.Builder, snap stats.DashboardSnapshot, e
 			}
 			writeLine(buf, TruncateVisible(" 🛑 429 Throttle: "+retryStr+"│ "+config.URLCloudQuotas, 76))
 		} else if snap.HasDeprecatedModels {
-			writeLine(buf, TruncateVisible(" ⚠️ Deprecated models: "+formatDeprecatedModelsSummary(snap.DeprecatedModels), 76))
+			writeLine(buf, TruncateVisible(" ⚠️ Deprecated models: "+formatDeprecatedModelsSummary(snap.DeprecatedModels, catalog), 76))
 		} else if cleanErr != "" {
 			writeLine(buf, TruncateVisible(fmt.Sprintf(" ! Last Error: %s (%s ago)", cleanErr, formatAgeShort(now.Sub(snap.LastClientTime))), 76))
 		} else {
@@ -1221,7 +1238,7 @@ func renderHealthAndFooter(buf *strings.Builder, snap stats.DashboardSnapshot, e
 			healthLine = fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 (Retry %ds) │ 10m Spend: %s",
 				snap.Total2xx, snap.Total4xx, snap.Total429, retrySec, spend10m)
 		case snap.HasDeprecatedModels:
-			depSummary := formatDeprecatedModelsSummary(snap.DeprecatedModels)
+			depSummary := formatDeprecatedModelsSummary(snap.DeprecatedModels, catalog)
 			healthLine = fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ ⚠️ Deprec: %s │ 10m: %s",
 				snap.Total2xx, snap.Total4xx, snap.Total429, depSummary, spend10m)
 		case cleanErr != "":
@@ -1240,7 +1257,8 @@ func renderHealthAndFooter(buf *strings.Builder, snap stats.DashboardSnapshot, e
 // RenderActiveDashboard formats the unified single-screen dashboard displaying both
 // AI Studio cost/runway limits and Antigravity `agy /usage` pools + local burn,
 // adapting visible model counts and verbosity dynamically to termHeight.
-func RenderActiveDashboard(snap stats.DashboardSnapshot, view ViewSnapshot, port int, termHeight int, now time.Time) string {
+func RenderActiveDashboard(snap stats.DashboardSnapshot, view ViewSnapshot, catalog QuotaCatalog, port int, termHeight int, now time.Time) string {
+	cat := resolveCatalog(catalog)
 	h := termHeight
 	if h <= 0 {
 		h = 24
@@ -1294,10 +1312,10 @@ func RenderActiveDashboard(snap stats.DashboardSnapshot, view ViewSnapshot, port
 	showFocusMarker := proxyOverflows && agyOverflows
 
 	renderCompactHeader(&buf, pName, uptimeStr, statusLabel, port, snap.TargetHost, view.Density)
-	renderAIStudioSection(&buf, snap, proxyOrdered, pName, port, budget, view.AIStudioScroll, view.FocusSection == SectionAIStudio, showFocusMarker, now)
+	renderAIStudioSection(&buf, snap, proxyOrdered, cat, pName, port, budget, view.AIStudioScroll, view.FocusSection == SectionAIStudio, showFocusMarker, now)
 	writeLine(&buf, sectionDivider)
-	renderAntigravitySection(&buf, snap, agyOrdered, budget, view.AntigravityScroll, view.FocusSection == SectionAntigravity, showFocusMarker, now)
-	renderHealthAndFooter(&buf, snap, budget.expandHealth, now)
+	renderAntigravitySection(&buf, snap, agyOrdered, cat, budget, view.AntigravityScroll, view.FocusSection == SectionAntigravity, showFocusMarker, now)
+	renderHealthAndFooter(&buf, snap, cat, budget.expandHealth, now)
 
 	res := buf.String()
 	lines := strings.Split(res, "\n")
@@ -1308,15 +1326,16 @@ func RenderActiveDashboard(snap stats.DashboardSnapshot, view ViewSnapshot, port
 }
 
 // PrintPlainLog logs timestamped metrics to os.Stdout formatted for screen reader accessibility.
-func PrintPlainLog(state *stats.GatewayState, modelName string, statusCode int) {
-	FprintPlainLog(os.Stdout, state, modelName, statusCode)
+func PrintPlainLog(state *stats.GatewayState, catalog QuotaCatalog, modelName string, statusCode int) {
+	FprintPlainLog(os.Stdout, state, catalog, modelName, statusCode)
 }
 
 // FprintPlainLog logs timestamped metrics to writer w formatted for screen reader accessibility.
-func FprintPlainLog(w io.Writer, state *stats.GatewayState, modelName string, statusCode int) {
+func FprintPlainLog(w io.Writer, state *stats.GatewayState, catalog QuotaCatalog, modelName string, statusCode int) {
+	cat := resolveCatalog(catalog)
 	rpm, tpm, rpd, profName, _ := state.ModelMetrics(modelName)
 
-	limits := config.GetLimitsForModel(profName, modelName)
+	limits := cat.LimitsForModel(profName, modelName)
 	nowStr := time.Now().Format("15:04:05")
 
 	rpmPct := 0
@@ -1336,7 +1355,7 @@ func FprintPlainLog(w io.Writer, state *stats.GatewayState, modelName string, st
 	}
 
 	depSuffix := ""
-	if config.IsModelDeprecated(modelName) {
+	if cat.IsModelDeprecated(modelName) {
 		depSuffix = " [DEPRECATED]"
 	}
 
@@ -1356,15 +1375,16 @@ func FprintPlainLog(w io.Writer, state *stats.GatewayState, modelName string, st
 }
 
 // HandleKeypresses processes interactive user keypresses from os.Stdin in cbreak mode.
-func HandleKeypresses(state *stats.GatewayState, view *ViewState, cancel context.CancelFunc, triggerRender chan struct{}) {
-	HandleKeypressesFromReader(os.Stdin, state, view, cancel, triggerRender, func() int {
+func HandleKeypresses(state *stats.GatewayState, view *ViewState, catalog QuotaCatalog, cancel context.CancelFunc, triggerRender chan struct{}) {
+	HandleKeypressesFromReader(os.Stdin, state, view, catalog, cancel, triggerRender, func() int {
 		_, h := terminal.GetTerminalSize()
 		return ActiveModelsPageSize(h)
 	})
 }
 
 // HandleKeypressesFromReader processes interactive keypresses and ANSI arrow escape sequences from r.
-func HandleKeypressesFromReader(r io.Reader, state *stats.GatewayState, view *ViewState, cancel context.CancelFunc, triggerRender chan struct{}, pageSizeFn func() int) {
+func HandleKeypressesFromReader(r io.Reader, state *stats.GatewayState, view *ViewState, catalog QuotaCatalog, cancel context.CancelFunc, triggerRender chan struct{}, pageSizeFn func() int) {
+	cat := resolveCatalog(catalog)
 	defer terminal.RecoverWithTerminalRestore("keypress handler", func() {
 		cancel()
 	})
@@ -1468,7 +1488,7 @@ func HandleKeypressesFromReader(r io.Reader, state *stats.GatewayState, view *Vi
 				case 's', 'S':
 					view.ToggleSort()
 				case 'p', 'P':
-					state.CycleProfile(config.GetSortedProfileNames())
+					state.CycleProfile(cat.SortedProfileNames())
 				}
 				notifyRender()
 			}

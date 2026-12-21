@@ -3,9 +3,7 @@
 package config
 
 import (
-	"encoding/json"
 	"regexp"
-	"sync"
 	"time"
 	_ "time/tzdata"
 )
@@ -166,30 +164,4 @@ const DefaultConfigJSON = `{
   }
 }`
 
-var (
-	profilesLock            sync.RWMutex
-	profiles                = make(map[string]Profile)
-	pricingCatalog          = make(map[string]ModelPricing)
-	appConfig               AppConfig
-	driftDetected           bool
-	driftLegacyModels       []string
-	driftBaselineMajor      int
-	embeddedDefaultProfiles map[string]Profile
-	embeddedDefaultPricing  map[string]ModelPricing
-	embeddedDepBaseline     deprecationBaseline
-
-	geminiVersionRegex = regexp.MustCompile(`^gemini-(\d+)(?:\.(\d+))?(?:\.\d+)*(?:$|[-_])`)
-)
-
-func init() {
-	var defaultCfg AppConfig
-	if err := json.Unmarshal([]byte(DefaultConfigJSON), &defaultCfg); err == nil {
-		embeddedDefaultProfiles = cloneProfilesMap(defaultCfg.Profiles)
-		embeddedDefaultPricing = clonePricingMap(defaultCfg.Pricing)
-		embeddedDepBaseline = buildDeprecationBaseline(embeddedDefaultProfiles)
-		appConfig = cloneAppConfig(defaultCfg)
-		profiles = cloneProfilesMap(defaultCfg.Profiles)
-		pricingCatalog = clonePricingMap(defaultCfg.Pricing)
-		driftBaselineMajor = computeMaxMajor(embeddedDefaultProfiles)
-	}
-}
+var geminiVersionRegex = regexp.MustCompile(`^gemini-(\d+)(?:\.(\d+))?(?:\.\d+)*(?:$|[-_])`)
