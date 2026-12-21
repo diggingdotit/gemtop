@@ -287,6 +287,17 @@ func TestWatcherSkipsNonRegularFiles(t *testing.T) {
 		t.Fatalf("PollOnce blocked on non-regular FIFO file")
 	}
 
+	// Post-startup symlinked .jsonl transcript (even relative inside the same dir)
+	// must be ignored rather than read from offset 0.
+	symlinkTarget := filepath.Join(dir, "hidden.log")
+	symlinkLine := `{"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-carbon","input_tokens":999,"output_tokens":1}` + "\n"
+	if err := os.WriteFile(symlinkTarget, []byte(symlinkLine), 0600); err != nil {
+		t.Fatalf("write symlink target failed: %v", err)
+	}
+	if err := os.Symlink("hidden.log", filepath.Join(dir, "symlink.jsonl")); err != nil {
+		t.Fatalf("create symlink failed: %v", err)
+	}
+
 	line := `{"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon","input_tokens":100,"cache_read_tokens":50,"output_tokens":25}` + "\n"
 	if err := os.WriteFile(regularPath, []byte(line), 0600); err != nil {
 		t.Fatalf("append regular file failed: %v", err)

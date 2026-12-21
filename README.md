@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-emerald.svg)](LICENSE)
 
 > **Zero-install, real-time terminal capacity monitor, quota tracker, and local reverse proxy gateway for the Google Gemini API.**  
-> Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v0.13.0 specification.  
+> Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v0.13.1 specification.  
 > **Repository:** [https://github.com/diggingdotit/gemtop](https://github.com/diggingdotit/gemtop)
 
 ## Contents
@@ -38,7 +38,7 @@
 Standalone binaries (`darwin-arm64`, `darwin-amd64`, `linux-amd64`, `linux-arm64`) and SHA256 checksum manifests are published on [GitHub Releases](https://github.com/diggingdotit/gemtop/releases):
 
 ```bash
-VERSION="v0.13.0"
+VERSION="v0.13.1"
 PLATFORM="darwin-arm64" # Options: darwin-arm64, darwin-amd64, linux-amd64, linux-arm64
 
 # 1. Download binary and checksum manifest
@@ -235,7 +235,7 @@ Query live gateway state directly from shell scripts, `tmux`, SketchyBar, or loc
 ```bash
 # Lightweight readiness probe
 curl -s http://localhost:8080/__gemtop/health
-# {"status":"ok","version":"0.13.0","port":8080,"uptime_seconds":142}
+# {"status":"ok","version":"0.13.1","port":8080,"uptime_seconds":142}
 
 # Live JSON snapshot (cost velocity, 10m spend guard, model RPM/TPM, and official agy /usage pools)
 curl -s http://localhost:8080/__gemtop/status | jq '{spend_usd: .estimated_cost_usd, spend_10m: .spend_10m_usd, agy: .antigravity_quotas.groups}'
@@ -329,7 +329,7 @@ Inside `gemtop`, simply press `[l]` at any time to view the quota explainer and 
 * **Local Telemetry Endpoints:** Exposes `/__gemtop/health` and `/__gemtop/status` behind the same loopback security guards for scripts, `tmux`, SketchyBar, and editor status bars without proxying upstream or mutating usage counters.
 * **Credential Masking:** Query string API keys (`?key=...`) are sanitized in logs, error outputs, and TUI metrics (`key=[REDACTED]`).
 * **Terminal Injection Shield:** Strips control characters (C0/C1), Unicode Bidi Overrides, and unsafe line breaks from model output streams.
-* **Passive Read-Only Antigravity Watcher:** When `-w` / `--watch-antigravity` is enabled, transcripts (`~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl`) are opened strictly read-only via `os.DirFS` with a `256 KB` bounded line reader—extracting only model IDs and numeric token counts while never storing, logging, or exposing prompt text or filesystem paths.
+* **Passive Read-Only Antigravity Watcher:** When `-w` / `--watch-antigravity` is enabled, transcripts (`~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl`) are opened strictly read-only via `os.OpenRoot` (`O_NOFOLLOW`, blocking symlinks and non-regular files) with a `256 KB` bounded line reader—extracting only model IDs and numeric token counts while never storing, logging, or exposing prompt text or filesystem paths.
 * **Append-Only JSONL Usage Export (`-u` / `--usage-log`):** Optional `0600` owner-only JSONL completion log confined via `os.OpenRoot` (blocking symlinks and traversal) recording strictly UTC timestamps, source, sanitized model/profile IDs, HTTP status, and numeric token counts.
 * **Supported Go Toolchain Floor (`Go 1.26+`):** Requires Go `1.26+` to enforce an actively security-patched Go runtime (Go's two-release support window) and OS-level `os.OpenRoot` filesystem confinement.
 * **Atomic State Flushing:** Atomic POSIX `0600` owner-only file writes for `~/.gemtop-state.json` and `~/.gemtop.json`.

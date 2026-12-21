@@ -95,7 +95,7 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *st
 			http.Error(rw, "Bad Gateway: Upstream connection error", http.StatusBadGateway)
 		},
 		ModifyResponse: func(res *http.Response) error {
-			modelName := "system-or-meta"
+			modelName := config.ModelIDSystemOrMeta
 			if res.Request != nil {
 				if origin := res.Request.Header.Get("Origin"); origin != "" && IsAllowedOrigin(origin) && res.Request.Header.Get("Sec-Fetch-Site") != "cross-site" {
 					res.Header.Set("Access-Control-Allow-Origin", origin)
@@ -365,7 +365,7 @@ func ResolveModelName(urlPath string) string {
 			return name
 		}
 	}
-	return "system-or-meta"
+	return config.ModelIDSystemOrMeta
 }
 
 // IsAllowedHost validates incoming Host header against local loopback and optional custom allowed hosts.

@@ -430,7 +430,7 @@ func main() {
 	// Multi-instance state isolation: defaults to ~/.gemtop-state.json (or ~/.gemtop-state-<port>.json for non-default ports)
 	stateFilePath := config.ResolveStateFilePath(*flagStateFile, port)
 
-	sortByMetric := "tokens"
+	sortByMetric := config.SortByTokens
 	if cfg.DefaultSortBy != "" {
 		sortByMetric = cfg.DefaultSortBy
 	}
@@ -522,7 +522,7 @@ func main() {
 	var watcherWG sync.WaitGroup
 	if watchAntigravity {
 		watcher := antigravity.NewWatcher(func(model string, usage stats.UsageMetadata) {
-			gatewayState.RecordCompletionWithSource("antigravity", model, http.StatusOK, usage, true, 0, "")
+			gatewayState.RecordCompletionWithSource(config.SourceAntigravity, model, http.StatusOK, usage, true, 0, "")
 		})
 		watcherWG.Add(1)
 		go func() {

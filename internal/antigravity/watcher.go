@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"gemtop/internal/config"
+	"gemtop/internal/fsutil"
 	"gemtop/internal/stats"
 	"gemtop/internal/terminal"
 )
@@ -188,7 +189,7 @@ func (w *Watcher) discoverFiles() []discoveredFile {
 			if seen[clean] {
 				continue
 			}
-			info, err := os.Stat(clean)
+			info, err := os.Lstat(clean)
 			if err != nil || !info.Mode().IsRegular() {
 				continue
 			}
@@ -221,7 +222,7 @@ func seedLastModel(path string, size int64) string {
 	if size <= 0 {
 		return ""
 	}
-	f, err := os.DirFS(filepath.Dir(path)).Open(filepath.Base(path))
+	f, _, err := fsutil.OpenRegularReadOnly(path)
 	if err != nil {
 		return ""
 	}
@@ -229,11 +230,7 @@ func seedLastModel(path string, size int64) string {
 
 	const seedTailBytes = 64 * 1024
 	if size > seedTailBytes {
-		seeker, ok := f.(io.ReadSeeker)
-		if !ok {
-			return ""
-		}
-		if _, err := seeker.Seek(size-seedTailBytes, io.SeekStart); err != nil {
+		if _, err := f.Seek(size-seedTailBytes, io.SeekStart); err != nil {
 			return ""
 		}
 	}
@@ -262,22 +259,15 @@ func seedLastModel(path string, size int64) string {
 }
 
 func (w *Watcher) readAppendedLines(path string, cur *fileCursor) int {
-	dir := filepath.Dir(path)
-	base := filepath.Base(path)
-
-	// Open strictly read-only via os.DirFS to prevent traversal and enforce read-only access.
-	f, err := os.DirFS(dir).Open(base)
+	// Open strictly read-only via os.OpenRoot to block traversal and symlink following.
+	f, _, err := fsutil.OpenRegularReadOnly(path)
 	if err != nil {
 		return 0
 	}
 	defer func() { _ = f.Close() }()
 
 	if cur.offset > 0 {
-		seeker, ok := f.(io.ReadSeeker)
-		if !ok {
-			return 0
-		}
-		if _, err := seeker.Seek(cur.offset, io.SeekStart); err != nil {
+		if _, err := f.Seek(cur.offset, io.SeekStart); err != nil {
 			return 0
 		}
 	}

@@ -810,9 +810,9 @@ func sortModelViews(models []stats.ModelView, sortBy string) []modelOrder {
 	for _, m := range models {
 		score := float64(m.TotalTokens)
 		switch sortBy {
-		case "requests":
+		case config.SortByRequests:
 			score = float64(m.TotalReqs)
-		case "cost":
+		case config.SortByCost:
 			score = m.SpendUSD
 		}
 		ordered = append(ordered, modelOrder{m: m, score: score})
@@ -842,9 +842,9 @@ func sortAntigravityViews(models []stats.ModelView, sortBy string) []modelOrder 
 		}
 		score := float64(toks)
 		switch sortBy {
-		case "requests":
+		case config.SortByRequests:
 			score = float64(turns)
-		case "cost":
+		case config.SortByCost:
 			score = m.SpendUSD
 		}
 		ordered = append(ordered, modelOrder{m: m, score: score})
@@ -1372,7 +1372,7 @@ func HandleKeypressesFromReader(r io.Reader, state *stats.GatewayState, view *Vi
 		pageSizeFn = func() int { return 2 }
 	}
 	if view == nil {
-		view = NewViewState("tokens")
+		view = NewViewState(config.SortByTokens)
 	}
 
 	scrollBy := func(delta int) {

@@ -510,7 +510,7 @@ func (s *GatewayState) rebuildDeprecatedModelsLocked() {
 func (s *GatewayState) flagModelIfDeprecatedLocked(modelName string) {
 	s.ensureConfigDeprecatedCapturedLocked()
 	norm := config.NormalizeModelID(modelName)
-	if norm == "" || norm == "system-or-meta" || !config.IsValidModelID(norm) {
+	if norm == "" || norm == config.ModelIDSystemOrMeta || !config.IsValidModelID(norm) {
 		return
 	}
 	if !config.IsModelDeprecated(norm) {
@@ -566,7 +566,7 @@ func (s *GatewayState) RecordUpstreamError(errMsg string) {
 
 // RecordCompletion atomically updates gateway and model metrics for a finished proxy request.
 func (s *GatewayState) RecordCompletion(modelName string, statusCode int, usage UsageMetadata, hasUsage bool, retryIn time.Duration, clientErr string) {
-	s.RecordCompletionWithSource("proxy", modelName, statusCode, usage, hasUsage, retryIn, clientErr)
+	s.RecordCompletionWithSource(config.SourceProxy, modelName, statusCode, usage, hasUsage, retryIn, clientErr)
 }
 
 func recordModelSampleLocked(models map[string]*ModelStats, cleanModel string, now time.Time, hasUsage bool, prompt, output, thoughts, toolUsePrompt, cached, tokensAdded int, spendUSD, savedUSD float64) {
@@ -736,11 +736,11 @@ func (s *GatewayState) RecordCompletionWithSource(source, modelName string, stat
 
 	cleanSource := terminal.SanitizeTerminalString(source)
 	if cleanSource == "" {
-		cleanSource = "proxy"
+		cleanSource = config.SourceProxy
 	}
 	cleanModel := config.NormalizeModelID(terminal.SanitizeTerminalString(modelName))
 	if !config.IsValidModelID(cleanModel) {
-		cleanModel = "system-or-meta"
+		cleanModel = config.ModelIDSystemOrMeta
 	}
 
 	s.mu.Lock()
@@ -796,14 +796,14 @@ func (s *GatewayState) RecordCompletionWithSource(source, modelName string, stat
 	if shouldTrackModelInActiveView(statusCode, zeroQuota) {
 		s.flagModelIfDeprecatedLocked(cleanModel)
 		recordModelSampleLocked(s.Models, cleanModel, now, hasUsage, prompt, output, thoughts, toolUsePrompt, cached, tokensAdded, reqSpendUSD, reqSavedUSD)
-		if cleanSource == "antigravity" {
+		if cleanSource == config.SourceAntigravity {
 			recordModelSampleLocked(s.AntigravityModels, cleanModel, now, hasUsage, prompt, output, thoughts, toolUsePrompt, cached, tokensAdded, reqSpendUSD, reqSavedUSD)
 			s.recordAntigravityBucketLocked(now, cleanModel, tokensAdded, prompt, output, thoughts, cached)
 		} else {
 			recordModelSampleLocked(s.ProxyModels, cleanModel, now, hasUsage, prompt, output, thoughts, toolUsePrompt, cached, tokensAdded, reqSpendUSD, reqSavedUSD)
 		}
 	} else if isInaccessibleOrRetiredStatus(statusCode, zeroQuota) {
-		if cleanSource == "antigravity" {
+		if cleanSource == config.SourceAntigravity {
 			delete(s.AntigravityModels, cleanModel)
 			if _, ok := s.ProxyModels[cleanModel]; !ok {
 				delete(s.Models, cleanModel)
@@ -1418,7 +1418,7 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 	if len(s.ProxyModels) > 0 || len(s.AntigravityModels) > 0 || len(s.antigravityBuckets) > 0 {
 		snap.SourcesBreakdown = make(map[string]SourceSummary, 2)
 		if len(s.ProxyModels) > 0 {
-			snap.SourcesBreakdown["proxy"] = buildSourceSummary(s.ProxyModels, s.CurrentProfile)
+			snap.SourcesBreakdown[config.SourceProxy] = buildSourceSummary(s.ProxyModels, s.CurrentProfile)
 		}
 		if len(s.AntigravityModels) > 0 || len(s.antigravityBuckets) > 0 {
 			agySummary := buildSourceSummary(s.AntigravityModels, s.CurrentProfile)
@@ -1429,7 +1429,7 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 				agySummary.Window7dTurns += mv.Window7dTurns
 				agySummary.Window7dTokens += mv.Window7dTokens
 			}
-			snap.SourcesBreakdown["antigravity"] = agySummary
+			snap.SourcesBreakdown[config.SourceAntigravity] = agySummary
 			snap.AntigravityAnchored = anchored
 			snap.AntigravityNextReset = nextReset
 			snap.Antigravity5hRolloff = rolloff5h

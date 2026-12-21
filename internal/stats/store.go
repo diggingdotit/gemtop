@@ -2,13 +2,11 @@ package stats
 
 import (
 	"encoding/json"
-	"io"
-	"os"
-	"path/filepath"
 	"sort"
 	"time"
 
 	"gemtop/internal/config"
+	"gemtop/internal/fsutil"
 	"gemtop/internal/terminal"
 )
 
@@ -146,36 +144,7 @@ func (st *StateStore) Save(state *GatewayState) error {
 		return err
 	}
 
-	dir := filepath.Dir(st.path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-
-	tmp, err := os.CreateTemp(dir, ".gemtop-state-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer func() {
-		_ = os.Remove(tmpName) // Clean up if rename fails.
-	}()
-
-	if err := tmp.Chmod(0600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, st.path)
+	return fsutil.WriteFileAtomic0600(st.path, data)
 }
 
 // Load reads bounded, validated same-day session statistics from disk into state.
@@ -190,34 +159,8 @@ func (st *StateStore) Load(state *GatewayState) {
 		loc = time.UTC
 	}
 
-	clean := filepath.Clean(st.path)
-	dir := filepath.Dir(clean)
-	base := filepath.Base(clean)
-	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
-		return
-	}
-
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return
-	}
-	defer func() { _ = root.Close() }()
-
-	if info, statErr := root.Lstat(base); statErr != nil || !info.Mode().IsRegular() {
-		return
-	}
-	f, err := root.Open(base)
-	if err != nil {
-		return
-	}
-	finfo, statErr := f.Stat()
-	if statErr != nil || !finfo.Mode().IsRegular() {
-		_ = f.Close()
-		return
-	}
-	data, readErr := io.ReadAll(io.LimitReader(f, maxDiskStateBytes+1))
-	_ = f.Close()
-	if readErr != nil || len(data) > maxDiskStateBytes {
+	data, readErr := fsutil.ReadBoundedRegularFile(st.path, maxDiskStateBytes)
+	if readErr != nil {
 		return
 	}
 

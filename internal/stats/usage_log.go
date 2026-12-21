@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"gemtop/internal/config"
 	"gemtop/internal/terminal"
 )
 
@@ -106,7 +107,7 @@ func (l *UsageLogger) Write(entry UsageLogEntry) error {
 	}
 	entry.Source = terminal.SanitizeTerminalString(entry.Source)
 	if entry.Source == "" {
-		entry.Source = "proxy"
+		entry.Source = config.SourceProxy
 	}
 	entry.Profile = terminal.SanitizeTerminalString(entry.Profile)
 	entry.Model = terminal.SanitizeTerminalString(entry.Model)

@@ -1,6 +1,10 @@
 package tui
 
-import "sync"
+import (
+	"sync"
+
+	"gemtop/internal/config"
+)
 
 // ModalKind identifies the currently active full-screen TUI overlay.
 type ModalKind int
@@ -76,9 +80,9 @@ type ViewState struct {
 // NewViewState constructs a ViewState initialized with defaultSortBy ("tokens", "requests", or "cost").
 func NewViewState(defaultSortBy string) *ViewState {
 	switch defaultSortBy {
-	case "requests", "cost":
+	case config.SortByRequests, config.SortByCost:
 	default:
-		defaultSortBy = "tokens"
+		defaultSortBy = config.SortByTokens
 	}
 	return &ViewState{
 		sortBy: defaultSortBy,
@@ -88,7 +92,7 @@ func NewViewState(defaultSortBy string) *ViewState {
 // Snapshot returns a thread-safe immutable copy of the current TUI presentation state.
 func (v *ViewState) Snapshot() ViewSnapshot {
 	if v == nil {
-		return ViewSnapshot{SortBy: "tokens"}
+		return ViewSnapshot{SortBy: config.SortByTokens}
 	}
 	v.mu.RLock()
 	defer v.mu.RUnlock()
@@ -191,12 +195,12 @@ func (v *ViewState) ToggleSort() string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	switch v.sortBy {
-	case "tokens":
-		v.sortBy = "requests"
-	case "requests":
-		v.sortBy = "cost"
+	case config.SortByTokens:
+		v.sortBy = config.SortByRequests
+	case config.SortByRequests:
+		v.sortBy = config.SortByCost
 	default:
-		v.sortBy = "tokens"
+		v.sortBy = config.SortByTokens
 	}
 	v.aiStudioScroll = 0
 	v.antigravityScroll = 0
