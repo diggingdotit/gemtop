@@ -52,34 +52,6 @@ type cliFlags struct {
 	help             bool
 }
 
-// Global configuration flags bound to defaultFlags via registerFlags in init.
-var (
-	defaultFlags cliFlags
-
-	flagPort             = &defaultFlags.port
-	flagProfile          = &defaultFlags.profile
-	flagConfigFile       = &defaultFlags.configFile
-	flagProfilesFile     = &defaultFlags.profilesFile
-	flagOverride         = &defaultFlags.override
-	flagTarget           = &defaultFlags.target
-	flagTimeout          = &defaultFlags.timeout
-	flagPlain            = &defaultFlags.plain
-	flagNoColor          = &defaultFlags.noColor
-	flagStateFile        = &defaultFlags.stateFile
-	flagResetState       = &defaultFlags.resetState
-	flagAutoPort         = &defaultFlags.autoPort
-	flagUsageLog         = &defaultFlags.usageLog
-	flagWatchAntigravity = &defaultFlags.watchAntigravity
-	flagAgyUsageInterval = &defaultFlags.agyUsageInterval
-	flagVersion          = &defaultFlags.version
-	flagV                = &defaultFlags.version
-	flagHelp             = &defaultFlags.help
-)
-
-func init() {
-	registerFlags(flag.CommandLine, &defaultFlags)
-}
-
 // registerFlags registers all canonical flags and their single-letter POSIX-style aliases on fs.
 func registerFlags(fs *flag.FlagSet, opts *cliFlags) {
 	fs.BoolVar(&opts.autoPort, "auto-port", false, "Automatically bind to the next available loopback port if target port is already in use")
@@ -136,6 +108,21 @@ func registerFlags(fs *flag.FlagSet, opts *cliFlags) {
 	fs.Usage = func() {
 		printUsage(fs.Output())
 	}
+}
+
+func parseCLI(args []string, stderr io.Writer) (cliFlags, map[string]bool, error) {
+	var opts cliFlags
+	fs := flag.NewFlagSet("gemtop", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	registerFlags(fs, &opts)
+	if err := fs.Parse(args); err != nil {
+		return cliFlags{}, nil, err
+	}
+	visited := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
+	return opts, visited, nil
 }
 
 // printUsage writes grouped POSIX/GNU-style CLI flag documentation to w.
@@ -195,24 +182,58 @@ func validateTargetURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// main initializes the gateway, starts the HTTP reverse proxy, and runs the TUI loop.
-func main() {
-	flag.Parse()
-
-	if *flagHelp {
-		printUsage(os.Stdout)
-		return
+// bindLoopbackListener binds strictly to localhost:<port> with optional sequential auto-port fallback.
+func bindLoopbackListener(port int, autoPort bool, stdout io.Writer) (net.Listener, int, error) {
+	addr := "localhost:" + strconv.Itoa(port)
+	listener, err := net.Listen("tcp", addr)
+	if err != nil && autoPort && (strings.Contains(err.Error(), "address already in use") || errors.Is(err, syscall.EADDRINUSE)) {
+		originalPort := port
+		for offset := 1; offset <= 10; offset++ {
+			tryPort := originalPort + offset
+			tryAddr := "localhost:" + strconv.Itoa(tryPort)
+			if l, tryErr := net.Listen("tcp", tryAddr); tryErr == nil {
+				_, _ = fmt.Fprintf(stdout, "ℹ️  Port %d was in use; auto-port bound to %s\n", originalPort, tryAddr)
+				return l, tryPort, nil
+			}
+		}
 	}
+	if err != nil {
+		if strings.Contains(err.Error(), "address already in use") || errors.Is(err, syscall.EADDRINUSE) {
+			return nil, 0, fmt.Errorf("❌ Error: Port %d is in use. Run with -port=%d or use -auto-port", port, port+1)
+		}
+		return nil, 0, fmt.Errorf("failed to bind on %s: %w", addr, err)
+	}
+	return listener, port, nil
+}
 
-	if *flagVersion || *flagV {
-		fmt.Printf("gemtop v%s\n", config.AppVersion)
-		return
+// main delegates to run() so deferred cleanup and terminal restoration always execute cleanly.
+func main() {
+	if err := run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// run is the testable composition root for gemtop.
+func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	opts, visited, err := parseCLI(args, stderr)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if opts.help {
+		printUsage(stdout)
+		return nil
+	}
+	if opts.version {
+		_, _ = fmt.Fprintf(stdout, "gemtop v%s\n", config.AppVersion)
+		return nil
 	}
 
 	// Section 6: NO_COLOR Compliance.
-	if os.Getenv("NO_COLOR") != "" || *flagNoColor {
-		tui.SetColorEnabled(false)
-	}
+	renderer := tui.NewRenderer(os.Getenv("NO_COLOR") == "" && !opts.noColor)
 
 	// Section 4.2: America/Los_Angeles Pacific Time location for midnight rollover.
 	pacificLoc, err := time.LoadLocation("America/Los_Angeles")
@@ -220,29 +241,30 @@ func main() {
 		pacificLoc = time.FixedZone("PST", -8*3600)
 	}
 
-	// Load unified hybrid configuration (Embedded Defaults + ~/.gemtop.json overlay)
-	catalog, cfgErr := config.LoadCatalog(*flagConfigFile)
+	// Load unified hybrid configuration (Embedded Defaults + ~/.gemtop.json overlay).
+	catalog, cfgErr := config.LoadCatalog(opts.configFile)
 	if cfgErr != nil {
 		log.Printf("Warning: failed to load config: %v", cfgErr)
 		catalog = config.NewDefaultCatalog()
 	}
 	cfg := catalog.AppConfig()
 
-	// Apply CLI flag overrides over config file settings (standard precedence)
 	port := cfg.Port
-	if *flagPort > 0 {
-		port = *flagPort
+	if opts.port > 0 {
+		port = opts.port
 	}
 	if port <= 0 {
 		port = 8080
 	}
 
-	// Section 6 & 7: Terminal raw mode guard and early signal trap before opening the TCP listener
-	// so SIGINT/SIGTERM arriving immediately after port bind always triggers clean shutdown.
-	fi, statErr := os.Stdin.Stat()
-	isTerminal := statErr == nil && (fi.Mode()&os.ModeCharDevice) != 0
+	isTerminal := false
+	if f, ok := stdin.(*os.File); ok {
+		if fi, statErr := f.Stat(); statErr == nil && (fi.Mode()&os.ModeCharDevice) != 0 {
+			isTerminal = true
+		}
+	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
 	sigChan := make(chan os.Signal, 2)
@@ -255,68 +277,49 @@ func main() {
 		case <-sigChan:
 			cancel()
 		}
-		// If a second termination signal arrives while shutting down, force terminal restoration and terminate immediately.
 		select {
 		case <-ctx.Done():
 			return
 		case <-sigChan:
-			if isTerminal && !*flagPlain {
+			if isTerminal && !opts.plain {
 				terminal.RestoreTerminal()
 			}
 			os.Exit(130)
 		}
 	}()
 
-	// Section 3.1 & 5.1: Dual-Stack loopback binding strictly to localhost with auto-port support.
-	addr := "localhost:" + strconv.Itoa(port)
-	listener, err := net.Listen("tcp", addr)
-	if err != nil && *flagAutoPort && (strings.Contains(err.Error(), "address already in use") || errors.Is(err, syscall.EADDRINUSE)) {
-		originalPort := port
-		for offset := 1; offset <= 10; offset++ {
-			tryPort := originalPort + offset
-			tryAddr := "localhost:" + strconv.Itoa(tryPort)
-			if l, tryErr := net.Listen("tcp", tryAddr); tryErr == nil {
-				listener = l
-				port = tryPort
-				addr = tryAddr
-				err = nil
-				fmt.Printf("ℹ️  Port %d was in use; auto-port bound to %s\n", originalPort, addr)
-				break
-			}
-		}
-	}
+	listener, port, err := bindLoopbackListener(port, opts.autoPort, stdout)
 	if err != nil {
-		// Section 10: Port collision handling.
-		if strings.Contains(err.Error(), "address already in use") || errors.Is(err, syscall.EADDRINUSE) {
-			fmt.Fprintf(os.Stderr, "❌ Error: Port %d is in use. Run with -port=%d or use -auto-port\n", port, port+1)
-			os.Exit(1)
-		}
-		log.Fatalf("Failed to bind on %s: %v", addr, err)
+		return err
 	}
+	defer func() { _ = listener.Close() }()
 
 	activeProfile := cfg.DefaultProfile
-	if *flagProfile != "" {
-		activeProfile = *flagProfile
+	if opts.profile != "" {
+		activeProfile = opts.profile
 	}
 	if activeProfile == "" {
 		activeProfile = "paid"
 	}
 
 	targetStr := cfg.Target
-	if *flagTarget != "" {
-		targetStr = *flagTarget
+	if opts.target != "" {
+		targetStr = opts.target
 	}
 	if targetStr == "" {
 		targetStr = "https://generativelanguage.googleapis.com"
 	}
 
-	catalog.LoadCustomProfiles(*flagProfilesFile)
-	catalog.ApplyOverride(activeProfile, *flagOverride)
+	targetURL, err := validateTargetURL(targetStr)
+	if err != nil {
+		return err
+	}
+
+	catalog.LoadCustomProfiles(opts.profilesFile)
+	catalog.ApplyOverride(activeProfile, opts.override)
 	driftDetected, driftLegacyModels, driftBaselineMajor := catalog.DriftStatus()
 
-	// Multi-instance state isolation: defaults to ~/.gemtop-state.json (or ~/.gemtop-state-<port>.json for non-default ports)
-	stateFilePath := config.ResolveStateFilePath(*flagStateFile, port)
-
+	stateFilePath := config.ResolveStateFilePath(opts.stateFile, port)
 	sortByMetric := config.SortByTokens
 	if cfg.DefaultSortBy != "" {
 		sortByMetric = cfg.DefaultSortBy
@@ -324,28 +327,29 @@ func main() {
 
 	gatewayState := stats.NewGatewayState(activeProfile, driftDetected, driftLegacyModels, driftBaselineMajor)
 	gatewayState.SetCatalog(catalog)
+	gatewayState.SetTargetHost(targetURL.Host)
+
 	if cfg.AntigravityWeekStart != "" {
-		anchor, err := config.ParseAntigravityWeekStart(cfg.AntigravityWeekStart)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: ignoring invalid antigravity_week_start (%v); using rolling 7d window\n", err)
+		anchor, anchorErr := config.ParseAntigravityWeekStart(cfg.AntigravityWeekStart)
+		if anchorErr != nil {
+			_, _ = fmt.Fprintf(stderr, "Warning: ignoring invalid antigravity_week_start (%v); using rolling 7d window\n", anchorErr)
 		} else if anchor.Set {
 			catalog.SetWeeklyAnchor(anchor)
 			gatewayState.SetAntigravityAnchor(anchor)
 		}
 	}
+
 	viewState := tui.NewViewState(sortByMetric)
 	stateStore := stats.NewStateStore(stateFilePath, pacificLoc)
 
 	watchAntigravity := cfg.ShouldWatchAntigravity()
+	if visited["w"] || visited["watch-antigravity"] {
+		watchAntigravity = opts.watchAntigravity
+	}
 	agyPollOverride := -1
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "w" || f.Name == "watch-antigravity" {
-			watchAntigravity = *flagWatchAntigravity
-		}
-		if f.Name == "U" || f.Name == "agy-usage-interval" {
-			agyPollOverride = *flagAgyUsageInterval
-		}
-	})
+	if visited["U"] || visited["agy-usage-interval"] {
+		agyPollOverride = opts.agyUsageInterval
+	}
 	if watchAntigravity {
 		gatewayState.SetSources([]string{"Proxy", "Antigravity"})
 	}
@@ -353,35 +357,29 @@ func main() {
 	gatewayState.OnClear = func() {
 		_ = stateStore.Save(gatewayState)
 	}
-
-	if *flagResetState {
+	if opts.resetState {
 		_ = stateStore.Save(gatewayState)
 	} else {
 		stateStore.Load(gatewayState)
 	}
 
-	if *flagPlain {
+	if opts.plain {
+		plainLog := tui.NewPlainLogger(stdout)
 		gatewayState.OnCompletion = func(model string, statusCode int, _ stats.UsageMetadata, _ bool) {
-			tui.PrintPlainLog(gatewayState, catalog, model, statusCode)
+			plainLog.Log(gatewayState, catalog, model, statusCode)
 		}
 	}
 
-	targetURL, err := validateTargetURL(targetStr)
-	if err != nil {
-		log.Fatalf("%v", err)
-	}
-	gatewayState.SetTargetHost(targetURL.Host)
-
 	usageLogRaw := cfg.UsageLog
-	if *flagUsageLog != "" {
-		usageLogRaw = *flagUsageLog
+	if opts.usageLog != "" {
+		usageLogRaw = opts.usageLog
 	}
 	var usageLogger *stats.UsageLogger
 	if usageLogRaw != "" {
 		var ulErr error
 		usageLogger, ulErr = stats.NewUsageLogger(config.ExpandHome(usageLogRaw))
 		if ulErr != nil {
-			log.Fatalf("Invalid usage log path: %v", ulErr)
+			return fmt.Errorf("invalid usage log path: %w", ulErr)
 		}
 		gatewayState.OnUsageLog = func(entry stats.UsageLogEntry) {
 			_ = usageLogger.Write(entry)
@@ -392,12 +390,11 @@ func main() {
 	if cfg.TimeoutSeconds > 0 {
 		timeoutSec = cfg.TimeoutSeconds
 	}
-	if *flagTimeout > 0 {
-		timeoutSec = *flagTimeout
+	if opts.timeout > 0 {
+		timeoutSec = opts.timeout
 	}
 
 	proxyHandler := proxy.NewGatewayReverseProxy(targetURL, time.Duration(timeoutSec)*time.Second, gatewayState, catalog)
-
 	handler := proxy.NewGatewayHandler(proxyHandler, cfg.AllowedHosts, gatewayState, port)
 
 	// Section 5.5: HTTP server timeout hardening against slow connection starvation.
@@ -443,15 +440,14 @@ func main() {
 	}
 
 	go func() {
-		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
-			log.Printf("Proxy error: %v", err)
+		if serveErr := server.Serve(listener); serveErr != nil && serveErr != http.ErrServerClosed {
+			log.Printf("Proxy error: %v", serveErr)
 			cancel()
 		}
 	}()
 
 	triggerRender := make(chan struct{}, 1)
 
-	// Section 6 & 7: Instant responsive window resize via POSIX SIGWINCH signal.
 	winchChan := make(chan os.Signal, 1)
 	signal.Notify(winchChan, syscall.SIGWINCH)
 	defer signal.Stop(winchChan)
@@ -469,13 +465,11 @@ func main() {
 		}
 	}()
 
-	rawModeActive := false
-	if isTerminal && !*flagPlain {
-		if _, err := terminal.SetRawMode(); err == nil {
-			rawModeActive = true
+	if isTerminal && !opts.plain {
+		if rawErr := terminal.SetRawMode(); rawErr == nil {
 			defer terminal.RestoreTerminal()
 			defer terminal.RecoverWithTerminalRestore("main loop", nil)
-			fmt.Print("\033[?1049h\033[?25l") // Enter alternate screen buffer and hide cursor.
+			_, _ = fmt.Fprint(stdout, "\033[?1049h\033[?25l") // Enter alternate screen buffer and hide cursor.
 			go tui.HandleKeypresses(gatewayState, viewState, catalog, cancel, triggerRender)
 		}
 	}
@@ -484,31 +478,70 @@ func main() {
 	if cfg.RefreshIntervalMS > 0 {
 		refreshDuration = time.Duration(cfg.RefreshIntervalMS) * time.Millisecond
 	}
-	ticker := time.NewTicker(refreshDuration)
+
+	runEventLoop(ctx, eventLoopParams{
+		opts:            opts,
+		port:            port,
+		stdout:          stdout,
+		pacificLoc:      pacificLoc,
+		refreshDuration: refreshDuration,
+		catalog:         catalog,
+		renderer:        renderer,
+		gatewayState:    gatewayState,
+		viewState:       viewState,
+		stateStore:      stateStore,
+		server:          server,
+		usageLogger:     usageLogger,
+		watcherWG:       &watcherWG,
+		triggerRender:   triggerRender,
+	})
+	return nil
+}
+
+type eventLoopParams struct {
+	opts            cliFlags
+	port            int
+	stdout          io.Writer
+	pacificLoc      *time.Location
+	refreshDuration time.Duration
+	catalog         *config.Catalog
+	renderer        *tui.Renderer
+	gatewayState    *stats.GatewayState
+	viewState       *tui.ViewState
+	stateStore      *stats.StateStore
+	server          *http.Server
+	usageLogger     *stats.UsageLogger
+	watcherWG       *sync.WaitGroup
+	triggerRender   <-chan struct{}
+}
+
+func runEventLoop(ctx context.Context, p eventLoopParams) {
+	ticker := time.NewTicker(p.refreshDuration)
 	defer ticker.Stop()
 
 	flushTicker := time.NewTicker(30 * time.Second)
 	defer flushTicker.Stop()
 
-	lastPacificDate := time.Now().In(pacificLoc).Format("2006-01-02")
+	lastPacificDate := time.Now().In(p.pacificLoc).Format("2006-01-02")
 	firstRender := true
 
-	if !*flagPlain {
-		fmt.Print("\033[2J\033[H")
+	if !p.opts.plain {
+		_, _ = fmt.Fprint(p.stdout, "\033[2J\033[H")
 	}
 
 	renderScreen := func(now time.Time) {
-		if *flagPlain {
+		if p.opts.plain {
 			return
 		}
 		w, h := terminal.GetTerminalSize()
-		if w < 80 || h < 24 {
-			fmt.Print("\033[H\033[2J")
-			fmt.Printf("[gemtop: Terminal too small (need 80x24, currently %dx%d). Enlarge window or run with -plain]\n", w, h)
+		if w < tui.MinTermCols || h < tui.MinTermRows {
+			_, _ = fmt.Fprint(p.stdout, "\033[H\033[2J")
+			_, _ = fmt.Fprintf(p.stdout, "[gemtop: Terminal too small (need %dx%d, currently %dx%d). Enlarge window or run with -plain]\n",
+				tui.MinTermCols, tui.MinTermRows, w, h)
 			return
 		}
 
-		vs := viewState.Snapshot()
+		vs := p.viewState.Snapshot()
 		var output string
 		switch vs.ActiveModal {
 		case tui.ModalQuotas:
@@ -516,49 +549,46 @@ func main() {
 		case tui.ModalHelp:
 			output = tui.RenderHelpOverlay()
 		default:
-			dashSnap := gatewayState.DashboardView(now)
+			dashSnap := p.gatewayState.DashboardView(now)
 			hasQuotas := dashSnap.AntigravityQuotas.Available && len(dashSnap.AntigravityQuotas.Groups) > 0
 			if len(dashSnap.ProxyModels) == 0 && len(dashSnap.AntigravityModels) == 0 && len(dashSnap.Models) == 0 && !hasQuotas {
-				output = tui.RenderEmptyState(dashSnap, catalog, port)
+				output = tui.RenderEmptyState(dashSnap, p.catalog, p.port)
 			} else {
-				output = tui.RenderActiveDashboard(dashSnap, vs, catalog, port, h, now)
+				output = p.renderer.RenderActiveDashboard(dashSnap, vs, p.catalog, p.port, h, now)
 			}
 		}
 
-		fmt.Print("\033[H" + tui.FormatScreen(output))
+		_, _ = fmt.Fprint(p.stdout, "\033[H"+tui.FormatScreen(output))
 	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			shutdownCtx, sCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = server.Shutdown(shutdownCtx)
+			_ = p.server.Shutdown(shutdownCtx)
 			sCancel()
-			watcherWG.Wait()
-			if usageLogger != nil {
-				_ = usageLogger.Close()
+			p.watcherWG.Wait()
+			if p.usageLogger != nil {
+				_ = p.usageLogger.Close()
 			}
-			_ = stateStore.Save(gatewayState)
-			if err := config.EnsureSecureConfigPermissions(*flagConfigFile); err != nil {
+			_ = p.stateStore.Save(p.gatewayState)
+			if err := config.EnsureSecureConfigPermissions(p.opts.configFile); err != nil {
 				log.Printf("warning: secure config permissions check: %v", err)
 			}
-			if rawModeActive {
-				terminal.RestoreTerminal()
-			}
-			fmt.Println("\ngemtop: Clean shutdown completed.")
+			_, _ = fmt.Fprintln(p.stdout, "\ngemtop: Clean shutdown completed.")
 			return
 
 		case <-flushTicker.C:
-			_ = stateStore.Save(gatewayState)
+			_ = p.stateStore.Save(p.gatewayState)
 
-		case <-triggerRender:
+		case <-p.triggerRender:
 			renderScreen(time.Now())
 
 		case now := <-ticker.C:
-			stateStore.CheckMidnightRollover(gatewayState, &lastPacificDate)
-			gatewayState.RecalculateWindows(now)
+			p.stateStore.CheckMidnightRollover(p.gatewayState, &lastPacificDate)
+			p.gatewayState.RecalculateWindows(now)
 
-			if viewState.Snapshot().IsPaused && !firstRender {
+			if p.viewState.Snapshot().IsPaused && !firstRender {
 				continue
 			}
 			firstRender = false

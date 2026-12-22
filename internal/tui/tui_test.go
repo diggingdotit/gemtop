@@ -19,22 +19,21 @@ func testCatalog() *config.Catalog {
 }
 
 func TestStatusBadgeFormatting(t *testing.T) {
-	SetColorEnabled(false) // Strip ANSI
-	defer SetColorEnabled(true)
+	mono := NewRenderer(false) // Strip ANSI
 
-	b1 := RenderStatusBadge(50)
-	if !strings.Contains(b1, "[OK]") {
-		t.Errorf("expected [OK], got %s", b1)
+	b1 := mono.RenderStatusBadge(50)
+	if b1 != "[OK]" {
+		t.Errorf("expected [OK], got %q", b1)
 	}
 
-	b2 := RenderStatusBadge(85)
-	if !strings.Contains(b2, "[WARN]") {
-		t.Errorf("expected [WARN], got %s", b2)
+	b2 := mono.RenderStatusBadge(85)
+	if b2 != "[WARN]" {
+		t.Errorf("expected [WARN], got %q", b2)
 	}
 
-	b3 := RenderStatusBadge(95)
-	if !strings.Contains(b3, "[CRIT]") {
-		t.Errorf("expected [CRIT], got %s", b3)
+	b3 := mono.RenderStatusBadge(95)
+	if b3 != "[CRIT]" {
+		t.Errorf("expected [CRIT], got %q", b3)
 	}
 }
 
@@ -503,7 +502,7 @@ func TestCachingHitRateDenominator(t *testing.T) {
 		}}
 		snap := stats.DashboardSnapshot{Profile: "paid"}
 		budget := computeLayoutBudget(30, DensityAuto, 1, 0, 0, false)
-		renderAIStudioSection(&buf, snap, ordered, testCatalog(), "paid", 8080, budget, 0, true, false, now)
+		NewRenderer(true).renderAIStudioSection(&buf, snap, ordered, testCatalog(), "paid", 8080, budget, 0, true, false, now)
 		out := buf.String()
 		if !strings.Contains(out, tc.want) {
 			t.Errorf("for prompt=%d cached=%d, expected %q in:\n%s", tc.prompt, tc.cached, tc.want, out)

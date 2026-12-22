@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -43,29 +44,50 @@ func TestProxyServerServeErrorCancelsContext(t *testing.T) {
 }
 
 func TestFlagDefaults(t *testing.T) {
-	if *flagConfigFile != "~/.gemtop.json" {
-		t.Errorf("expected default flagConfigFile '~/.gemtop.json', got %q", *flagConfigFile)
+	opts, _, err := parseCLI(nil, io.Discard)
+	if err != nil {
+		t.Fatalf("parseCLI(nil) failed: %v", err)
 	}
-	if *flagProfilesFile != "~/.gemtop-profiles.json" {
-		t.Errorf("expected default flagProfilesFile '~/.gemtop-profiles.json', got %q", *flagProfilesFile)
+	if opts.configFile != "~/.gemtop.json" {
+		t.Errorf("expected default configFile '~/.gemtop.json', got %q", opts.configFile)
 	}
-	if *flagPlain != false {
-		t.Errorf("expected default flagPlain false, got true")
+	if opts.profilesFile != "~/.gemtop-profiles.json" {
+		t.Errorf("expected default profilesFile '~/.gemtop-profiles.json', got %q", opts.profilesFile)
 	}
-	if *flagNoColor != false {
-		t.Errorf("expected default flagNoColor false, got true")
+	if opts.plain {
+		t.Errorf("expected default plain false, got true")
 	}
-	if *flagVersion != false {
-		t.Errorf("expected default flagVersion false, got true")
+	if opts.noColor {
+		t.Errorf("expected default noColor false, got true")
 	}
-	if *flagV != false {
-		t.Errorf("expected default flagV false, got true")
+	if opts.version {
+		t.Errorf("expected default version false, got true")
 	}
-	if *flagResetState != false {
-		t.Errorf("expected default flagResetState false, got true")
+	if opts.resetState {
+		t.Errorf("expected default resetState false, got true")
 	}
-	if *flagAgyUsageInterval != -1 {
-		t.Errorf("expected default flagAgyUsageInterval -1 (defer to config), got %d", *flagAgyUsageInterval)
+	if opts.agyUsageInterval != -1 {
+		t.Errorf("expected default agyUsageInterval -1 (defer to config), got %d", opts.agyUsageInterval)
+	}
+}
+
+func TestRunVersionAndHelp(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), []string{"-v"}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("run(-v) failed: %v", err)
+	}
+	wantVer := "gemtop v" + config.AppVersion + "\n"
+	if stdout.String() != wantVer {
+		t.Errorf("run(-v) stdout = %q; want %q", stdout.String(), wantVer)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(context.Background(), []string{"--help"}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("run(--help) failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "Usage: gemtop [options]") {
+		t.Errorf("run(--help) missing usage header: %q", stdout.String())
 	}
 }
 

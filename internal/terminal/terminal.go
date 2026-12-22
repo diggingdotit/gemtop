@@ -52,10 +52,10 @@ func GetTerminalSize() (int, int) {
 }
 
 // SetRawMode enables cbreak non-echo mode on the terminal for single-keypress interaction.
-func SetRawMode() (*exec.Cmd, error) {
+func SetRawMode() error {
 	cmd := exec.Command("stty", "cbreak", "-echo")
 	cmd.Stdin = os.Stdin
-	return cmd, cmd.Run()
+	return cmd.Run()
 }
 
 // RestoreTerminal restores normal echo terminal line buffering, cursor visibility, and primary screen buffer.
