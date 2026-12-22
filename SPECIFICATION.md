@@ -13,6 +13,7 @@ A zero-install, real-time terminal capacity monitor, local gateway, and quota go
 * **Target Platforms:** POSIX Unix systems — macOS Apple Silicon (`darwin-arm64`), macOS Intel (`darwin-amd64`), Linux (`linux-amd64`, `linux-arm64`).
 * **License:** Apache License 2.0 (`LICENSE`).
 * **Distribution Mechanics:** Source compilation (`go build -ldflags="-s -w" -o gemtop ./cmd/gemtop`) and pre-compiled standalone Go binary releases accompanied by SHA256 integrity checksums (`checksums.txt`).
+* **Self-Contained Repository & Portable Paths:** All tracked source files, scripts, hooks, CI workflows, and documentation must be strictly self-contained with zero machine-local paths (`/Users/...`, `/home/...`, personal workspace directories, or hardcoded external tool locations). Runtime user-home paths (`~/.gemtop.json`, `~/.gemtop-state*.json`, `~/.gemini/...`) must resolve portably via `os.UserHomeDir()`, and optional developer hooks (such as `scripts/hooks/pre-push`) must resolve helper tools via environment override or `PATH` with a clean fallback to standard Go tooling (`go vet`, `go test -race`).
 * **Standard Go Project Layout (`cmd/`, `internal/`, `tests/`):**
   * `cmd/gemtop/`: Composition root and main application entrypoint (`main.go`, `main_test.go`).
   * `internal/antigravity/`: Passive, read-only `os.OpenRoot`-confined byte-offset polling watcher for local Antigravity JSONL transcripts (`watcher.go`, `watcher_test.go`) plus configurable, non-blocking `agy usage --output-format json` quota poller (`usage_poller.go`, `usage_poller_test.go`).
@@ -516,6 +517,7 @@ type AppConfig struct {
 ## Section 11: Specification Invariants & Compliance Checklist
 
 * [x] **Zero Dependencies:** Pure Go standard library (`CGO_ENABLED=0`).
+* [x] **Self-Contained & Portable:** Zero machine-local paths or hardcoded external tool paths in tracked files; runtime home paths resolve portably and developer hooks fall back cleanly to standard Go tooling.
 * [x] **Active Models Only:** Gemini 4 Hydrogen, Neon, Carbon.
 * [x] **Multi-Instance Isolation:** Port-namespaced state files.
 * [x] **POSIX Multi-Platform:** macOS and Linux support.
