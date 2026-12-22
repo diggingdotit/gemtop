@@ -329,8 +329,32 @@ type rawUsageResponse struct {
 	ModelGroupsCamel []rawUsageGroup   `json:"modelGroups"`
 }
 
-// ParseUsageJSON parses `agy usage --output-format json` payloads into sanitized quota groups,
-// supporting both the live `command.data.groups[].buckets[]` CLI envelope and legacy `model_groups` payloads.
+func isThirdPartyQuotaGroup(name string, buckets []rawUsageBucket) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if strings.Contains(lower, "claude") ||
+		strings.Contains(lower, "gpt") ||
+		strings.Contains(lower, "openai") ||
+		strings.Contains(lower, "anthropic") {
+		return true
+	}
+	if len(buckets) > 0 {
+		allThirdParty := true
+		for _, b := range buckets {
+			if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(b.ID)), "3p-") {
+				allThirdParty = false
+				break
+			}
+		}
+		if allThirdParty {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseUsageJSON parses `agy usage --output-format json` payloads into sanitized Google/Gemini quota groups,
+// filtering out third-party (Claude/GPT) pools while supporting both the live
+// `command.data.groups[].buckets[]` CLI envelope and legacy `model_groups` payloads.
 func ParseUsageJSON(raw []byte) ([]stats.AntigravityQuotaGroup, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -347,11 +371,15 @@ func ParseUsageJSON(raw []byte) ([]stats.AntigravityQuotaGroup, error) {
 		cmdGroups = resp.Command.Data.Groups
 	}
 	if len(cmdGroups) > 0 {
-		limit := min(len(cmdGroups), maxUsageGroups)
-		groups := make([]stats.AntigravityQuotaGroup, 0, limit)
-		for i := range limit {
-			cg := cmdGroups[i]
+		groups := make([]stats.AntigravityQuotaGroup, 0, min(len(cmdGroups), maxUsageGroups))
+		for i, cg := range cmdGroups {
+			if len(groups) >= maxUsageGroups {
+				break
+			}
 			name := terminal.SanitizeTerminalString(strings.TrimSpace(cg.Name))
+			if isThirdPartyQuotaGroup(name, cg.Buckets) {
+				continue
+			}
 			if name == "" {
 				name = fmt.Sprintf("Pool %d", i+1)
 			}
@@ -381,6 +409,9 @@ func ParseUsageJSON(raw []byte) ([]stats.AntigravityQuotaGroup, error) {
 				Weekly:    weekly,
 			})
 		}
+		if len(groups) == 0 {
+			return nil, errors.New("agy usage response contains no Gemini quota groups")
+		}
 		return groups, nil
 	}
 
@@ -392,15 +423,19 @@ func ParseUsageJSON(raw []byte) ([]stats.AntigravityQuotaGroup, error) {
 		return nil, errors.New("agy usage response contains no quota groups")
 	}
 
-	limit := min(len(rawGroups), maxUsageGroups)
-	groups := make([]stats.AntigravityQuotaGroup, 0, limit)
-	for i := range limit {
-		rg := rawGroups[i]
+	groups := make([]stats.AntigravityQuotaGroup, 0, min(len(rawGroups), maxUsageGroups))
+	for i, rg := range rawGroups {
+		if len(groups) >= maxUsageGroups {
+			break
+		}
 		name := strings.TrimSpace(rg.GroupName)
 		if name == "" {
 			name = strings.TrimSpace(rg.GroupNameCamel)
 		}
 		name = terminal.SanitizeTerminalString(name)
+		if isThirdPartyQuotaGroup(name, nil) {
+			continue
+		}
 		if name == "" {
 			name = fmt.Sprintf("Pool %d", i+1)
 		}
@@ -419,6 +454,9 @@ func ParseUsageJSON(raw []byte) ([]stats.AntigravityQuotaGroup, error) {
 			FiveHour:  parsePoolLimit(fiveRaw),
 			Weekly:    parsePoolLimit(weekRaw),
 		})
+	}
+	if len(groups) == 0 {
+		return nil, errors.New("agy usage response contains no Gemini quota groups")
 	}
 	return groups, nil
 }

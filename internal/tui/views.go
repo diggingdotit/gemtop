@@ -123,7 +123,7 @@ func RenderQuotaOverlay() string {
 	writeLine(&b, MakeBoxRow("ANTIGRAVITY (Separate Account Quota; NO AI Studio RPM/TPM):"))
 	writeLine(&b, MakeBoxRow("• Official Pools: Polls `agy usage --output-format json` (15s default)"))
 	writeLine(&b, MakeBoxRow("• Config / Flag:  \"antigravity_usage_poll_seconds\" or -U (min 5s, 0=off)"))
-	writeLine(&b, MakeBoxRow("• Model Groups:   Gemini pool & Claude/GPT pool (5h + Weekly % left)"))
+	writeLine(&b, MakeBoxRow("• Model Pool:     Gemini pool (5h & Weekly % left + reset countdowns)"))
 	writeLine(&b, MakeBoxRow("• Local Fallback: Passive transcript tailing tracks live tok/m & cache"))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("SHARED QUOTA EXCEPTION (BYOK):"))
@@ -283,7 +283,8 @@ func (r *Renderer) renderAIStudioSection(buf *strings.Builder, snap stats.Dashbo
 }
 
 func (r *Renderer) renderAntigravitySection(buf *strings.Builder, snap stats.DashboardSnapshot, ordered []modelOrder, catalog QuotaCatalog, budget layoutBudget, scrollOffset int, focused bool, showFocusMarker bool, now time.Time) {
-	hasQuotas := snap.AntigravityQuotas.Available && len(snap.AntigravityQuotas.Groups) > 0
+	visibleGroups := filterGeminiQuotaGroups(snap.AntigravityQuotas.Groups)
+	hasQuotas := snap.AntigravityQuotas.Available && len(visibleGroups) > 0
 	if len(ordered) == 0 && !hasQuotas {
 		msg := " ANTIGRAVITY · no current activity (agy /usage + local transcript watcher)"
 		if snap.AntigravityQuotas.Reason != "" {
@@ -338,9 +339,9 @@ func (r *Renderer) renderAntigravitySection(buf *strings.Builder, snap stats.Das
 	writeLine(buf, FormatRowSplit(leftHead, rightHead, BoxOuterWidth))
 
 	if hasQuotas {
-		limit := min(2, len(snap.AntigravityQuotas.Groups))
-		for i := 0; i < limit; i++ {
-			g := snap.AntigravityQuotas.Groups[i]
+		limit := min(2, len(visibleGroups))
+		for i := range limit {
+			g := visibleGroups[i]
 			nameCell := PadRight(formatPoolGroupName(g.GroupName), 15)
 			fiveReset := formatResetCountdown(g.FiveHour.ResetTime, now)
 			wkReset := formatResetCountdown(g.Weekly.ResetTime, now)
@@ -485,9 +486,10 @@ func (r *Renderer) RenderActiveDashboard(snap stats.DashboardSnapshot, view View
 	proxyOrdered := sortModelViews(proxyModels, view.SortBy)
 	agyOrdered := sortAntigravityViews(agyModels, view.SortBy)
 
+	visibleGroups := filterGeminiQuotaGroups(snap.AntigravityQuotas.Groups)
 	agyPoolLines := 0
-	if snap.AntigravityQuotas.Available && len(snap.AntigravityQuotas.Groups) > 0 {
-		agyPoolLines = min(2, len(snap.AntigravityQuotas.Groups))
+	if snap.AntigravityQuotas.Available && len(visibleGroups) > 0 {
+		agyPoolLines = min(2, len(visibleGroups))
 	} else if len(agyOrdered) > 0 {
 		agyPoolLines = 1
 	}

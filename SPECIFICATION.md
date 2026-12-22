@@ -1,4 +1,4 @@
-# gemtop — Specification v0.13.1 (POSIX Unix, Cost & Runway Telemetry, Official `agy /usage` Quotas & Version-Agnostic Model Lifecycle)
+# gemtop — Specification v0.14.0 (POSIX Unix, Cost & Runway Telemetry, Official `agy /usage` Quotas & Version-Agnostic Model Lifecycle)
 
 A zero-install, real-time terminal capacity monitor, local gateway, and quota governance proxy for the Google Gemini API.
 
@@ -369,7 +369,7 @@ type AppConfig struct {
 
 ### 4.3 Passive Antigravity Watcher & `agy /usage` Poller (`internal/antigravity`)
 * Enabled by default (opt-out via `-w=false` / `--watch-antigravity=false` or `"watch_antigravity": false` in `~/.gemtop.json`); rendered in its own independent **ANTIGRAVITY** section on the unified single-screen dashboard with zero combined aggregation against AI Studio API limits.
-* **Official `agy usage --output-format json` Poller (`UsagePoller`):** Resolves `agy` via `exec.LookPath("agy")` without a shell, runs at `15s` default cadence (configurable via `antigravity_usage_poll_seconds` or `-U` / `--agy-usage-interval`, clamped to a `5s` safety floor when positive, or `0` to disable CLI subprocess polling), enforces a `5s` timeout, `64 KB` stdout/stderr caps, and `atomic.Bool` single-flight guard, and maps `Gemini` and `Claude/GPT` quota groups (`5h` & `weekly` remaining % + reset countdown). Missing binary, BYOK/unauthenticated sessions, timeouts, and disabled polling emit explicit non-blocking fallback reasons.
+* **Official `agy usage --output-format json` Poller (`UsagePoller`):** Resolves `agy` via `exec.LookPath("agy")` without a shell, runs at `15s` default cadence (configurable via `antigravity_usage_poll_seconds` or `-U` / `--agy-usage-interval`, clamped to a `5s` safety floor when positive, or `0` to disable CLI subprocess polling), enforces a `5s` timeout, `64 KB` stdout/stderr caps, and `atomic.Bool` single-flight guard, and maps the Google/Gemini quota pool (`5h` & `weekly` remaining % + reset countdown), filtering out third-party (`Claude/GPT` / `3p-*`) pools. Missing binary, BYOK/unauthenticated sessions, timeouts, and disabled polling emit explicit non-blocking fallback reasons.
 * **Passive Transcript Watcher (`Watcher`):** Polls `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` read-only via `os.OpenRoot` (`internal/fsutil`) byte-offset cursors (1.5s cadence, bounded `256 KB` line reader, max 64 active files, rejecting symlinks/FIFOs, seeking to EOF on pre-existing transcripts at startup and reading newly created conversations from offset `0`), computing live `5h` burn rates and cache efficiency.
 * Ingests `PLANNER_RESPONSE` (`status == "DONE"`) and `CHECKPOINT` (`/compact`, attributed to the conversation's last seen model) using additive token accounting (`PromptTokenCount = input_tokens + cache_read_tokens`), emitting sanitized model IDs and numeric `stats.UsageMetadata` into `GatewayState.RecordCompletionWithSource("antigravity", ...)` without retaining or exposing prompt text or filesystem paths.
 
@@ -394,12 +394,12 @@ type AppConfig struct {
 * Both endpoints return `Content-Type: application/json`, `Cache-Control: no-store`, and echoed `Access-Control-Allow-Origin` + `Vary: Origin` for verified loopback browser origins.
 * **`GET /__gemtop/health`** response schema:
   ```json
-  { "status": "ok", "version": "0.13.1", "port": 8080, "uptime_seconds": 142 }
+  { "status": "ok", "version": "0.14.0", "port": 8080, "uptime_seconds": 142 }
   ```
 * **`GET /__gemtop/status`** response schema (`stats.StatusSnapshot`):
   ```json
   {
-    "version": "0.13.1",
+    "version": "0.14.0",
     "port": 8080,
     "profile": "paid",
     "sources": ["Proxy", "Antigravity"],
@@ -523,4 +523,4 @@ type AppConfig struct {
 * [x] **Go 1.22 Proxy Modernization:** Modern `ProxyRequest.Rewrite` reverse proxy architecture.
 * [x] **Modular Test Suite:** 1-to-1 domain unit test suites, multi-package integration suite (`tests/integration_test.go`), and compiled-binary E2E suite (`tests/e2e_test.go`).
 * [x] **Standard Go Project Layout:** Segregated into `cmd/`, `internal/`, and `tests/`.
-* [x] **Semantic Versioning:** Unified `v0.13.1` across binary, CLI flags (`-v`, `--version`), and documentation.
+* [x] **Semantic Versioning:** Unified `v0.14.0` across binary, CLI flags (`-v`, `--version`), and documentation.

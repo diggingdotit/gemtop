@@ -262,16 +262,36 @@ func formatResetCountdown(nextReset, now time.Time) string {
 	return fmt.Sprintf("%dh%02dm", hours, mins)
 }
 
+func isThirdPartyPoolName(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.Contains(lower, "claude") ||
+		strings.Contains(lower, "gpt") ||
+		strings.Contains(lower, "openai") ||
+		strings.Contains(lower, "anthropic")
+}
+
+func filterGeminiQuotaGroups(groups []stats.AntigravityQuotaGroup) []stats.AntigravityQuotaGroup {
+	if len(groups) == 0 {
+		return nil
+	}
+	out := make([]stats.AntigravityQuotaGroup, 0, len(groups))
+	for _, g := range groups {
+		if isThirdPartyPoolName(g.GroupName) {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out
+}
+
 func formatPoolGroupName(raw string) string {
 	clean := strings.TrimSpace(terminal.SanitizeTerminalString(raw))
 	lower := strings.ToLower(clean)
 	switch {
 	case strings.Contains(lower, "gemini"):
 		return "Gemini pool"
-	case strings.Contains(lower, "claude") || strings.Contains(lower, "gpt"):
-		return "Claude/GPT pool"
 	case clean == "":
-		return "Model pool"
+		return "Gemini pool"
 	default:
 		if VisibleWidth(clean) > 15 {
 			return TruncateVisible(clean, 14) + "…"

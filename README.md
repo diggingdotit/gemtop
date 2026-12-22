@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-emerald.svg)](LICENSE)
 
 > **Zero-install, real-time terminal capacity monitor, quota tracker, and local reverse proxy gateway for the Google Gemini API.**  
-> Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v0.13.1 specification.  
+> Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v0.14.0 specification.  
 > **Repository:** [https://github.com/diggingdotit/gemtop](https://github.com/diggingdotit/gemtop)
 
 ## Contents
@@ -38,7 +38,7 @@
 Standalone binaries (`darwin-arm64`, `darwin-amd64`, `linux-amd64`, `linux-arm64`) and SHA256 checksum manifests are published on [GitHub Releases](https://github.com/diggingdotit/gemtop/releases):
 
 ```bash
-VERSION="v0.13.1"
+VERSION="v0.14.0"
 PLATFORM="darwin-arm64" # Options: darwin-arm64, darwin-amd64, linux-amd64, linux-arm64
 
 # 1. Download binary and checksum manifest
@@ -235,7 +235,7 @@ Query live gateway state directly from shell scripts, `tmux`, SketchyBar, or loc
 ```bash
 # Lightweight readiness probe
 curl -s http://localhost:8080/__gemtop/health
-# {"status":"ok","version":"0.13.1","port":8080,"uptime_seconds":142}
+# {"status":"ok","version":"0.14.0","port":8080,"uptime_seconds":142}
 
 # Live JSON snapshot (cost velocity, 10m spend guard, model RPM/TPM, and official agy /usage pools)
 curl -s http://localhost:8080/__gemtop/status | jq '{spend_usd: .estimated_cost_usd, spend_10m: .spend_10m_usd, agy: .antigravity_quotas.groups}'
@@ -305,7 +305,7 @@ Google AI Studio (Gemini Developer API) and Google Antigravity use **completely 
 | **Antigravity — GCP Pay As You Go** | Cloud Billing on your GCP project (Vertex AI API) | Vertex AI project quotas | **Separate quota surface** (Vertex AI vs. AI Studio). |
 
 - **Cost Math, Caching & Hot Burn:** AI Studio tracks a 4-way token split (**Uncached Input**, **Cached Read** at ~95% USD discount while still counting 1:1 toward **TPM**, **Visible Output**, and **Thinking** billed at output rate), surfacing live **`$/hr`**, **10m Spend** guard, **Cache Saved**, **`HOT+X%`** spike detection, and estimated **Time-to-Limit Runway**.
-- **Official Antigravity Quotas (`agy /usage` + Local Burn):** When `-w` is active, `gemtop` polls `agy usage --output-format json` non-blockingly every **15s** (configurable via `"antigravity_usage_poll_seconds"` or `-U`, `min 5s`, `0` to disable CLI subprocess polling) to display **Gemini pool** and **Claude/GPT pool** `5h` and `Weekly` remaining % bars alongside local `transcript.jsonl` burn rates (`tok/m` & cache efficiency). When the `agy` CLI is absent or using BYOK, `gemtop` shows an explicit fallback notice while continuing local transcript burn tracking.
+- **Official Antigravity Quotas (`agy /usage` + Local Burn):** When `-w` is active, `gemtop` polls `agy usage --output-format json` non-blockingly every **15s** (configurable via `"antigravity_usage_poll_seconds"` or `-U`, `min 5s`, `0` to disable CLI subprocess polling) to display the **Gemini pool** `5h` and `Weekly` remaining % bars and reset countdowns alongside local `transcript.jsonl` burn rates (`tok/m` & cache efficiency). When the `agy` CLI is absent or using BYOK, `gemtop` shows an explicit fallback notice while continuing local transcript burn tracking.
 - **Official Google AI Studio & Cloud Quota portals:**
 
 1. **Google AI Studio (Live Rate Limits Dashboard)**: [https://aistudio.google.com/rate-limit](https://aistudio.google.com/rate-limit)  

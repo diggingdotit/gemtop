@@ -106,11 +106,11 @@ func TestBoxAlignmentAndWidths(t *testing.T) {
 }
 
 func TestVersionBanner(t *testing.T) {
-	if config.AppVersion != "0.13.1" {
-		t.Errorf("expected config.AppVersion '0.13.1', got: %s", config.AppVersion)
+	if config.AppVersion != "0.14.0" {
+		t.Errorf("expected config.AppVersion '0.14.0', got: %s", config.AppVersion)
 	}
-	if config.AppVersionBanner != "v0.13.1-local" {
-		t.Errorf("expected config.AppVersionBanner 'v0.13.1-local', got: %s", config.AppVersionBanner)
+	if config.AppVersionBanner != "v0.14.0-local" {
+		t.Errorf("expected config.AppVersionBanner 'v0.14.0-local', got: %s", config.AppVersionBanner)
 	}
 
 	now := time.Now()
@@ -1088,10 +1088,13 @@ func TestRenderAntigravityOfficialPoolsAndCostBurnDashboard(t *testing.T) {
 
 	outOfficial24 := RenderActiveDashboard(state.DashboardView(now), NewViewState("cost").Snapshot(), testCatalog(), 8080, 24, now)
 	assertGeometry(t, "AgyOfficial24(h=24)", outOfficial24, 24)
-	for _, needle := range []string{"THROTTLED (25s)", "ANTIGRAVITY (agy /usage)", "Gemini pool", "60%", "3h12m", "78%", "6d04h", "Claude/GPT pool", "92%", "99%"} {
+	for _, needle := range []string{"THROTTLED (25s)", "ANTIGRAVITY (agy /usage)", "Gemini pool", "60%", "3h12m", "78%", "6d04h"} {
 		if !strings.Contains(outOfficial24, needle) {
 			t.Errorf("expected %q in official agy /usage h=24 dashboard:\n%s", needle, outOfficial24)
 		}
+	}
+	if strings.Contains(outOfficial24, "Claude/GPT pool") {
+		t.Errorf("expected third-party Claude/GPT pool to be omitted from Gemini-focused dashboard:\n%s", outOfficial24)
 	}
 
 	outOfficial38 := RenderActiveDashboard(state.DashboardView(now), NewViewState("cost").Snapshot(), testCatalog(), 8080, 38, now)
