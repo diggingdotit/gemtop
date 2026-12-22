@@ -277,8 +277,36 @@ func classifyUsageError(ctx context.Context, err error, stdout, stderr []byte) s
 type rawPoolLimit struct {
 	RemainingPercentage *float64 `json:"remaining_percentage"`
 	RemainingCamel      *float64 `json:"remainingPercentage"`
+	RemainingFraction   *float64 `json:"remaining_fraction"`
+	RemainingFracCamel  *float64 `json:"remainingFraction"`
 	ResetTime           string   `json:"reset_time"`
 	ResetTimeCamel      string   `json:"resetTime"`
+}
+
+type rawUsageBucket struct {
+	ID                  string   `json:"id"`
+	Name                string   `json:"name"`
+	Window              string   `json:"window"`
+	RemainingFraction   *float64 `json:"remaining_fraction"`
+	RemainingFracCamel  *float64 `json:"remainingFraction"`
+	RemainingPercentage *float64 `json:"remaining_percentage"`
+	RemainingCamel      *float64 `json:"remainingPercentage"`
+	ResetTime           string   `json:"reset_time"`
+	ResetTimeCamel      string   `json:"resetTime"`
+}
+
+type rawCommandGroup struct {
+	Name    string           `json:"name"`
+	Buckets []rawUsageBucket `json:"buckets"`
+}
+
+type rawCommandData struct {
+	Groups []rawCommandGroup `json:"groups"`
+}
+
+type rawUsageCommand struct {
+	Name string          `json:"name"`
+	Data *rawCommandData `json:"data"`
 }
 
 type rawGroupLimits struct {
@@ -295,11 +323,14 @@ type rawUsageGroup struct {
 }
 
 type rawUsageResponse struct {
-	ModelGroups      []rawUsageGroup `json:"model_groups"`
-	ModelGroupsCamel []rawUsageGroup `json:"modelGroups"`
+	Command          *rawUsageCommand  `json:"command"`
+	Groups           []rawCommandGroup `json:"groups"`
+	ModelGroups      []rawUsageGroup   `json:"model_groups"`
+	ModelGroupsCamel []rawUsageGroup   `json:"modelGroups"`
 }
 
-// ParseUsageJSON parses `agy usage --output-format json` payloads into sanitized quota groups.
+// ParseUsageJSON parses `agy usage --output-format json` payloads into sanitized quota groups,
+// supporting both the live `command.data.groups[].buckets[]` CLI envelope and legacy `model_groups` payloads.
 func ParseUsageJSON(raw []byte) ([]stats.AntigravityQuotaGroup, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -311,21 +342,59 @@ func ParseUsageJSON(raw []byte) ([]stats.AntigravityQuotaGroup, error) {
 		return nil, fmt.Errorf("invalid agy usage JSON: %w", err)
 	}
 
+	cmdGroups := resp.Groups
+	if resp.Command != nil && resp.Command.Data != nil && len(resp.Command.Data.Groups) > 0 {
+		cmdGroups = resp.Command.Data.Groups
+	}
+	if len(cmdGroups) > 0 {
+		limit := min(len(cmdGroups), maxUsageGroups)
+		groups := make([]stats.AntigravityQuotaGroup, 0, limit)
+		for i := range limit {
+			cg := cmdGroups[i]
+			name := terminal.SanitizeTerminalString(strings.TrimSpace(cg.Name))
+			if name == "" {
+				name = fmt.Sprintf("Pool %d", i+1)
+			}
+			var fiveHour, weekly stats.AntigravityPoolLimit
+			for _, b := range cg.Buckets {
+				pl := parsePoolLimit(&rawPoolLimit{
+					RemainingPercentage: b.RemainingPercentage,
+					RemainingCamel:      b.RemainingCamel,
+					RemainingFraction:   b.RemainingFraction,
+					RemainingFracCamel:  b.RemainingFracCamel,
+					ResetTime:           b.ResetTime,
+					ResetTimeCamel:      b.ResetTimeCamel,
+				})
+				win := strings.ToLower(strings.TrimSpace(b.Window))
+				id := strings.ToLower(strings.TrimSpace(b.ID))
+				bName := strings.ToLower(strings.TrimSpace(b.Name))
+				switch {
+				case win == "5h" || win == "five_hour" || strings.Contains(id, "5h") || strings.Contains(bName, "five hour"):
+					fiveHour = pl
+				case win == "weekly" || win == "7d" || strings.Contains(id, "weekly") || strings.Contains(bName, "weekly"):
+					weekly = pl
+				}
+			}
+			groups = append(groups, stats.AntigravityQuotaGroup{
+				GroupName: name,
+				FiveHour:  fiveHour,
+				Weekly:    weekly,
+			})
+		}
+		return groups, nil
+	}
+
 	rawGroups := resp.ModelGroups
 	if len(rawGroups) == 0 {
 		rawGroups = resp.ModelGroupsCamel
 	}
 	if len(rawGroups) == 0 {
-		return nil, errors.New("agy usage response contains no model_groups")
+		return nil, errors.New("agy usage response contains no quota groups")
 	}
 
-	limit := len(rawGroups)
-	if limit > maxUsageGroups {
-		limit = maxUsageGroups
-	}
-
+	limit := min(len(rawGroups), maxUsageGroups)
 	groups := make([]stats.AntigravityQuotaGroup, 0, limit)
-	for i := 0; i < limit; i++ {
+	for i := range limit {
 		rg := rawGroups[i]
 		name := strings.TrimSpace(rg.GroupName)
 		if name == "" {
@@ -364,11 +433,14 @@ func parsePoolLimit(raw *rawPoolLimit) stats.AntigravityPoolLimit {
 		valPtr = raw.RemainingCamel
 	}
 	if valPtr != nil {
-		pct = int(*valPtr + 0.5)
-		if pct < 0 {
-			pct = 0
-		} else if pct > 100 {
-			pct = 100
+		pct = min(100, max(0, int(*valPtr+0.5)))
+	} else {
+		fracPtr := raw.RemainingFraction
+		if fracPtr == nil {
+			fracPtr = raw.RemainingFracCamel
+		}
+		if fracPtr != nil {
+			pct = min(100, max(0, int((*fracPtr*100.0)+0.5)))
 		}
 	}
 	resetStr := strings.TrimSpace(raw.ResetTime)

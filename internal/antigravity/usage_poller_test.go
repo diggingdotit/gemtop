@@ -159,3 +159,73 @@ func TestUsagePollerSingleFlightUnderRace(t *testing.T) {
 		t.Errorf("expected exactly 1 command invocation during single-flight overlap, got %d", calls.Load())
 	}
 }
+
+func TestParseUsageJSONCommandDataEnvelope(t *testing.T) {
+	livePayload := `{
+		"conversation_id": "",
+		"status": "SUCCESS",
+		"command": {
+			"name": "usage",
+			"data": {
+				"groups": [
+					{
+						"name": "Gemini Models",
+						"buckets": [
+							{
+								"id": "gemini-weekly",
+								"name": "Weekly Limit Remaining",
+								"window": "weekly",
+								"remaining_fraction": 0.6744878888130188,
+								"reset_time": "2026-12-23T22:10:58Z"
+							},
+							{
+								"id": "gemini-5h",
+								"name": "Five Hour Limit Remaining",
+								"window": "5h",
+								"remaining_fraction": 0.5969874858856201,
+								"reset_time": "2026-12-22T04:15:07Z"
+							}
+						]
+					},
+					{
+						"name": "Claude and GPT models",
+						"buckets": [
+							{
+								"id": "3p-weekly",
+								"name": "Weekly Limit Remaining",
+								"window": "weekly",
+								"remaining_fraction": 1
+							},
+							{
+								"id": "3p-5h",
+								"name": "Five Hour Limit Remaining",
+								"window": "5h",
+								"remaining_fraction": 1
+							}
+						]
+					}
+				]
+			}
+		}
+	}`
+
+	groups, err := ParseUsageJSON([]byte(livePayload))
+	if err != nil {
+		t.Fatalf("ParseUsageJSON(livePayload) unexpected error: %v", err)
+	}
+	if len(groups) != 2 {
+		t.Fatalf("expected 2 groups, got %d", len(groups))
+	}
+	if groups[0].GroupName != "Gemini Models" || groups[0].FiveHour.RemainingPercent != 60 || groups[0].Weekly.RemainingPercent != 67 {
+		t.Errorf("unexpected Gemini Models group: %+v", groups[0])
+	}
+	if groups[0].FiveHour.ResetTime.Format(time.RFC3339) != "2026-12-22T04:15:07Z" || groups[0].Weekly.ResetTime.Format(time.RFC3339) != "2026-12-23T22:10:58Z" {
+		t.Errorf("unexpected reset times: 5h=%s wk=%s", groups[0].FiveHour.ResetTime, groups[0].Weekly.ResetTime)
+	}
+	if groups[1].GroupName != "Claude and GPT models" || groups[1].FiveHour.RemainingPercent != 100 || groups[1].Weekly.RemainingPercent != 100 {
+		t.Errorf("unexpected Claude/GPT group: %+v", groups[1])
+	}
+	if !groups[1].FiveHour.ResetTime.IsZero() || !groups[1].Weekly.ResetTime.IsZero() {
+		t.Errorf("expected zero reset times when omitted at 100%%, got %+v", groups[1])
+	}
+}

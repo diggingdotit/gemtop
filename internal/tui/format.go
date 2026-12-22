@@ -282,7 +282,7 @@ func formatPoolGroupName(raw string) string {
 
 func formatAgyUnavailableLine(q stats.AntigravityQuotaSnapshot) string {
 	reason := strings.TrimSpace(terminal.SanitizeTerminalString(q.Reason))
-	if reason == "" {
+	if reason == "" || strings.EqualFold(reason, "agy /usage unavailable") {
 		return " agy /usage: unavailable (local transcript burn only)"
 	}
 	return fmt.Sprintf(" agy /usage: unavailable (local transcript burn only — %s)", reason)
