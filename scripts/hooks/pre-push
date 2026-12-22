@@ -6,7 +6,13 @@
 set -euo pipefail
 
 readonly ZERO_OID='0000000000000000000000000000000000000000'
-readonly AUDIT_SCRIPT="${HOME}/VSCODE/ai_toolkit/tools/go-local-audit.sh"
+resolve_audit_script() {
+  if [[ -n "${GO_LOCAL_AUDIT_SCRIPT:-}" ]]; then
+    printf '%s\n' "${GO_LOCAL_AUDIT_SCRIPT}"
+    return 0
+  fi
+  command -v go-local-audit.sh 2>/dev/null || true
+}
 
 err() {
   printf '[pre-push] %s\n' "$*" >&2
@@ -67,12 +73,20 @@ main() {
     return 1
   fi
 
-  if [[ ! -x "${AUDIT_SCRIPT}" ]]; then
-    err "Audit script not executable at ${AUDIT_SCRIPT}"
-    return 1
-  fi
+  local audit_script=""
+  audit_script="$(resolve_audit_script)"
 
-  "${AUDIT_SCRIPT}"
+  if [[ -n "${audit_script}" ]]; then
+    if [[ ! -x "${audit_script}" ]]; then
+      err "Audit script not executable at ${audit_script}"
+      return 1
+    fi
+    "${audit_script}"
+  else
+    printf '[pre-push] go-local-audit.sh not found on PATH; running standard go vet and go test -race.\n'
+    go vet ./...
+    go test -race ./...
+  fi
 }
 
 main "$@"
