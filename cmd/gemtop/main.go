@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -179,115 +178,6 @@ func printUsage(w io.Writer) {
   -w, --watch-antigravity
         Passively tail local Antigravity transcript.jsonl files (default true; use -w=false to disable)
 `)
-}
-
-// healthResponse defines the JSON payload returned by GET /__gemtop/health.
-type healthResponse struct {
-	Status        string `json:"status"`
-	Version       string `json:"version"`
-	Port          int    `json:"port"`
-	UptimeSeconds int64  `json:"uptime_seconds"`
-}
-
-func writeLocalJSON(rw http.ResponseWriter, req *http.Request, origin string, payload any) {
-	if origin != "" {
-		rw.Header().Set("Access-Control-Allow-Origin", origin)
-		rw.Header().Add("Vary", "Origin")
-	}
-	rw.Header().Set("Content-Type", "application/json")
-	rw.Header().Set("Cache-Control", "no-store")
-
-	data, err := json.Marshal(payload)
-	if err != nil {
-		http.Error(rw, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-	rw.WriteHeader(http.StatusOK)
-	if req.Method == http.MethodHead {
-		return
-	}
-	_, _ = rw.Write(append(data, '\n'))
-}
-
-// newGatewayHandler wraps proxyHandler with gemtop's loopback security guards,
-// local CORS preflight handling for verified loopback browser origins, and
-// internal gateway health/status endpoints.
-func newGatewayHandler(proxyHandler http.Handler, allowedHosts []string, state *stats.GatewayState, port int) http.Handler {
-	return http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-		// Section 5.1: Host header validation (DNS rebinding guard).
-		if !proxy.IsAllowedHost(req.Host, allowedHosts) {
-			http.Error(rw, "Forbidden: Invalid Host Header (gemtop loopback guard)", http.StatusForbidden)
-			return
-		}
-		// Section 5.2: Origin validation (Anti-CSRF / Drive-by cross-site attack guard).
-		origin := req.Header.Get("Origin")
-		if origin != "" && !proxy.IsAllowedOrigin(origin) {
-			http.Error(rw, "Forbidden: Cross-origin request blocked by gemtop security policy", http.StatusForbidden)
-			return
-		}
-		// Section 5.2: Fetch metadata cross-site guard.
-		if fetchSite := req.Header.Get("Sec-Fetch-Site"); fetchSite == "cross-site" {
-			http.Error(rw, "Forbidden: Cross-site request blocked by gemtop security policy", http.StatusForbidden)
-			return
-		}
-		// Loopback CORS preflight handling: reply locally without forwarding upstream.
-		if req.Method == http.MethodOptions && origin != "" {
-			rw.Header().Set("Access-Control-Allow-Origin", origin)
-			rw.Header().Set("Access-Control-Allow-Methods", proxy.CORSAllowMethods)
-			rw.Header().Set("Access-Control-Allow-Headers", proxy.CORSAllowHeaders)
-			rw.Header().Set("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
-			rw.WriteHeader(http.StatusNoContent)
-			return
-		}
-		// Internal gateway endpoints: serve locally without proxying upstream or mutating metrics.
-		switch req.URL.Path {
-		case "/__gemtop/health":
-			if req.Method != http.MethodGet && req.Method != http.MethodHead {
-				if origin != "" {
-					rw.Header().Set("Access-Control-Allow-Origin", origin)
-					rw.Header().Add("Vary", "Origin")
-				}
-				rw.Header().Set("Allow", "GET, HEAD, OPTIONS")
-				http.Error(rw, "Method Not Allowed", http.StatusMethodNotAllowed)
-				return
-			}
-			var uptimeSec int64
-			if state != nil {
-				uptimeSec = int64(state.Uptime(time.Now()).Seconds())
-			}
-			writeLocalJSON(rw, req, origin, healthResponse{
-				Status:        "ok",
-				Version:       config.AppVersion,
-				Port:          port,
-				UptimeSeconds: uptimeSec,
-			})
-			return
-
-		case "/__gemtop/status":
-			if req.Method != http.MethodGet && req.Method != http.MethodHead {
-				if origin != "" {
-					rw.Header().Set("Access-Control-Allow-Origin", origin)
-					rw.Header().Add("Vary", "Origin")
-				}
-				rw.Header().Set("Allow", "GET, HEAD, OPTIONS")
-				http.Error(rw, "Method Not Allowed", http.StatusMethodNotAllowed)
-				return
-			}
-			var snap stats.StatusSnapshot
-			if state != nil {
-				snap = state.Snapshot(time.Now(), config.AppVersion, port)
-			} else {
-				snap = stats.StatusSnapshot{
-					Version: config.AppVersion,
-					Port:    port,
-					Models:  make(map[string]stats.ModelSnapshot),
-				}
-			}
-			writeLocalJSON(rw, req, origin, snap)
-			return
-		}
-		proxyHandler.ServeHTTP(rw, req)
-	})
 }
 
 // validateTargetURL validates that raw is an http/https URL with a non-empty host.
@@ -508,7 +398,7 @@ func main() {
 
 	proxyHandler := proxy.NewGatewayReverseProxy(targetURL, time.Duration(timeoutSec)*time.Second, gatewayState, catalog)
 
-	handler := newGatewayHandler(proxyHandler, cfg.AllowedHosts, gatewayState, port)
+	handler := proxy.NewGatewayHandler(proxyHandler, cfg.AllowedHosts, gatewayState, port)
 
 	// Section 5.5: HTTP server timeout hardening against slow connection starvation.
 	server := &http.Server{

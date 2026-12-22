@@ -112,22 +112,8 @@ func TestE2EProxyPipeline(t *testing.T) {
 	upstreamURL, _ := url.Parse(upstream.URL)
 	proxyHandler := proxy.NewGatewayReverseProxy(upstreamURL, 10*time.Second, state, nil)
 
-	// Create test HTTP server with full gemtop host & origin guards matching main.go
-	proxyServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-		if !proxy.IsAllowedHost(req.Host) {
-			http.Error(rw, "Forbidden: Invalid Host Header (gemtop loopback guard)", http.StatusForbidden)
-			return
-		}
-		if origin := req.Header.Get("Origin"); origin != "" && !proxy.IsAllowedOrigin(origin) {
-			http.Error(rw, "Forbidden: Cross-origin request blocked by gemtop security policy", http.StatusForbidden)
-			return
-		}
-		if fetchSite := req.Header.Get("Sec-Fetch-Site"); fetchSite == "cross-site" {
-			http.Error(rw, "Forbidden: Cross-site request blocked by gemtop security policy", http.StatusForbidden)
-			return
-		}
-		proxyHandler.ServeHTTP(rw, req)
-	}))
+	// Create test HTTP server wrapped with production proxy.NewGatewayHandler.
+	proxyServer := httptest.NewServer(proxy.NewGatewayHandler(proxyHandler, nil, state, 8080))
 	defer proxyServer.Close()
 
 	client := &http.Client{Timeout: 5 * time.Second}

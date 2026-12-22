@@ -36,6 +36,16 @@ const (
 
 var keySanitizer = regexp.MustCompile(`(?i)([?&](?:key|api_key|apikey|access_token)=)[^&\s#]*`)
 
+// Telemetry captures proxy request completions, upstream errors, active profile lookups,
+// and gateway health/status snapshots without coupling proxy to concrete *stats.GatewayState.
+type Telemetry interface {
+	RecordCompletion(modelName string, statusCode int, usage stats.UsageMetadata, hasUsage bool, retryIn time.Duration, clientErr string)
+	RecordUpstreamError(errMsg string)
+	ActiveProfile() string
+	Snapshot(now time.Time, version string, port int) stats.StatusSnapshot
+	Uptime(now time.Time) time.Duration
+}
+
 // KeyProvider resolves an optional fallback API key for the active profile.
 type KeyProvider interface {
 	ProfileAPIKey(profileName string) string
@@ -48,7 +58,7 @@ type KeyProviderFunc func(profileName string) string
 func (f KeyProviderFunc) ProfileAPIKey(profileName string) string { return f(profileName) }
 
 // NewGatewayReverseProxy constructs a configured httputil.ReverseProxy using the Go 1.22+ Rewrite hook.
-func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *stats.GatewayState, keyProvider KeyProvider) *httputil.ReverseProxy {
+func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, telemetry Telemetry, keyProvider KeyProvider) *httputil.ReverseProxy {
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(targetURL)
@@ -59,7 +69,10 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *st
 			// inject key from active profile, appConfig, or ambient environment variables ONLY for safe local non-cross-origin requests.
 			if r.In.URL.Query().Get("key") == "" && r.In.Header.Get("x-goog-api-key") == "" && r.In.Header.Get("Authorization") == "" {
 				if IsAllowedOrigin(r.In.Header.Get("Origin")) && r.In.Header.Get("Sec-Fetch-Site") != "cross-site" {
-					activeProfile := state.ActiveProfile()
+					activeProfile := ""
+					if telemetry != nil {
+						activeProfile = telemetry.ActiveProfile()
+					}
 
 					keyToInject := ""
 					if keyProvider != nil {
@@ -92,7 +105,9 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *st
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, _ error) {
 			sanitizedURL := terminal.SanitizeTerminalString(SanitizeURL(req.URL.String()))
-			state.RecordUpstreamError(fmt.Sprintf("502 Bad Gateway (Upstream error for %s)", sanitizedURL))
+			if telemetry != nil {
+				telemetry.RecordUpstreamError(fmt.Sprintf("502 Bad Gateway (Upstream error for %s)", sanitizedURL))
+			}
 
 			if origin := req.Header.Get("Origin"); origin != "" && IsAllowedOrigin(origin) && req.Header.Get("Sec-Fetch-Site") != "cross-site" {
 				rw.Header().Set("Access-Control-Allow-Origin", origin)
@@ -115,7 +130,7 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, state *st
 			} else {
 				res.Header.Del("Access-Control-Allow-Origin")
 			}
-			res.Body = NewInspectingReadCloser(res.Body, res.StatusCode, modelName, res.Header, state)
+			res.Body = NewInspectingReadCloser(res.Body, res.StatusCode, modelName, res.Header, telemetry)
 			return nil
 		},
 	}
@@ -128,7 +143,7 @@ type inspectingReadCloser struct {
 	statusCode int
 	modelName  string
 	header     http.Header
-	state      *stats.GatewayState
+	telemetry  Telemetry
 	tailBuf    []byte
 	hasUsage   bool
 	metadata   stats.UsageMetadata
@@ -139,7 +154,7 @@ type inspectingReadCloser struct {
 }
 
 // NewInspectingReadCloser wraps an HTTP response body with real-time stream inspection.
-func NewInspectingReadCloser(rc io.ReadCloser, status int, model string, hdr http.Header, state *stats.GatewayState) *inspectingReadCloser {
+func NewInspectingReadCloser(rc io.ReadCloser, status int, model string, hdr http.Header, telemetry Telemetry) *inspectingReadCloser {
 	retrySec := 0
 	if status == http.StatusTooManyRequests {
 		if ra := hdr.Get("Retry-After"); ra != "" {
@@ -153,7 +168,7 @@ func NewInspectingReadCloser(rc io.ReadCloser, status int, model string, hdr htt
 		statusCode: status,
 		modelName:  model,
 		header:     hdr,
-		state:      state,
+		telemetry:  telemetry,
 		tailBuf:    make([]byte, 0, 4096),
 		retryAfter: retrySec,
 	}
@@ -204,7 +219,9 @@ func (r *inspectingReadCloser) finishLocked() {
 	}
 
 	retryDur := time.Duration(r.retryAfter) * time.Second
-	r.state.RecordCompletion(r.modelName, r.statusCode, r.metadata, r.hasUsage, retryDur, r.clientErr)
+	if r.telemetry != nil {
+		r.telemetry.RecordCompletion(r.modelName, r.statusCode, r.metadata, r.hasUsage, retryDur, r.clientErr)
+	}
 }
 
 func (r *inspectingReadCloser) Close() error {

@@ -85,7 +85,7 @@ func TestGatewayHandlerCORSPreflight(t *testing.T) {
 				upstreamCalled = true
 				rw.WriteHeader(http.StatusOK)
 			})
-			handler := newGatewayHandler(downstream, nil, nil, 8080)
+			handler := proxy.NewGatewayHandler(downstream, nil, nil, 8080)
 
 			req := httptest.NewRequest(http.MethodOptions, "http://localhost:8080/v1beta/models/gemini-4-neon:generateContent", nil)
 			req.Host = "localhost:8080"
@@ -154,7 +154,7 @@ func TestGatewayHandlerCORSPreflight(t *testing.T) {
 				upstreamCalled = true
 				rw.WriteHeader(http.StatusOK)
 			})
-			handler := newGatewayHandler(downstream, nil, nil, 8080)
+			handler := proxy.NewGatewayHandler(downstream, nil, nil, 8080)
 
 			req := httptest.NewRequest(http.MethodOptions, "http://localhost:8080/v1beta/models/gemini-4-neon:generateContent", nil)
 			req.Host = tc.host
@@ -184,7 +184,7 @@ func TestGatewayHandlerCORSPreflight(t *testing.T) {
 			upstreamCalled = true
 			rw.WriteHeader(http.StatusOK)
 		})
-		handler := newGatewayHandler(downstream, nil, nil, 8080)
+		handler := proxy.NewGatewayHandler(downstream, nil, nil, 8080)
 
 		req := httptest.NewRequest(http.MethodOptions, "http://localhost:8080/v1beta/models", nil)
 		req.Host = "localhost:8080"
@@ -214,7 +214,7 @@ func TestGatewayInternalHealthEndpoint(t *testing.T) {
 			upstreamCalled = true
 			rw.WriteHeader(http.StatusOK)
 		})
-		handler := newGatewayHandler(downstream, nil, state, 8081)
+		handler := proxy.NewGatewayHandler(downstream, nil, state, 8081)
 
 		req := httptest.NewRequest(http.MethodGet, "http://localhost:8081/__gemtop/health", nil)
 		req.Host = "localhost:8081"
@@ -240,7 +240,7 @@ func TestGatewayInternalHealthEndpoint(t *testing.T) {
 			t.Errorf("Access-Control-Allow-Origin = %q; want http://localhost:5173", acao)
 		}
 
-		var got healthResponse
+		var got proxy.HealthResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatalf("failed to unmarshal health JSON: %v (body=%s)", err, rec.Body.String())
 		}
@@ -250,7 +250,7 @@ func TestGatewayInternalHealthEndpoint(t *testing.T) {
 	})
 
 	t.Run("head_health_returns_200_empty_body", func(t *testing.T) {
-		handler := newGatewayHandler(http.NotFoundHandler(), nil, state, 8081)
+		handler := proxy.NewGatewayHandler(http.NotFoundHandler(), nil, state, 8081)
 		req := httptest.NewRequest(http.MethodHead, "http://localhost:8081/__gemtop/health", nil)
 		req.Host = "localhost:8081"
 
@@ -270,7 +270,7 @@ func TestGatewayInternalHealthEndpoint(t *testing.T) {
 		downstream := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 			upstreamCalled = true
 		})
-		handler := newGatewayHandler(downstream, nil, state, 8081)
+		handler := proxy.NewGatewayHandler(downstream, nil, state, 8081)
 		req := httptest.NewRequest(http.MethodPost, "http://localhost:8081/__gemtop/health", nil)
 		req.Host = "localhost:8081"
 
@@ -289,7 +289,7 @@ func TestGatewayInternalHealthEndpoint(t *testing.T) {
 	})
 
 	t.Run("security_guards_block_unauthorized_health_requests", func(t *testing.T) {
-		handler := newGatewayHandler(http.NotFoundHandler(), nil, state, 8081)
+		handler := proxy.NewGatewayHandler(http.NotFoundHandler(), nil, state, 8081)
 		cases := []struct {
 			name      string
 			host      string
@@ -347,7 +347,7 @@ func TestGatewayInternalStatusEndpoint(t *testing.T) {
 		downstream := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 			upstreamCalled = true
 		})
-		handler := newGatewayHandler(downstream, nil, state, 8082)
+		handler := proxy.NewGatewayHandler(downstream, nil, state, 8082)
 
 		req := httptest.NewRequest(http.MethodGet, "http://localhost:8082/__gemtop/status", nil)
 		req.Host = "localhost:8082"
@@ -391,7 +391,7 @@ func TestGatewayInternalStatusEndpoint(t *testing.T) {
 	})
 
 	t.Run("security_guards_and_method_check_on_status", func(t *testing.T) {
-		handler := newGatewayHandler(http.NotFoundHandler(), nil, state, 8082)
+		handler := proxy.NewGatewayHandler(http.NotFoundHandler(), nil, state, 8082)
 
 		reqPost := httptest.NewRequest(http.MethodPost, "http://localhost:8082/__gemtop/status", nil)
 		reqPost.Host = "localhost:8082"
@@ -437,7 +437,7 @@ func TestGatewayHandlerConcurrentStatusHealthAndTraffic(t *testing.T) {
 	downstream := http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
 		rw.WriteHeader(http.StatusOK)
 	})
-	handler := newGatewayHandler(downstream, nil, state, 8080)
+	handler := proxy.NewGatewayHandler(downstream, nil, state, 8080)
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
