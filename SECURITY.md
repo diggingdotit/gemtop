@@ -21,7 +21,7 @@ Only the latest released minor version of `gemtop` (built with the currently sup
 
 Please **do not** open a public GitHub Issue for security vulnerabilities.
 
-Instead, report vulnerabilities privately via **GitHub Private Vulnerability Reporting** under the repository's **Security -> Advisories -> Report a vulnerability** tab. Please include:
+Instead, report vulnerabilities privately via [GitHub Private Vulnerability Reporting](https://github.com/diggingdotit/gemtop/security/advisories/new) (see also [published security advisories](https://github.com/diggingdotit/gemtop/security/advisories)). Please include:
 
 - A clear description of the vulnerability and its impact.
 - Reproduction steps or a minimal proof-of-concept.

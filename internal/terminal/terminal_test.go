@@ -125,3 +125,20 @@ func TestWinchSignalRegistration(t *testing.T) {
 		t.Fatalf("timed out waiting for SIGWINCH signal delivery")
 	}
 }
+
+func FuzzSanitizeTerminalString(f *testing.F) {
+	f.Add("hello\x1b[31mworld\x07")
+	f.Add("test\x9bmodel\x9d")
+	f.Add("model\u202Ereversed\u2028split")
+	f.Add("gemini-3.8-flash")
+	f.Add("")
+
+	f.Fuzz(func(t *testing.T, input string) {
+		out := SanitizeTerminalString(input)
+		for _, r := range out {
+			if r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == '\u2028' || r == '\u2029' || (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069') {
+				t.Errorf("unsanitized control/bidi rune %U remained in output %q", r, out)
+			}
+		}
+	})
+}

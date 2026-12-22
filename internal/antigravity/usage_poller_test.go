@@ -230,3 +230,25 @@ func TestParseUsageJSONCommandDataEnvelope(t *testing.T) {
 		t.Errorf("unexpected reset times: 5h=%s wk=%s", groups[0].FiveHour.ResetTime, groups[0].Weekly.ResetTime)
 	}
 }
+
+func FuzzParseUsageJSON(f *testing.F) {
+	f.Add([]byte(`{"model_groups":[{"group_name":"Gemini models","limits":{"five_hour_limit":{"remaining_percentage":80},"weekly_limit":{"remaining_percentage":90}}}]}`))
+	f.Add([]byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.5,"reset_time":"2026-12-22T04:15:07Z"}]}]}}}`))
+	f.Add([]byte(`{}`))
+	f.Add([]byte(`not-json`))
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		groups, err := ParseUsageJSON(data)
+		if err != nil {
+			return
+		}
+		for _, g := range groups {
+			if g.FiveHour.RemainingPercent < 0 || g.FiveHour.RemainingPercent > 100 {
+				t.Errorf("out-of-range 5h percent %d for %q", g.FiveHour.RemainingPercent, g.GroupName)
+			}
+			if g.Weekly.RemainingPercent < 0 || g.Weekly.RemainingPercent > 100 {
+				t.Errorf("out-of-range weekly percent %d for %q", g.Weekly.RemainingPercent, g.GroupName)
+			}
+		}
+	})
+}

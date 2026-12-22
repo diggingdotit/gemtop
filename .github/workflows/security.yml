@@ -35,16 +35,19 @@ jobs:
           cache: false
 
       - name: Run govulncheck (Go Stdlib CVE Scan)
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
-          govulncheck ./...
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          repo-checkout: false
+          cache: false
+          go-version-input: 'stable'
+          go-package: './...'
 
       - name: Run gosec (Go SAST)
-        run: |
-          go install github.com/securego/gosec/v2/cmd/gosec@latest
-          gosec ./...
+        uses: securego/gosec@3e309094c05c469c5b2b2c6c07a8514f24a639f0 # v2.31.0
+        with:
+          args: ./...
 
       - name: Run gitleaks (Secret Scan)
-        run: |
-          go install github.com/zricethezav/gitleaks/v8@latest
-          gitleaks detect --source . --redact --verbose
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
