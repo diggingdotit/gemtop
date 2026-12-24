@@ -244,7 +244,7 @@ curl -s http://localhost:8080/__gemtop/status | jq '{spend_usd: .estimated_cost_
 
 ### Optional `~/.gemtop.json` Overlay
 
-`gemtop` ships with embedded Gemini 4 defaults and needs no config file. To customize project-specific limits, pricing overrides, `agy /usage` polling interval, or extra allowed hosts, create `~/.gemtop.json` (`0600` enforced automatically):
+`gemtop` ships with embedded defaults for active Gemini 4, Gemini Helium, and Gemini 3.x / 2.5 Flash-Lite models and needs no config file. To customize project-specific limits, pricing overrides, `agy /usage` polling interval, or extra allowed hosts, create `~/.gemtop.json` (`0600` enforced automatically):
 
 ```json
 {

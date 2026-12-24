@@ -9,15 +9,86 @@ import (
 // DeprecatedModelInfo describes an explicitly deprecated or retired model identifier
 // and its recommended active replacement (when applicable).
 type DeprecatedModelInfo struct {
-	Replacement string
-	Reason      string
-	MatchPrefix bool
+	Replacement     string
+	Reason          string
+	MatchPrefix     bool
+	ExcludePrefixes []string
 }
 
 // KnownDeprecatedModels maps explicitly retired or deprecated model IDs (including same-major
-// models and unversioned codename aliases) to their recommended active replacements.
+// models, auto-routed legacy endpoints, and unversioned codename aliases) to their recommended
+// active replacements.
 var KnownDeprecatedModels = map[string]DeprecatedModelInfo{
-	"gemini-4-argon":     {Replacement: "gemini-4-carbon", Reason: "deprecated Gemini 4 model", MatchPrefix: true},
+	"gemini-4-argon": {
+		Replacement: "gemini-4-carbon",
+		Reason:      "deprecated Gemini 4 model (auto-routes to gemini-4-carbon)",
+		MatchPrefix: true,
+	},
+	"gemini-3.7-flash": {
+		Replacement: "gemini-3.8-flash",
+		Reason:      "retired Gemini 3.7 Flash alias (auto-routes to gemini-3.8-flash)",
+		MatchPrefix: true,
+	},
+	"gemini-3.5-flash": {
+		Replacement:     "gemini-3.6-flash",
+		Reason:          "retired Gemini 3.5 Flash alias (auto-routes to gemini-3.6-flash)",
+		MatchPrefix:     true,
+		ExcludePrefixes: []string{"gemini-3.5-flash-lite"},
+	},
+	"gemini-3.1-flash-lite": {
+		Replacement:     "gemini-3.5-flash-lite",
+		Reason:          "deprecated Gemini 3.1 Flash-Lite model",
+		MatchPrefix:     true,
+		ExcludePrefixes: []string{"gemini-3.1-flash-lite-image"},
+	},
+	"gemini-3.1-flash-lite-preview": {
+		Replacement: "gemini-3.5-flash-lite",
+		Reason:      "retired Gemini 3.1 Flash-Lite preview model",
+		MatchPrefix: true,
+	},
+	"gemini-3-pro-preview": {
+		Replacement: "gemini-3.1-pro-preview",
+		Reason:      "retired Gemini 3.0 Pro preview model",
+		MatchPrefix: true,
+	},
+	"gemini-2.5-pro": {
+		Replacement:     "gemini-3.8-flash",
+		Reason:          "deprecated Gemini 2.5 Pro model (auto-routes to gemini-3.8-flash)",
+		MatchPrefix:     true,
+		ExcludePrefixes: []string{"gemini-2.5-pro-preview-tts"},
+	},
+	"gemini-2.5-computer-use-preview": {
+		Replacement: "gemini-3.8-flash",
+		Reason:      "retired Gemini 2.5 Computer Use preview model",
+		MatchPrefix: true,
+	},
+	"gemini-2.5-flash": {
+		Replacement: "gemini-3.5-flash-lite",
+		Reason:      "deprecated Gemini 2.5 Flash model (auto-routes to gemini-3.5-flash-lite)",
+		MatchPrefix: true,
+		ExcludePrefixes: []string{
+			"gemini-2.5-flash-lite",
+			"gemini-2.5-flash-image",
+			"gemini-2.5-flash-native-audio",
+			"gemini-2.5-flash-preview-tts",
+		},
+	},
+	"gemini-2.5-flash-lite-preview": {
+		Replacement: "gemini-3.5-flash-lite",
+		Reason:      "retired Gemini 2.5 Flash-Lite preview model",
+		MatchPrefix: true,
+	},
+	"gemini-2.0-flash": {
+		Replacement:     "gemini-3.6-flash",
+		Reason:          "retired Gemini 2.0 Flash model",
+		MatchPrefix:     true,
+		ExcludePrefixes: []string{"gemini-2.0-flash-lite"},
+	},
+	"gemini-2.0-flash-lite": {
+		Replacement: "gemini-3.5-flash-lite",
+		Reason:      "retired Gemini 2.0 Flash-Lite model",
+		MatchPrefix: true,
+	},
 	"gemini-pro":         {Replacement: "gemini-4-carbon", Reason: "retired Gemini 1.0 Pro alias", MatchPrefix: false},
 	"gemini-pro-vision":  {Replacement: "gemini-4-neon", Reason: "retired Gemini 1.0 Pro Vision alias", MatchPrefix: true},
 	"gemini-ultra":       {Replacement: "gemini-4-carbon", Reason: "retired Gemini 1.0 Ultra alias", MatchPrefix: false},
@@ -28,6 +99,23 @@ var KnownDeprecatedModels = map[string]DeprecatedModelInfo{
 	"text-bison":         {Replacement: "gemini-4-hydrogen", Reason: "retired PaLM 2 text model", MatchPrefix: true},
 	"codechat-bison":     {Replacement: "gemini-4-carbon", Reason: "retired Codey chat model", MatchPrefix: true},
 	"code-bison":         {Replacement: "gemini-4-carbon", Reason: "retired Codey completion model", MatchPrefix: true},
+}
+
+// knownActiveSubminorPrefixes lists official active preview and specialized multimodal models
+// whose minor number sits below their major generation's GA floor (e.g., 3.0/3.1 vs 3.5).
+// They are exempted only when their major version is >= the baseline's minMajor so they
+// automatically age out once the entire major generation is retired.
+var knownActiveSubminorPrefixes = []string{
+	"gemini-3.1-pro-preview",
+	"gemini-3-flash-preview",
+	"gemini-3.1-flash-image",
+	"gemini-3.1-flash-lite-image",
+	"gemini-3-pro-image",
+	"gemini-3.1-flash-live-preview",
+}
+
+func matchesModelFamilyPrefix(norm, prefix string) bool {
+	return norm == prefix || strings.HasPrefix(norm, prefix+"-") || strings.HasPrefix(norm, prefix+"_")
 }
 
 type deprecationBaseline struct {
@@ -118,6 +206,16 @@ func LookupDeprecatedModel(modelName string) (DeprecatedModelInfo, bool) {
 			continue
 		}
 		if strings.HasPrefix(norm, key+"-") || strings.HasPrefix(norm, key+"_") {
+			excluded := false
+			for _, ex := range info.ExcludePrefixes {
+				if matchesModelFamilyPrefix(norm, ex) {
+					excluded = true
+					break
+				}
+			}
+			if excluded {
+				continue
+			}
 			if len(key) > len(bestKey) || (len(key) == len(bestKey) && key < bestKey) {
 				bestKey = key
 				bestInfo = info
@@ -149,6 +247,11 @@ func evaluateDeprecationWithBaseline(modelName string, b deprecationBaseline) (d
 		return true, ""
 	}
 	if reqMin, exists := b.minMinorByMajor[maj]; exists && min < reqMin {
+		for _, activePref := range knownActiveSubminorPrefixes {
+			if matchesModelFamilyPrefix(norm, activePref) {
+				return false, ""
+			}
+		}
 		return true, ""
 	}
 	return false, ""

@@ -9,6 +9,10 @@ var (
 	docProseDepRegex = regexp.MustCompile("(?i)`([a-z0-9][a-z0-9.\\-_]*)`\\s+(?:is\\s+deprecated|has\\s+been\\s+deprecated|is\\s+retired|was\\s+retired)")
 	docBulletModelRe = regexp.MustCompile("^([ \\t]*)[*\\-]\\s+`([a-zA-Z0-9][a-zA-Z0-9.\\-_]*)`\\s*$")
 	docCodeSpanRe    = regexp.MustCompile("`([a-zA-Z0-9][a-zA-Z0-9.\\-_]*)`")
+	docHTMLTableRe   = regexp.MustCompile(`(?is)<table\b[^>]*>(.*?)</table>`)
+	docHTMLRowRe     = regexp.MustCompile(`(?is)<tr\b[^>]*>(.*?)</tr>`)
+	docHTMLCellRe    = regexp.MustCompile(`(?is)<t[hd]\b[^>]*>(.*?)</t[hd]>`)
+	docHTMLTagRe     = regexp.MustCompile(`<[^>]+>`)
 )
 
 func isActiveShutdownValue(raw string) bool {
@@ -131,6 +135,57 @@ func ParseDeprecatedModelsFromDoc(markdown string) map[string]string {
 						val := trimmed[colonIdx+1:]
 						if !isActiveShutdownValue(val) {
 							deprecated[currentBulletModel] = strings.TrimSpace(val)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 4. HTML <table> schedule blocks (e.g., ai.google.dev deprecations.md.txt tables).
+	for _, tbl := range docHTMLTableRe.FindAllStringSubmatch(markdown, -1) {
+		if len(tbl) < 2 {
+			continue
+		}
+		htmlShutdownCol := -1
+		for _, row := range docHTMLRowRe.FindAllStringSubmatch(tbl[1], -1) {
+			if len(row) < 2 {
+				continue
+			}
+			rawCells := docHTMLCellRe.FindAllStringSubmatch(row[1], -1)
+			if len(rawCells) == 0 {
+				continue
+			}
+			cells := make([]string, len(rawCells))
+			for i, rc := range rawCells {
+				if len(rc) >= 2 {
+					cells[i] = strings.TrimSpace(docHTMLTagRe.ReplaceAllString(rc[1], " "))
+				}
+			}
+			foundModelHdr := false
+			foundShutCol := -1
+			for idx, c := range cells {
+				lc := strings.ToLower(c)
+				if strings.Contains(lc, "model") {
+					foundModelHdr = true
+				}
+				if foundShutCol == -1 && (strings.Contains(lc, "shutdown") || strings.Contains(lc, "discontinu")) {
+					foundShutCol = idx
+				}
+			}
+			if foundModelHdr && foundShutCol >= 0 {
+				htmlShutdownCol = foundShutCol
+				continue
+			}
+			if htmlShutdownCol >= 0 && htmlShutdownCol < len(cells) {
+				shutVal := cells[htmlShutdownCol]
+				if !isActiveShutdownValue(shutVal) {
+					for _, cm := range docCodeSpanRe.FindAllStringSubmatch(rawCells[0][1], -1) {
+						if len(cm) >= 2 {
+							norm := NormalizeModelID(cm[1])
+							if norm != "" {
+								deprecated[norm] = shutVal
+							}
 						}
 					}
 				}

@@ -47,7 +47,7 @@ Local reverse proxies binding to loopback addresses (`localhost`) face distinct 
 3. **Zero-Leak Error Handling:** `httputil.ReverseProxy` must install a dedicated `ErrorHandler` that uses regex credential redaction (`proxy.SanitizeURL`) to prevent API keys in request paths from leaking to logs, error output, or terminal screens.
 4. **ANSI/C1 & Unicode Terminal Injection Shield:** Upstream error messages or dynamic model identifiers could deliver malicious escape sequences. Sanitizes all terminal strings against C0 controls, 8-bit C1 controls (`0x80`–`0x9F`), Unicode Bidirectional Overrides (`\u202A`–`\u202E`), and line delimiters.
 5. **Hybrid Configuration System:** Combines an embedded `const DefaultConfigJSON` raw string literal with an optional user settings overlay (`~/.gemtop.json`), while persisting daily session statistics separately in `~/.gemtop-state.json`.
-6. **Active Models Only:** Defaults to current active Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`), omitting deprecated Gemini 1.x–3.x models and `gemini-4-argon` from embedded defaults.
+6. **Active Models Only:** Defaults to current active Gemini 4, Gemini Helium, and active Gemini 3.x / 2.5 Flash-Lite models (`gemini-4-carbon`, `gemini-4-neon`, `gemini-helium`, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-2.5-flash-lite`), omitting paid-only models (`gemini-4-carbon`, `gemini-4-neon`) from the `free` profile and omitting retired/deprecated endpoints (`gemini-4-argon`, `gemini-2.5-pro`, `gemini-2.5-flash`, Gemini 1.x/2.0) from embedded defaults.
 
 ```text
 [Local App / Browser Dev Server / IDE / CLI] ──(HTTP)──> [localhost:8080 (Dual-Stack IPv4 + IPv6)]
@@ -333,7 +333,7 @@ type AppConfig struct {
 ## Section 4: Hybrid Configuration & State Persistence
 
 ### 4.1 Hybrid Configuration System (`config.LoadCatalog`)
-* **Embedded Defaults:** `const DefaultConfigJSON` embedded in the binary containing active Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`) and default settings (`port: 8080`, `refresh_interval_ms: 1000`, etc.). Exact per-project quotas from Google AI Studio can be overlaid via `~/.gemtop.json` or `-override`.
+* **Embedded Defaults:** `const DefaultConfigJSON` embedded in the binary containing active Gemini 4, Gemini Helium, and active Gemini 3.x / 2.5 Flash-Lite models (`paid` and `free` tiers, with paid-only `gemini-4-carbon` and `gemini-4-neon` omitted from `free`), token pricing catalog, and default settings (`port: 8080`, `refresh_interval_ms: 1000`, etc.). Exact per-project quotas from Google AI Studio can be overlaid via `~/.gemtop.json` or `-override`.
 * **User Settings Overlay:** On startup, `config.LoadCatalog` checks for an optional `~/.gemtop.json` settings file. If present, it unmarshals user settings over the defaults.
 * **CLI Precedence:** Explicit CLI flags take precedence over both file settings (`~/.gemtop.json`, including `watch_antigravity`) and embedded defaults. Both single-dash (`-flag`) and double-dash (`--flag`) forms are accepted interchangeably (Go stdlib `flag`; short flags are not clustered):
 

@@ -127,9 +127,13 @@ func (c AppConfig) ResolveAntigravityUsagePollSeconds(cliOverride int) time.Dura
 	return time.Duration(cliOverride) * time.Second
 }
 
-// DefaultConfigJSON contains the embedded default configuration with active Gemini 4 models
-// (Hydrogen, Neon, Carbon). Exact project-level rate limits vary by Google AI Studio
-// billing tier and can be customized via ~/.gemtop.json or -override.
+// DefaultConfigJSON contains the embedded default configuration with active Gemini 4,
+// Gemini Helium, and active Gemini 3.x / 2.5 Flash-Lite models. Paid-only models
+// (gemini-4-carbon, gemini-4-neon) are omitted from the free profile. Note that
+// gemini-3.8-flash and gemini-3.6-flash reflect promotional pricing ($0.75 / $0.075 / $3.75)
+// through Dec 31, 2026 (transitioning to $1.50 / $0.15 / $7.50 on Jan 1, 2027).
+// Exact project-level rate limits vary by Google AI Studio billing tier and can be
+// customized via ~/.gemtop.json or -override.
 const DefaultConfigJSON = `{
   "port": 8080,
   "target": "https://generativelanguage.googleapis.com",
@@ -140,25 +144,41 @@ const DefaultConfigJSON = `{
   "antigravity_usage_poll_seconds": 15,
   "allowed_hosts": ["localhost", "127.0.0.1", "::1"],
   "pricing": {
-    "gemini-4-hydrogen": { "input_per_1m": 1.50, "cached_input_per_1m": 0.075, "output_per_1m": 7.50 },
-    "gemini-4-neon":     { "input_per_1m": 3.00, "cached_input_per_1m": 0.15,  "output_per_1m": 15.00 },
-    "gemini-4-carbon":   { "input_per_1m": 4.00, "cached_input_per_1m": 0.20,  "output_per_1m": 20.00 }
+    "gemini-4-carbon":        { "input_per_1m": 4.00, "cached_input_per_1m": 0.20,  "output_per_1m": 20.00 },
+    "gemini-4-neon":          { "input_per_1m": 3.00, "cached_input_per_1m": 0.15,  "output_per_1m": 15.00 },
+    "gemini-helium":          { "input_per_1m": 1.50, "cached_input_per_1m": 0.075, "output_per_1m": 7.50 },
+    "gemini-4-hydrogen":      { "input_per_1m": 1.50, "cached_input_per_1m": 0.075, "output_per_1m": 7.50 },
+    "gemini-3.8-flash":       { "input_per_1m": 0.75, "cached_input_per_1m": 0.075, "output_per_1m": 3.75 },
+    "gemini-3.6-flash":       { "input_per_1m": 0.75, "cached_input_per_1m": 0.075, "output_per_1m": 3.75 },
+    "gemini-3.5-flash-lite":  { "input_per_1m": 0.30, "cached_input_per_1m": 0.03,  "output_per_1m": 2.50 },
+    "gemini-3.1-pro-preview": { "input_per_1m": 2.00, "cached_input_per_1m": 0.20,  "output_per_1m": 12.00 },
+    "gemini-3.1-flash-lite":  { "input_per_1m": 0.25, "cached_input_per_1m": 0.025, "output_per_1m": 1.50 },
+    "gemini-3-flash-preview": { "input_per_1m": 0.50, "cached_input_per_1m": 0.05,  "output_per_1m": 3.00 },
+    "gemini-2.5-flash-lite":  { "input_per_1m": 0.10, "cached_input_per_1m": 0.01,  "output_per_1m": 0.40 }
   },
   "profiles": {
     "paid": {
       "description": "Google Gemini Paid Tier (Default)",
       "models": {
-        "gemini-4-hydrogen": { "rpm": 1000, "tpm": 4000000, "rpd": 0 },
-        "gemini-4-neon":     { "rpm": 1000, "tpm": 4000000, "rpd": 0 },
-        "gemini-4-carbon":   { "rpm": 360,  "tpm": 2000000, "rpd": 0 }
+        "gemini-4-carbon":       { "rpm": 360,  "tpm": 2000000, "rpd": 0 },
+        "gemini-4-neon":         { "rpm": 1000, "tpm": 4000000, "rpd": 0 },
+        "gemini-helium":         { "rpm": 1000, "tpm": 4000000, "rpd": 0 },
+        "gemini-4-hydrogen":     { "rpm": 1000, "tpm": 4000000, "rpd": 0 },
+        "gemini-3.8-flash":      { "rpm": 1000, "tpm": 4000000, "rpd": 0 },
+        "gemini-3.6-flash":      { "rpm": 1000, "tpm": 4000000, "rpd": 0 },
+        "gemini-3.5-flash-lite": { "rpm": 2000, "tpm": 4000000, "rpd": 0 },
+        "gemini-2.5-flash-lite": { "rpm": 2000, "tpm": 4000000, "rpd": 0 }
       }
     },
     "free": {
       "description": "Google Gemini Free Tier",
       "models": {
-        "gemini-4-hydrogen": { "rpm": 15, "tpm": 1000000, "rpd": 1500 },
-        "gemini-4-neon":     { "rpm": 5,  "tpm": 250000,  "rpd": 100 },
-        "gemini-4-carbon":   { "rpm": 2,  "tpm": 32000,   "rpd": 50 }
+        "gemini-helium":         { "rpm": 15, "tpm": 1000000, "rpd": 1500 },
+        "gemini-4-hydrogen":     { "rpm": 15, "tpm": 1000000, "rpd": 1500 },
+        "gemini-3.8-flash":      { "rpm": 15, "tpm": 1000000, "rpd": 1500 },
+        "gemini-3.6-flash":      { "rpm": 15, "tpm": 1000000, "rpd": 1500 },
+        "gemini-3.5-flash-lite": { "rpm": 30, "tpm": 1000000, "rpd": 1500 },
+        "gemini-2.5-flash-lite": { "rpm": 30, "tpm": 1000000, "rpd": 1500 }
       }
     }
   }

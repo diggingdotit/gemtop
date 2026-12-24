@@ -95,17 +95,20 @@ func TestDefaultConfigNoDeprecatedModels(t *testing.T) {
 	if len(paid.Models) == 0 || len(free.Models) == 0 {
 		t.Fatalf("DefaultConfigJSON 'paid' and 'free' profiles must not be empty")
 	}
-	if len(paid.Models) != len(free.Models) {
-		t.Errorf("model count mismatch between paid (%d) and free (%d) profiles", len(paid.Models), len(free.Models))
-	}
-	for mName := range paid.Models {
-		if _, ok := free.Models[mName]; !ok {
-			t.Errorf("model %q is present in paid profile but missing from free profile", mName)
-		}
+	if len(free.Models) >= len(paid.Models) {
+		t.Errorf("expected free profile (%d models) to be a strict subset of paid profile (%d models), omitting paid-only models", len(free.Models), len(paid.Models))
 	}
 	for mName := range free.Models {
 		if _, ok := paid.Models[mName]; !ok {
 			t.Errorf("model %q is present in free profile but missing from paid profile", mName)
+		}
+	}
+	for _, paidOnly := range []string{"gemini-4-neon", "gemini-4-carbon"} {
+		if _, ok := paid.Models[paidOnly]; !ok {
+			t.Errorf("expected paid-only model %q in paid profile", paidOnly)
+		}
+		if _, ok := free.Models[paidOnly]; ok {
+			t.Errorf("paid-only model %q must not appear in free profile", paidOnly)
 		}
 	}
 
@@ -645,10 +648,21 @@ func TestEvaluateModelDeprecationFutureSchemes(t *testing.T) {
 		wantDeprecated  bool
 		wantReplacement string
 	}{
+		{"gemini-helium", false, ""},
+		{"gemini-helium-001", false, ""},
 		{"gemini-4-hydrogen", false, ""},
 		{"gemini-4-neon", false, ""},
 		{"gemini-4-carbon", false, ""},
 		{"gemini-4.5-neon", false, ""},
+		{"gemini-3.8-flash", false, ""},
+		{"gemini-3.6-flash", false, ""},
+		{"gemini-3.5-flash-lite", false, ""},
+		{"gemini-3.5-flash-lite-001", false, ""},
+		{"gemini-3.1-pro-preview", false, ""},
+		{"gemini-3-flash-preview", false, ""},
+		{"gemini-2.5-flash-lite", false, ""},
+		{"gemini-2.5-flash-lite-001", false, ""},
+		{"gemini-2.5-flash-image", false, ""},
 		{"gemini-5-hydrogen", false, ""},
 		{"gemini-5-ultra", false, ""},
 		{"gemini-5.0-flash", false, ""},
@@ -661,11 +675,20 @@ func TestEvaluateModelDeprecationFutureSchemes(t *testing.T) {
 		{"gemini-4-argon", true, "gemini-4-carbon"},
 		{"GEMINI-4-ARGON-001", true, "gemini-4-carbon"},
 		{"models/gemini-4-argon", true, "gemini-4-carbon"},
+		{"gemini-3.7-flash", true, "gemini-3.8-flash"},
+		{"gemini-3.5-flash", true, "gemini-3.6-flash"},
+		{"gemini-3.1-flash-lite", true, "gemini-3.5-flash-lite"},
+		{"gemini-3-pro-preview", true, "gemini-3.1-pro-preview"},
+		{"gemini-2.5-pro", true, "gemini-3.8-flash"},
+		{"gemini-2.5-pro-preview-05-06", true, "gemini-3.8-flash"},
+		{"gemini-2.5-flash", true, "gemini-3.5-flash-lite"},
+		{"gemini-2.5-flash-preview-05-20", true, "gemini-3.5-flash-lite"},
+		{"gemini-2.5-flash-lite-preview-09-2025", true, "gemini-3.5-flash-lite"},
+		{"gemini-2.0-flash", true, "gemini-3.6-flash"},
+		{"gemini-2.0-flash-lite", true, "gemini-3.5-flash-lite"},
 		{"gemini-pro", true, "gemini-4-carbon"},
 		{"gemini-pro-vision", true, "gemini-4-neon"},
 		{"text-embedding-004", true, "gemini-embedding-001"},
-		{"gemini-3.8-flash", true, ""},
-		{"gemini-2.5-pro", true, ""},
 		{"gemini-1.5-flash", true, ""},
 	}
 	cat := NewDefaultCatalog()
@@ -740,8 +763,8 @@ func TestGetLimitsForModelResolutionChain(t *testing.T) {
 	}
 
 	// 2. Snapshot <key>-* prefix match (and longest prefix tie-breaking).
-	if lim := cat.LimitsForModel("free", "gemini-4-carbon-001"); lim.RPM != 2 || lim.TPM != 32000 || lim.RPD != 50 {
-		t.Errorf("expected gemini-4-carbon-001 to inherit gemini-4-carbon free limits, got %+v", lim)
+	if lim := cat.LimitsForModel("free", "gemini-3.5-flash-lite-001"); lim.RPM != 30 || lim.TPM != 1000000 || lim.RPD != 1500 {
+		t.Errorf("expected gemini-3.5-flash-lite-001 to inherit gemini-3.5-flash-lite free limits, got %+v", lim)
 	}
 	cat.ApplyOverride("paid", "gemini-5-flash:rpm=800,tpm=3000000,rpd=0")
 	cat.ApplyOverride("paid", "gemini-5-flash-lite:rpm=2000,tpm=8000000,rpd=0")
@@ -749,12 +772,12 @@ func TestGetLimitsForModelResolutionChain(t *testing.T) {
 		t.Errorf("expected longest prefix gemini-5-flash-lite to win, got %+v", lim)
 	}
 
-	// 3. Deprecated model Replacement limits (gemini-4-argon -> gemini-4-carbon).
+	// 3. Deprecated model Replacement limits (gemini-4-argon -> gemini-4-carbon on paid; gemini-2.5-flash -> gemini-3.5-flash-lite on free).
 	if lim := cat.LimitsForModel("paid", "gemini-4-argon"); lim.RPM != 360 || lim.TPM != 2000000 {
 		t.Errorf("expected deprecated gemini-4-argon paid limits from replacement gemini-4-carbon, got %+v", lim)
 	}
-	if lim := cat.LimitsForModel("free", "gemini-4-argon-001"); lim.RPM != 2 || lim.TPM != 32000 || lim.RPD != 50 {
-		t.Errorf("expected deprecated gemini-4-argon-001 free limits from replacement gemini-4-carbon, got %+v", lim)
+	if lim := cat.LimitsForModel("free", "gemini-2.5-flash-001"); lim.RPM != 30 || lim.TPM != 1000000 || lim.RPD != 1500 {
+		t.Errorf("expected deprecated gemini-2.5-flash-001 free limits from replacement gemini-3.5-flash-lite, got %+v", lim)
 	}
 
 	// 4. Tier fallback for brand-new unlisted Gemini 5+ models.
@@ -807,6 +830,7 @@ func TestApplyOverrideEdgeCasesDeepCopyAndDrift(t *testing.T) {
 	if err := os.WriteFile(legacyProfilesPath, []byte(`{
 		"legacy-team": {
 			"models": {
+				"gemini-2.5-pro":   {"rpm": 60, "tpm": 1000000, "rpd": 1000},
 				"gemini-3.8-flash": {"rpm": 60, "tpm": 1000000, "rpd": 1000},
 				"gemini-pro":       {"rpm": 60, "tpm": 1000000, "rpd": 1000}
 			}
@@ -818,7 +842,7 @@ func TestApplyOverrideEdgeCasesDeepCopyAndDrift(t *testing.T) {
 	freshCat.ApplyOverride("paid", "models/GEMINI-4-ARGON:rpm=10")
 
 	detected, depModels, _ := freshCat.DriftStatus()
-	wantSorted := []string{"gemini-3.8-flash", "gemini-4-argon", "gemini-pro"}
+	wantSorted := []string{"gemini-2.5-pro", "gemini-4-argon", "gemini-pro"}
 	if !detected || !reflect.DeepEqual(depModels, wantSorted) {
 		t.Errorf("DriftStatus() after custom profiles + override = (%v, %v); want (true, %v)", detected, depModels, wantSorted)
 	}
@@ -868,18 +892,25 @@ func TestParseDeprecatedModelsFromDoc(t *testing.T) {
 		"| --- | --- | --- | --- |",
 		"| `gemini-4-carbon` | October 2026 | No shutdown date announced | - |",
 		"| `text-embedding-004` | May 2024 | January 14, 2026 | `gemini-embedding-001` |",
+		"",
+		"## HTML Schedule Table",
+		"<table><thead><tr><th>Model</th><th>Release date</th><th>Shutdown date</th><th>Recommended replacement</th></tr></thead>",
+		"<tbody>",
+		"<tr><th>`gemini-helium`</th><th>December 18, 2026</th><th>No shutdown date announced</th><th></th></tr>",
+		"<tr><td>`gemini-3.1-flash-lite`</td><td>May 7, 2026</td><td>May 7, 2027</td><td>`gemini-3.5-flash-lite`</td></tr>",
+		"</tbody></table>",
 	}, "\r\n")
 
 	got := ParseDeprecatedModelsFromDoc(sampleDoc)
 
-	mustBeDeprecated := []string{"gemini-4-argon", "gemini-pro-vision", "gemini-3.8-flash", "text-embedding-004"}
+	mustBeDeprecated := []string{"gemini-4-argon", "gemini-pro-vision", "gemini-3.8-flash", "text-embedding-004", "gemini-3.1-flash-lite"}
 	for _, m := range mustBeDeprecated {
 		if _, ok := got[m]; !ok {
 			t.Errorf("expected %q to be parsed as deprecated from markdown doc; got=%v", m, got)
 		}
 	}
 
-	mustBeActive := []string{"gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-embedding-001"}
+	mustBeActive := []string{"gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-embedding-001", "gemini-helium"}
 	for _, m := range mustBeActive {
 		if reason, ok := got[m]; ok {
 			t.Errorf("expected active model %q NOT to be parsed as deprecated (falsely matched: %q)", m, reason)
@@ -1232,6 +1263,69 @@ func TestGetPricingAndEstimateTokenCostUSD(t *testing.T) {
 	}
 	if orig := cat.PricingForModel("gemini-4-neon"); orig.InputPer1M != 3.00 {
 		t.Errorf("isolated catalog pricing was unexpectedly mutated: %+v", orig)
+	}
+}
+
+func TestCurrentModelCatalogPricingAndAutoRouteFallbacks(t *testing.T) {
+	t.Parallel()
+	cat := NewDefaultCatalog()
+	cfg := cat.AppConfig()
+
+	wantPaidModels := []string{
+		"gemini-4-carbon",
+		"gemini-4-neon",
+		"gemini-helium",
+		"gemini-4-hydrogen",
+		"gemini-3.8-flash",
+		"gemini-3.6-flash",
+		"gemini-3.5-flash-lite",
+		"gemini-2.5-flash-lite",
+	}
+	for _, m := range wantPaidModels {
+		if _, ok := cfg.Profiles["paid"].Models[m]; !ok {
+			t.Errorf("expected active model %q in embedded paid profile", m)
+		}
+	}
+
+	wantFreeModels := []string{
+		"gemini-helium",
+		"gemini-4-hydrogen",
+		"gemini-3.8-flash",
+		"gemini-3.6-flash",
+		"gemini-3.5-flash-lite",
+		"gemini-2.5-flash-lite",
+	}
+	for _, m := range wantFreeModels {
+		if _, ok := cfg.Profiles["free"].Models[m]; !ok {
+			t.Errorf("expected free-tier model %q in embedded free profile", m)
+		}
+	}
+
+	pricingCases := []struct {
+		model      string
+		wantInput  float64
+		wantCached float64
+		wantOutput float64
+	}{
+		{"gemini-helium", 1.50, 0.075, 7.50},
+		{"models/GEMINI-HELIUM-001", 1.50, 0.075, 7.50},
+		{"gemini-3.8-flash", 0.75, 0.075, 3.75},
+		{"gemini-3.6-flash", 0.75, 0.075, 3.75},
+		{"gemini-3.5-flash-lite", 0.30, 0.03, 2.50},
+		{"gemini-3.1-pro-preview", 2.00, 0.20, 12.00},
+		{"gemini-3.1-flash-lite", 0.25, 0.025, 1.50},
+		{"gemini-3-flash-preview", 0.50, 0.05, 3.00},
+		{"gemini-2.5-flash-lite", 0.10, 0.01, 0.40},
+		// Deprecated auto-routed models inherit replacement pricing:
+		{"gemini-2.5-pro", 0.75, 0.075, 3.75},
+		{"gemini-2.5-flash", 0.30, 0.03, 2.50},
+	}
+	for _, tc := range pricingCases {
+		got := cat.PricingForModel(tc.model)
+		if got.InputPer1M != tc.wantInput || got.CachedInputPer1M != tc.wantCached || got.OutputPer1M != tc.wantOutput {
+			t.Errorf("PricingForModel(%q) = %+v; want {Input:%.3f Cached:%.3f Output:%.3f}",
+				tc.model, got, tc.wantInput, tc.wantCached, tc.wantOutput)
+		}
 	}
 }
 
