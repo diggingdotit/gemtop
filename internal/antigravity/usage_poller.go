@@ -150,6 +150,7 @@ func defaultUsageCommandRunner(ctx context.Context, binPath string, _ ...string)
 		return nil, nil, errors.New("unexpected agy binary path")
 	}
 	cmd := exec.CommandContext(ctx, binPath, "usage", "--output-format", "json")
+	cmd.WaitDelay = 500 * time.Millisecond
 	stdout := &limitedBuffer{limit: maxUsageOutputBytes}
 	stderr := &limitedBuffer{limit: maxUsageOutputBytes}
 	cmd.Stdout = stdout

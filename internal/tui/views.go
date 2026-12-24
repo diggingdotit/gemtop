@@ -104,7 +104,7 @@ func RenderHelpOverlay() string {
 	writeLine(&b, MakeBoxRow("[Ctrl+L] Force immediate screen redraw"))
 	writeLine(&b, MakeBoxRow("[q]      Clean shutdown"))
 	writeLine(&b, MakeBoxRow("Press [Esc] or [h/?] to close this help screen."))
-	writeLine(&b, MakeBoxBottom())
+	b.WriteString(MakeBoxBottom())
 	return b.String()
 }
 
@@ -130,7 +130,7 @@ func RenderQuotaOverlay() string {
 	writeLine(&b, MakeBoxRow("• Personal Gemini API key (BYOK) in Antigravity shares AI Studio RPM/TPM"))
 	writeLine(&b, MakeBoxRow(""))
 	writeLine(&b, MakeBoxRow("Press [Esc] or [l] to close this quota screen."))
-	writeLine(&b, MakeBoxBottom())
+	b.WriteString(MakeBoxBottom())
 	return b.String()
 }
 
@@ -251,12 +251,24 @@ func (r *Renderer) renderAIStudioSection(buf *strings.Builder, snap stats.Dashbo
 
 		runwayText, _, _ := stats.ComputeModelRunway(m, lim)
 		modelCell := r.formatModelCell(m.Name, 24, catalog)
-		rpmCell := PadLeft(fmt.Sprintf("%d%%", rpmPct), 4)
-		tpmCell := PadLeft(fmt.Sprintf("%d%%", tpmPct), 4)
-		rpdCell := PadRight(fmt.Sprintf("%s/%s", FormatCount(m.RPD), FormatRPD(lim.RPD)), 9)
-		hrCell := PadLeft(FormatUSD(m.CostPerHourUSD), 6)
-		rwCell := PadRight(runwayText, 8)
-		burnCell := PadLeft(formatBurnPerMin(m.TPM, m.ChurnPercent), 7)
+		rpmStr := fmt.Sprintf("%d%%", rpmPct)
+		if rpmPct > 999 {
+			rpmStr = "999+"
+		}
+		tpmStr := fmt.Sprintf("%d%%", tpmPct)
+		if tpmPct > 999 {
+			tpmStr = "999+"
+		}
+		rpdLimStr := FormatRPD(lim.RPD)
+		if lim.RPD >= 1000 {
+			rpdLimStr = FormatCount(lim.RPD)
+		}
+		rpmCell := PadLeft(TruncateVisible(rpmStr, 4), 4)
+		tpmCell := PadLeft(TruncateVisible(tpmStr, 4), 4)
+		rpdCell := PadRight(TruncateVisible(fmt.Sprintf("%s/%s", FormatCount(m.RPD), rpdLimStr), 9), 9)
+		hrCell := PadLeft(TruncateVisible(FormatUSD(m.CostPerHourUSD), 6), 6)
+		rwCell := PadRight(TruncateVisible(runwayText, 8), 8)
+		burnCell := PadLeft(TruncateVisible(formatBurnPerMin(m.TPM, m.ChurnPercent), 7), 7)
 		badge := r.RenderStatusBadge(worstPct)
 
 		row := fmt.Sprintf(" %s %s %s %s %s %s %s %s",

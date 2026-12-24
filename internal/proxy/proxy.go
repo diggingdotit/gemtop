@@ -68,7 +68,7 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, telemetry
 			// Fallback: If client did not provide an API key in query params or headers,
 			// inject key from active profile, appConfig, or ambient environment variables ONLY for safe local non-cross-origin requests.
 			if r.In.URL.Query().Get("key") == "" && r.In.Header.Get("x-goog-api-key") == "" && r.In.Header.Get("Authorization") == "" {
-				if IsAllowedOrigin(r.In.Header.Get("Origin")) && r.In.Header.Get("Sec-Fetch-Site") != "cross-site" {
+				if _, originOK := validateOriginHeaders(r.In.Header); originOK && !isCrossSiteRequest(r.In.Header) {
 					activeProfile := ""
 					if telemetry != nil {
 						activeProfile = telemetry.ActiveProfile()
@@ -109,7 +109,7 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, telemetry
 				telemetry.RecordUpstreamError(fmt.Sprintf("502 Bad Gateway (Upstream error for %s)", sanitizedURL))
 			}
 
-			if origin := req.Header.Get("Origin"); origin != "" && IsAllowedOrigin(origin) && req.Header.Get("Sec-Fetch-Site") != "cross-site" {
+			if origin, originOK := validateOriginHeaders(req.Header); originOK && origin != "" && !isCrossSiteRequest(req.Header) {
 				rw.Header().Set("Access-Control-Allow-Origin", origin)
 				addVaryHeader(rw.Header(), "Origin")
 			}
@@ -118,7 +118,7 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, telemetry
 		ModifyResponse: func(res *http.Response) error {
 			modelName := config.ModelIDSystemOrMeta
 			if res.Request != nil {
-				if origin := res.Request.Header.Get("Origin"); origin != "" && IsAllowedOrigin(origin) && res.Request.Header.Get("Sec-Fetch-Site") != "cross-site" {
+				if origin, originOK := validateOriginHeaders(res.Request.Header); originOK && origin != "" && !isCrossSiteRequest(res.Request.Header) {
 					res.Header.Set("Access-Control-Allow-Origin", origin)
 					addVaryHeader(res.Header, "Origin")
 				} else {
@@ -441,6 +441,36 @@ func IsAllowedOrigin(originHeader string, customAllowed ...[]string) bool {
 		return false
 	}
 	return IsAllowedHost(u.Host, customAllowed...)
+}
+
+// validateOriginHeaders inspects all Origin headers on a request. It rejects requests
+// carrying multiple Origin headers (header smuggling / bypass) or any non-loopback origin.
+func validateOriginHeaders(h http.Header) (origin string, ok bool) {
+	origins := h.Values("Origin")
+	if len(origins) == 0 {
+		return "", true
+	}
+	if len(origins) > 1 {
+		return "", false
+	}
+	if origins[0] == "" {
+		return "", true
+	}
+	if !IsAllowedOrigin(origins[0]) {
+		return "", false
+	}
+	return origins[0], true
+}
+
+// isCrossSiteRequest reports whether any Sec-Fetch-Site header declares a cross-site request
+// using case-insensitive, whitespace-trimmed comparison.
+func isCrossSiteRequest(h http.Header) bool {
+	for _, v := range h.Values("Sec-Fetch-Site") {
+		if strings.EqualFold(strings.TrimSpace(v), "cross-site") {
+			return true
+		}
+	}
+	return false
 }
 
 // addVaryHeader appends each token to the Vary response header if not already present.

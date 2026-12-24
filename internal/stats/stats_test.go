@@ -286,7 +286,7 @@ func TestGatewayStateSnapshot(t *testing.T) {
 	}
 
 	// Empty snapshot should encode models as empty non-nil map.
-	emptySnap := state.Snapshot(now, "0.14.0", 8080)
+	emptySnap := state.Snapshot(now, "1.20261224.1", 8080)
 	if emptySnap.Models == nil || len(emptySnap.Models) != 0 {
 		t.Fatalf("expected non-nil empty Models map, got %#v", emptySnap.Models)
 	}
@@ -303,8 +303,8 @@ func TestGatewayStateSnapshot(t *testing.T) {
 	}, true, 0, "")
 	state.RecordCompletion("gemini-4-carbon", 429, UsageMetadata{}, false, 15*time.Second, "429 Too Many Requests")
 
-	snap := state.Snapshot(time.Now(), "0.14.0", 8081)
-	if snap.Version != "0.14.0" || snap.Port != 8081 || snap.Profile != "paid" {
+	snap := state.Snapshot(time.Now(), "1.20261224.1", 8081)
+	if snap.Version != "1.20261224.1" || snap.Port != 8081 || snap.Profile != "paid" {
 		t.Errorf("unexpected snapshot metadata: %+v", snap)
 	}
 	if snap.TotalRequests != 2 || snap.TotalTokens != 150 || snap.PromptTokens != 100 || snap.OutputTokens != 50 || snap.CachedTokens != 20 {
@@ -520,7 +520,7 @@ func TestSnapshotRetryDecayAndToolUseTokens(t *testing.T) {
 	t429 := state.Last429Time
 	state.mu.RUnlock()
 
-	snapMid := state.Snapshot(t429.Add(5*time.Second), "0.14.0", 8080)
+	snapMid := state.Snapshot(t429.Add(5*time.Second), "1.20261224.1", 8080)
 	if snapMid.Last429RetryIn != 10 {
 		t.Errorf("Last429RetryIn at +5s = %d; want 10", snapMid.Last429RetryIn)
 	}
@@ -531,17 +531,17 @@ func TestSnapshotRetryDecayAndToolUseTokens(t *testing.T) {
 		t.Errorf("model ToolUsePromptTokens = %d; want 45", carbon.ToolUsePromptTokens)
 	}
 
-	snapFrac := state.Snapshot(t429.Add(14*time.Second+200*time.Millisecond), "0.14.0", 8080)
+	snapFrac := state.Snapshot(t429.Add(14*time.Second+200*time.Millisecond), "1.20261224.1", 8080)
 	if snapFrac.Last429RetryIn != 1 {
 		t.Errorf("Last429RetryIn at +14.2s = %d; want 1", snapFrac.Last429RetryIn)
 	}
 
-	snapExpired := state.Snapshot(t429.Add(15*time.Second), "0.14.0", 8080)
+	snapExpired := state.Snapshot(t429.Add(15*time.Second), "1.20261224.1", 8080)
 	if snapExpired.Last429RetryIn != 0 {
 		t.Errorf("Last429RetryIn at +15s = %d; want 0", snapExpired.Last429RetryIn)
 	}
 
-	snapLongAfter := state.Snapshot(t429.Add(2*time.Minute), "0.14.0", 8080)
+	snapLongAfter := state.Snapshot(t429.Add(2*time.Minute), "1.20261224.1", 8080)
 	if snapLongAfter.Last429RetryIn != 0 {
 		t.Errorf("Last429RetryIn at +2m = %d; want 0", snapLongAfter.Last429RetryIn)
 	}
@@ -643,7 +643,7 @@ func TestSourceSeparatedModelsAndStatusBreakdown(t *testing.T) {
 		t.Fatalf("unexpected AntigravityModels: %+v", view.AntigravityModels)
 	}
 
-	snap := state.Snapshot(now, "0.14.0", 8080)
+	snap := state.Snapshot(now, "1.20261224.1", 8080)
 	if snap.TotalTokens != 650 || snap.TotalRequests != 2 {
 		t.Errorf("expected combined totals 650/2, got %d/%d", snap.TotalTokens, snap.TotalRequests)
 	}
@@ -737,7 +737,7 @@ func TestInaccessibleAndRetiredModelsExcludedFromActiveViews(t *testing.T) {
 	state.RecordCompletion("gemini-was-working", 404, UsageMetadata{}, false, 0, "404 Not Found")
 
 	dash := state.DashboardView(now)
-	snap := state.Snapshot(now, "0.14.0", 8080)
+	snap := state.Snapshot(now, "1.20261224.1", 8080)
 
 	if dash.Total4xx != 9 || dash.Total429 != 1 || dash.Total2xx != 2 {
 		t.Fatalf("unexpected status totals: 2xx=%d 4xx=%d 429=%d", dash.Total2xx, dash.Total4xx, dash.Total429)
@@ -800,7 +800,7 @@ func TestGatewayStateAntigravityWeeklyAnchor(t *testing.T) {
 	}
 
 	// StatusSnapshot also reflects anchored state and next reset.
-	snap := state.Snapshot(nowMidweek, "0.14.0", 8080)
+	snap := state.Snapshot(nowMidweek, "1.20261224.1", 8080)
 	if !snap.AntigravityAnchored || !snap.AntigravityNextReset.Equal(wantNext) {
 		t.Fatalf("Snapshot anchor metadata mismatch: anchored=%v next=%s", snap.AntigravityAnchored, snap.AntigravityNextReset)
 	}
@@ -952,12 +952,47 @@ func TestComputeModelRunwayAndAntigravityQuotas(t *testing.T) {
 			},
 		},
 	})
-	snap := state.Snapshot(time.Now(), "0.14.0", 8080)
+	snap := state.Snapshot(time.Now(), "1.20261224.1", 8080)
 	if snap.AntigravityQuotas == nil || !snap.AntigravityQuotas.Available {
 		t.Fatalf("expected AntigravityQuotas present in StatusSnapshot: %+v", snap.AntigravityQuotas)
 	}
 	g := snap.AntigravityQuotas.Groups[0]
 	if strings.ContainsRune(g.GroupName, '\u202e') || g.FiveHour.RemainingPercent != 100 || g.Weekly.RemainingPercent != 0 {
 		t.Errorf("expected sanitized & clamped quota group, got %+v", g)
+	}
+}
+
+func TestStateStoreLoadPreservesProxyVsAntigravitySeparation(t *testing.T) {
+	t0 := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	state := NewGatewayState("paid", false, nil, 4)
+	state.SetClock(func() time.Time { return t0 })
+
+	// Record only Antigravity completions (zero AI Studio proxy traffic).
+	state.RecordCompletionWithSource("antigravity", "gemini-4-carbon", 200, UsageMetadata{
+		PromptTokenCount:     100_000,
+		CandidatesTokenCount: 25_000,
+		TotalTokenCount:      125_000,
+	}, true, 0, "")
+
+	stateFile := filepath.Join(t.TempDir(), "state.json")
+	store := NewStateStore(stateFile, time.UTC)
+	store.SetClock(func() time.Time { return t0 })
+	if err := store.Save(state); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+
+	reloaded := NewGatewayState("paid", false, nil, 4)
+	reloaded.SetClock(func() time.Time { return t0 })
+	store.Load(reloaded)
+
+	dash := reloaded.DashboardView(t0)
+	if len(dash.ProxyModels) != 0 {
+		t.Fatalf("expected 0 ProxyModels after reload of Antigravity-only state, got %+v", dash.ProxyModels)
+	}
+	if dash.TodaySpendUSD != 0 {
+		t.Fatalf("expected TodaySpendUSD=0 for Antigravity-only reload, got %f", dash.TodaySpendUSD)
+	}
+	if len(dash.AntigravityModels) != 1 || dash.AntigravityModels[0].Window7dTokens != 125_000 {
+		t.Fatalf("expected AntigravityModels restored with 125000 tokens, got %+v", dash.AntigravityModels)
 	}
 }

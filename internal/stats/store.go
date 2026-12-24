@@ -80,23 +80,27 @@ func (st *StateStore) Save(state *GatewayState) error {
 	cutoff7d := now.Add(-7 * 24 * time.Hour)
 
 	state.mu.RLock()
+	proxySource := state.ProxyModels
+	if len(proxySource) == 0 && len(state.AntigravityModels) == 0 && len(state.antigravityBuckets) == 0 {
+		proxySource = state.Models
+	}
 	disk := DiskState{
 		Date:           todayStr,
-		RPDCounts:      make(map[string]int, len(state.Models)),
-		TotalReqs:      make(map[string]int, len(state.Models)),
-		Tokens:         make(map[string]int, len(state.Models)),
-		PromptTokens:   make(map[string]int, len(state.Models)),
-		OutputTokens:   make(map[string]int, len(state.Models)),
-		ThoughtsTokens: make(map[string]int, len(state.Models)),
-		CachedTokens:   make(map[string]int, len(state.Models)),
-		SpendUSD:       make(map[string]float64, len(state.Models)),
-		SavedUSD:       make(map[string]float64, len(state.Models)),
+		RPDCounts:      make(map[string]int, len(proxySource)),
+		TotalReqs:      make(map[string]int, len(proxySource)),
+		Tokens:         make(map[string]int, len(proxySource)),
+		PromptTokens:   make(map[string]int, len(proxySource)),
+		OutputTokens:   make(map[string]int, len(proxySource)),
+		ThoughtsTokens: make(map[string]int, len(proxySource)),
+		CachedTokens:   make(map[string]int, len(proxySource)),
+		SpendUSD:       make(map[string]float64, len(proxySource)),
+		SavedUSD:       make(map[string]float64, len(proxySource)),
 		Total2xx:       state.Total2xx,
 		Total4xx:       state.Total4xx,
 		Total429:       state.Total429,
 		Total5xx:       state.Total5xx,
 	}
-	for name, m := range state.Models {
+	for name, m := range proxySource {
 		disk.RPDCounts[name] = m.RPD
 		disk.TotalReqs[name] = m.TotalReqs
 		disk.Tokens[name] = m.TotalTokens

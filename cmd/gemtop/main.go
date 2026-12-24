@@ -267,26 +267,23 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
+	var restoreOnce sync.Once
+	restoreTerm := func() {
+		if isTerminal && !opts.plain {
+			restoreOnce.Do(terminal.RestoreTerminal)
+		}
+	}
+
+	shutdownDone := make(chan struct{})
+	defer close(shutdownDone)
+
 	sigChan := make(chan os.Signal, 2)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 	defer signal.Stop(sigChan)
-	go func() {
-		select {
-		case <-ctx.Done():
-			return
-		case <-sigChan:
-			cancel()
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-sigChan:
-			if isTerminal && !opts.plain {
-				terminal.RestoreTerminal()
-			}
-			os.Exit(130)
-		}
-	}()
+	go handleSignals(ctx, sigChan, shutdownDone, cancel, func() {
+		restoreTerm()
+		os.Exit(130)
+	})
 
 	listener, port, err := bindLoopbackListener(port, opts.autoPort, stdout)
 	if err != nil {
@@ -467,7 +464,7 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 
 	if isTerminal && !opts.plain {
 		if rawErr := terminal.SetRawMode(); rawErr == nil {
-			defer terminal.RestoreTerminal()
+			defer restoreTerm()
 			defer terminal.RecoverWithTerminalRestore("main loop", nil)
 			_, _ = fmt.Fprint(stdout, "\033[?1049h\033[?25l") // Enter alternate screen buffer and hide cursor.
 			go tui.HandleKeypresses(gatewayState, viewState, catalog, cancel, triggerRender)
@@ -494,8 +491,26 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 		usageLogger:     usageLogger,
 		watcherWG:       &watcherWG,
 		triggerRender:   triggerRender,
+		restoreTerminal: restoreTerm,
 	})
 	return nil
+}
+
+func handleSignals(ctx context.Context, sigChan <-chan os.Signal, shutdownDone <-chan struct{}, cancel context.CancelFunc, onForceExit func()) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-sigChan:
+		cancel()
+	}
+	select {
+	case <-shutdownDone:
+		return
+	case <-sigChan:
+		if onForceExit != nil {
+			onForceExit()
+		}
+	}
 }
 
 type eventLoopParams struct {
@@ -513,6 +528,7 @@ type eventLoopParams struct {
 	usageLogger     *stats.UsageLogger
 	watcherWG       *sync.WaitGroup
 	triggerRender   <-chan struct{}
+	restoreTerminal func()
 }
 
 func runEventLoop(ctx context.Context, p eventLoopParams) {
@@ -565,15 +581,25 @@ func runEventLoop(ctx context.Context, p eventLoopParams) {
 		select {
 		case <-ctx.Done():
 			shutdownCtx, sCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = p.server.Shutdown(shutdownCtx)
+			if err := p.server.Shutdown(shutdownCtx); err != nil {
+				log.Printf("warning: graceful HTTP shutdown failed (%v); forcing close", err)
+				_ = p.server.Close()
+			}
 			sCancel()
 			p.watcherWG.Wait()
 			if p.usageLogger != nil {
-				_ = p.usageLogger.Close()
+				if err := p.usageLogger.Close(); err != nil {
+					log.Printf("warning: failed to close usage log: %v", err)
+				}
 			}
-			_ = p.stateStore.Save(p.gatewayState)
+			if err := p.stateStore.Save(p.gatewayState); err != nil {
+				log.Printf("warning: failed to save state on shutdown: %v", err)
+			}
 			if err := config.EnsureSecureConfigPermissions(p.opts.configFile); err != nil {
 				log.Printf("warning: secure config permissions check: %v", err)
+			}
+			if p.restoreTerminal != nil {
+				p.restoreTerminal()
 			}
 			_, _ = fmt.Fprintln(p.stdout, "\ngemtop: Clean shutdown completed.")
 			return

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"gemtop/internal/config"
@@ -70,7 +71,7 @@ func NewUsageLogger(filePath string) (*UsageLogger, error) {
 		return nil, fmt.Errorf("failed to inspect usage log target: %w", statErr)
 	}
 
-	f, err := root.OpenFile(base, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	f, err := root.OpenFile(base, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open usage log file: %w", err)
 	}

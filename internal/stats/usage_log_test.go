@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestUsageLoggerWriteAppendAndPermissions(t *testing.T) {
@@ -124,6 +126,28 @@ func TestUsageLoggerRejectsSymlinkAndDirectory(t *testing.T) {
 	}
 	if _, err := NewUsageLogger(linkPath); err == nil {
 		t.Errorf("expected NewUsageLogger to reject symlink target")
+	}
+
+	// 3. FIFO target must be rejected immediately without blocking.
+	fifoPath := filepath.Join(dir, "pipe.jsonl")
+	if err := syscall.Mkfifo(fifoPath, 0600); err != nil {
+		t.Fatalf("mkfifo failed: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		logger, err := NewUsageLogger(fifoPath)
+		if logger != nil {
+			_ = logger.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Errorf("expected NewUsageLogger to reject FIFO target")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("NewUsageLogger blocked opening FIFO target")
 	}
 }
 

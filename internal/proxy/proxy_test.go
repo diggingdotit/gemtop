@@ -515,3 +515,46 @@ func TestExtractErrorMessageZeroQuota429(t *testing.T) {
 		t.Errorf("ExtractErrorMessage(realThrottle) = %q", got)
 	}
 }
+
+func TestGatewayHandlerRejectsDuplicateOriginAndMixedCaseFetchSite(t *testing.T) {
+	upstreamCalled := false
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalled = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	targetURL, _ := url.Parse(backend.URL)
+	t.Setenv("GEMINI_API_KEY", "test-gemini-key")
+	state := stats.NewGatewayState("paid", false, nil, 4)
+	gw := NewGatewayHandler(NewGatewayReverseProxy(targetURL, 2*time.Second, state, nil), nil, state, 8080)
+
+	// 1. Duplicate Origin headers (loopback first, evil second) must be rejected with 403.
+	reqDup := httptest.NewRequest(http.MethodPost, "http://localhost:8080/v1beta/models/gemini-4-neon:generateContent", strings.NewReader("{}"))
+	reqDup.Host = "localhost:8080"
+	reqDup.Header.Add("Origin", "http://localhost:3000")
+	reqDup.Header.Add("Origin", "https://evil.example")
+	recDup := httptest.NewRecorder()
+	gw.ServeHTTP(recDup, reqDup)
+	if recDup.Code != http.StatusForbidden {
+		t.Errorf("duplicate Origin status = %d; want 403 Forbidden", recDup.Code)
+	}
+	if upstreamCalled {
+		t.Errorf("upstream should not be called for duplicate Origin headers")
+	}
+
+	// 2. Mixed-case and whitespace-padded Sec-Fetch-Site: Cross-Site must be rejected with 403.
+	for _, val := range []string{"Cross-Site", "CROSS-SITE", " cross-site "} {
+		reqFetch := httptest.NewRequest(http.MethodPost, "http://localhost:8080/v1beta/models/gemini-4-neon:generateContent", strings.NewReader("{}"))
+		reqFetch.Host = "localhost:8080"
+		reqFetch.Header.Set("Sec-Fetch-Site", val)
+		recFetch := httptest.NewRecorder()
+		gw.ServeHTTP(recFetch, reqFetch)
+		if recFetch.Code != http.StatusForbidden {
+			t.Errorf("Sec-Fetch-Site=%q status = %d; want 403 Forbidden", val, recFetch.Code)
+		}
+		if upstreamCalled {
+			t.Errorf("upstream should not be called for Sec-Fetch-Site=%q", val)
+		}
+	}
+}

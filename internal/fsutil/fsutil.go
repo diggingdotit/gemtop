@@ -127,7 +127,7 @@ func OpenRegularReadOnly(path string) (*os.File, os.FileInfo, error) {
 		return nil, nil, fmt.Errorf("path %s is not a regular file", clean)
 	}
 
-	f, err := root.OpenFile(base, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := root.OpenFile(base, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, err
 	}

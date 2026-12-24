@@ -29,7 +29,7 @@ Zero-dependency Go terminal capacity monitor and local loopback gateway for the 
 ## Docs, SVG & Workflow
 
 - **Docs & SVG sync:** On proxy, security, endpoint, watcher, CLI flag, or TUI changes — and before releases — sync `docs/architecture.svg` (self-contained XML `<g id="...">` nodes, zero external assets), `README.md` (top `Contents` index + flags), and `SPECIFICATION.md` (keep `SPECIFICATION.md` strictly as a living architecture & contract spec — no per-release changelogs; release history belongs in GitHub Releases, git tags, and the developer diary).
-- **Release SemVer:** Keep SemVer unified across `internal/config/config.go` (`AppVersion`, `AppVersionBanner`), tests, `README.md`, and `SPECIFICATION.md` (`release.yml` enforces `gemtop -v` == signed `v*` tag).
+- **Release Versioning (Go-Safe CalVer):** Use `v1.YYYYMMDD.N` (1-indexed daily sequence, valid Go SemVer with zero `/vN` module suffix) unified across `internal/config/config.go` (`AppVersion`, `AppVersionBanner`), tests, `README.md`, `SPECIFICATION.md`, and `SECURITY.md` (`release.yml` enforces `gemtop -v` == signed `v*` tag).
 - **Branches & hygiene:** Do all work on `development` with linear history (`--ff-only` into `main`) and signed Conventional Commits. Never stage or commit local `CHECKPOINT.md`.
 - **Pre-push audit:** Before pushing or tagging, run `gofmt -l .`, `go vet ./...`, `go test -v -race -count=1 ./...`, `gosec ./...`, `govulncheck ./...`, and `golangci-lint run` (or your local audit wrapper script if configured).
 

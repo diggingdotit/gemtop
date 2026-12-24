@@ -3,6 +3,8 @@ package antigravity
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -251,4 +253,28 @@ func FuzzParseUsageJSON(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestUsagePollerTimeoutWithInheritedPipeGrandchild(t *testing.T) {
+	dir := t.TempDir()
+	fakeAgy := filepath.Join(dir, "agy")
+	// Spawn a background grandchild inheriting stdout/stderr pipes, then sleep.
+	// Without cmd.WaitDelay, cmd.Run() would block for 10s even after ctx kills the parent.
+	script := "#!/bin/sh\nsleep 10 &\nwait\n"
+	if err := os.WriteFile(fakeAgy, []byte(script), 0700); err != nil {
+		t.Fatalf("write fake agy: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, _, err := defaultUsageCommandRunner(ctx, fakeAgy)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected timeout error from defaultUsageCommandRunner, got nil")
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("defaultUsageCommandRunner hung for %v (WaitDelay not enforcing bounded pipe close)", elapsed)
+	}
 }

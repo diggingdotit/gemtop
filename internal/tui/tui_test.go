@@ -106,11 +106,11 @@ func TestBoxAlignmentAndWidths(t *testing.T) {
 }
 
 func TestVersionBanner(t *testing.T) {
-	if config.AppVersion != "0.14.0" {
-		t.Errorf("expected config.AppVersion '0.14.0', got: %s", config.AppVersion)
+	if config.AppVersion != "1.20261224.1" {
+		t.Errorf("expected config.AppVersion '1.20261224.1', got: %s", config.AppVersion)
 	}
-	if config.AppVersionBanner != "v0.14.0-local" {
-		t.Errorf("expected config.AppVersionBanner 'v0.14.0-local', got: %s", config.AppVersionBanner)
+	if config.AppVersionBanner != "v1.20261224.1-local" {
+		t.Errorf("expected config.AppVersionBanner 'v1.20261224.1-local', got: %s", config.AppVersionBanner)
 	}
 
 	now := time.Now()
@@ -1103,5 +1103,91 @@ func TestRenderAntigravityOfficialPoolsAndCostBurnDashboard(t *testing.T) {
 		if !strings.Contains(outOfficial38, needle) {
 			t.Errorf("expected %q in detailed h=38 dashboard:\n%s", needle, outOfficial38)
 		}
+	}
+}
+
+func TestHandleKeypressesScrollsWithSplitSectionsAndDensity(t *testing.T) {
+	now := time.Now()
+	state := stats.NewGatewayState("paid", false, nil, 4)
+	state.SetClock(func() time.Time { return now })
+	for i := 1; i <= 10; i++ {
+		state.RecordCompletionWithSource("proxy", fmt.Sprintf("proxy-m-%02d", i), 200, stats.UsageMetadata{
+			PromptTokenCount: 100 * i, TotalTokenCount: 100 * i,
+		}, true, 0, "")
+	}
+	for i := 1; i <= 6; i++ {
+		state.RecordCompletionWithSource("antigravity", fmt.Sprintf("agy-m-%02d", i), 200, stats.UsageMetadata{
+			PromptTokenCount: 200 * i, TotalTokenCount: 200 * i,
+		}, true, 0, "")
+	}
+
+	view := NewViewState("tokens")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_ = ctx
+
+	// At h=24 with 8 proxy + 4 antigravity models, proxy overflows (< 8 visible rows).
+	// Previously ActiveModelsPageSize(24)=14 blocked scrolling completely (maxOffset=0).
+	HandleKeypressesFromReaderWithHeight(bytes.NewReader([]byte("j")), state, view, testCatalog(), cancel, nil, func() int { return 24 })
+	if got := view.Snapshot().AIStudioScroll; got != 1 {
+		t.Fatalf("AIStudioScroll after 'j' at h=24 = %d; want 1", got)
+	}
+
+	// Switch to Antigravity via Tab and scroll down; must clamp to agy section bounds without leaking proxy count.
+	HandleKeypressesFromReaderWithHeight(bytes.NewReader([]byte{9, 'j', 'j', 'j', 'j', 'j'}), state, view, testCatalog(), cancel, nil, func() int { return 24 })
+	vs := view.Snapshot()
+	if vs.FocusSection != SectionAntigravity {
+		t.Fatalf("FocusSection = %v; want SectionAntigravity", vs.FocusSection)
+	}
+	agyTotal, agyPage := ResolveSectionScrollBounds(state.DashboardView(now), vs, 24, now)
+	wantMax := max(0, agyTotal-agyPage)
+	if vs.AntigravityScroll != wantMax {
+		t.Fatalf("AntigravityScroll = %d; want clamped max %d (total=%d page=%d)", vs.AntigravityScroll, wantMax, agyTotal, agyPage)
+	}
+}
+
+func TestHelpAndQuotaOverlayLineCountAndWidth(t *testing.T) {
+	for name, out := range map[string]string{
+		"Help":  RenderHelpOverlay(),
+		"Quota": RenderQuotaOverlay(),
+	} {
+		if strings.HasSuffix(out, "\n") {
+			t.Errorf("%s overlay must not end with trailing newline (would scroll 80x24 terminal)", name)
+		}
+		assertGeometry(t, name+"Overlay", out, 24)
+	}
+}
+
+func TestRenderActiveDashboardPreservesStatusBadgeOnHighUtilization(t *testing.T) {
+	now := time.Date(2026, 12, 24, 1, 0, 0, 0, time.UTC)
+	cat := testCatalog()
+	state := stats.NewGatewayState("free", false, nil, 4)
+	state.SetClock(func() time.Time { return now })
+
+	// Drive extreme utilization (>1000% RPM and large RPD) to ensure the trailing [CRIT] badge is never clipped.
+	for i := 0; i < 200; i++ {
+		state.RecordCompletionWithSource("proxy", "gemini-4-neon", 200, stats.UsageMetadata{
+			PromptTokenCount: 5000, CandidatesTokenCount: 1000, TotalTokenCount: 6000,
+		}, true, 0, "")
+	}
+
+	out := RenderActiveDashboard(state.DashboardView(now), NewViewState("tokens").Snapshot(), cat, 8080, 24, now)
+	assertGeometry(t, "HighUtilizationBadge(h=24)", out, 24)
+
+	foundRow := false
+	for _, line := range strings.Split(out, "\n") {
+		plain := StripAnsi(line)
+		if strings.Contains(plain, "gemini-4-neon") {
+			foundRow = true
+			if !strings.Contains(plain, "[CRIT]") {
+				t.Errorf("expected [CRIT] WCAG badge preserved on high-utilization row, got: %q", plain)
+			}
+			if vw := VisibleWidth(line); vw > 76 {
+				t.Errorf("high-utilization row exceeded 76 cols (width=%d): %q", vw, plain)
+			}
+		}
+	}
+	if !foundRow {
+		t.Fatalf("did not find gemini-4-neon row in dashboard:\n%s", out)
 	}
 }

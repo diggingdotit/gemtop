@@ -9,8 +9,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -735,5 +738,84 @@ func TestValidateTargetURL(t *testing.T) {
 		if u, err := validateTargetURL(raw); err == nil {
 			t.Errorf("validateTargetURL(%q) = %v; want error", raw, u)
 		}
+	}
+}
+
+func TestHandleSignalsForceExitsOnSecondSignal(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sigChan := make(chan os.Signal, 2)
+	shutdownDone := make(chan struct{})
+	forceExited := make(chan struct{}, 1)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handleSignals(ctx, sigChan, shutdownDone, cancel, func() {
+			forceExited <- struct{}{}
+		})
+	}()
+
+	// First signal cancels ctx.
+	sigChan <- syscall.SIGINT
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("first signal did not cancel context")
+	}
+
+	// Second signal while shutdown is still in progress must invoke onForceExit.
+	sigChan <- syscall.SIGINT
+	select {
+	case <-forceExited:
+	case <-time.After(time.Second):
+		t.Fatal("second signal did not trigger force-exit callback")
+	}
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("handleSignals did not return after second signal")
+	}
+	close(shutdownDone)
+}
+
+func TestRunEventLoopRestoresTerminalBeforeShutdownBanner(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var out bytes.Buffer
+	var order []string
+
+	stateFile := filepath.Join(t.TempDir(), "state.json")
+	cfgFile := filepath.Join(t.TempDir(), "config.json")
+	state := stats.NewGatewayState("paid", false, nil, 4)
+	store := stats.NewStateStore(stateFile, time.UTC)
+	srv := &http.Server{Handler: http.NotFoundHandler()}
+	var wg sync.WaitGroup
+
+	cancel()
+	runEventLoop(ctx, eventLoopParams{
+		opts:            cliFlags{plain: true, configFile: cfgFile},
+		port:            8080,
+		stdout:          &out,
+		pacificLoc:      time.UTC,
+		refreshDuration: time.Second,
+		gatewayState:    state,
+		stateStore:      store,
+		server:          srv,
+		watcherWG:       &wg,
+		restoreTerminal: func() {
+			if out.Len() != 0 {
+				t.Errorf("restoreTerminal called after stdout already written: %q", out.String())
+			}
+			order = append(order, "restore")
+		},
+	})
+
+	if len(order) != 1 || order[0] != "restore" {
+		t.Fatalf("expected restoreTerminal to run once, got %v", order)
+	}
+	if !strings.Contains(out.String(), "gemtop: Clean shutdown completed.") {
+		t.Fatalf("expected clean shutdown banner in stdout, got %q", out.String())
 	}
 }

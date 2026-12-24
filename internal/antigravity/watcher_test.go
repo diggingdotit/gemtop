@@ -310,3 +310,58 @@ func TestWatcherSkipsNonRegularFiles(t *testing.T) {
 		t.Errorf("unexpected events: %+v", events)
 	}
 }
+
+func TestWatcherDoesNotReplay65thPreexistingTranscriptOnResume(t *testing.T) {
+	dir := t.TempDir()
+	baseTime := time.Date(2026, 12, 24, 1, 0, 0, 0, time.UTC)
+	historicalLine := `{"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-carbon","input_tokens":500,"output_tokens":100}` + "\n"
+	newLine := `{"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon","input_tokens":40,"output_tokens":10}` + "\n"
+
+	var oldestPath string
+	for i := 0; i < maxWatchedFiles+1; i++ {
+		p := filepath.Join(dir, "conv-"+string(rune('a'+i/26))+string(rune('a'+i%26))+".jsonl")
+		if err := os.WriteFile(p, []byte(historicalLine+historicalLine), 0600); err != nil {
+			t.Fatalf("write transcript %d: %v", i, err)
+		}
+		mt := baseTime.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(p, mt, mt); err != nil {
+			t.Fatalf("chtimes %d: %v", i, err)
+		}
+		if i == 0 {
+			oldestPath = p
+		}
+	}
+
+	var events []recordedEvent
+	w := NewWatcher(func(model string, usage stats.UsageMetadata) {
+		events = append(events, recordedEvent{model: model, usage: usage})
+	}, WithPatterns(filepath.Join(dir, "*.jsonl")))
+
+	// Initial poll indexes all 65 pre-existing file offsets without emitting history.
+	if emitted := w.PollOnce(); emitted != 0 {
+		t.Fatalf("initial PollOnce emitted %d; want 0", emitted)
+	}
+
+	// Resume the 65th (oldest) conversation with 1 new turn and bump its modTime to newest.
+	f, err := os.OpenFile(oldestPath, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatalf("open oldest transcript: %v", err)
+	}
+	if _, err := f.WriteString(newLine); err != nil {
+		_ = f.Close()
+		t.Fatalf("append oldest transcript: %v", err)
+	}
+	_ = f.Close()
+	newestTime := baseTime.Add(24 * time.Hour)
+	if err := os.Chtimes(oldestPath, newestTime, newestTime); err != nil {
+		t.Fatalf("chtimes oldest transcript: %v", err)
+	}
+
+	// Only the 1 newly appended line should be emitted — never the 2 historical lines.
+	if emitted := w.PollOnce(); emitted != 1 {
+		t.Fatalf("resumed 65th transcript emitted %d; want 1", emitted)
+	}
+	if len(events) != 1 || events[0].model != "gemini-4-neon" || events[0].usage.TotalTokenCount != 50 {
+		t.Fatalf("unexpected emitted events: %+v", events)
+	}
+}

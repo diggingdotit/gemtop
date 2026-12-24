@@ -49,13 +49,13 @@ func NewGatewayHandler(proxyHandler http.Handler, allowedHosts []string, telemet
 			return
 		}
 		// Section 5.2: Origin validation (Anti-CSRF / Drive-by cross-site attack guard).
-		origin := req.Header.Get("Origin")
-		if origin != "" && !IsAllowedOrigin(origin) {
+		origin, originOK := validateOriginHeaders(req.Header)
+		if !originOK {
 			http.Error(rw, "Forbidden: Cross-origin request blocked by gemtop security policy", http.StatusForbidden)
 			return
 		}
 		// Section 5.2: Fetch metadata cross-site guard.
-		if fetchSite := req.Header.Get("Sec-Fetch-Site"); fetchSite == "cross-site" {
+		if isCrossSiteRequest(req.Header) {
 			http.Error(rw, "Forbidden: Cross-site request blocked by gemtop security policy", http.StatusForbidden)
 			return
 		}

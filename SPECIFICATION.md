@@ -1,4 +1,4 @@
-# gemtop — Specification v0.14.0 (POSIX Unix, Cost & Runway Telemetry, Official `agy /usage` Quotas & Version-Agnostic Model Lifecycle)
+# gemtop — Specification v1.20261224.1 (POSIX Unix, Cost & Runway Telemetry, Official `agy /usage` Quotas & Version-Agnostic Model Lifecycle)
 
 A zero-install, real-time terminal capacity monitor, local gateway, and quota governance proxy for the Google Gemini API.
 
@@ -46,7 +46,7 @@ Local reverse proxies binding to loopback addresses (`localhost`) face distinct 
 2. **Safe Ambient Credential Guard:** Ambient environment keys (`GEMINI_API_KEY`, `GOOGLE_API_KEY`) must **never** be injected on behalf of external browser origins. Injection is strictly restricted to verified loopback consumers.
 3. **Zero-Leak Error Handling:** `httputil.ReverseProxy` must install a dedicated `ErrorHandler` that uses regex credential redaction (`proxy.SanitizeURL`) to prevent API keys in request paths from leaking to logs, error output, or terminal screens.
 4. **ANSI/C1 & Unicode Terminal Injection Shield:** Upstream error messages or dynamic model identifiers could deliver malicious escape sequences. Sanitizes all terminal strings against C0 controls, 8-bit C1 controls (`0x80`–`0x9F`), Unicode Bidirectional Overrides (`\u202A`–`\u202E`), and line delimiters.
-5. **Hybrid Configuration System:** Combines an embedded default JSON configuration string via `//go:embed` / raw string literal with an optional user settings overlay (`~/.gemtop.json`), while persisting daily session statistics separately in `~/.gemtop-state.json`.
+5. **Hybrid Configuration System:** Combines an embedded `const DefaultConfigJSON` raw string literal with an optional user settings overlay (`~/.gemtop.json`), while persisting daily session statistics separately in `~/.gemtop-state.json`.
 6. **Active Models Only:** Defaults to current active Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`), omitting deprecated Gemini 1.x–3.x models and `gemini-4-argon` from embedded defaults.
 
 ```text
@@ -182,13 +182,13 @@ type DiskState struct {
 	OutputTokens      map[string]int          `json:"outputTokens,omitempty"`
 	ThoughtsTokens    map[string]int          `json:"thoughtsTokens,omitempty"`
 	CachedTokens      map[string]int          `json:"cachedTokens,omitempty"`
-	SpendUSD          map[string]float64      `json:"spendUSD,omitempty"`
-	SavedUSD          map[string]float64      `json:"savedUSD,omitempty"`
+	SpendUSD          map[string]float64      `json:"spendUsd,omitempty"`
+	SavedUSD          map[string]float64      `json:"savedUsd,omitempty"`
 	Total2xx          int                     `json:"total2xx"`
 	Total4xx          int                     `json:"total4xx"`
 	Total429          int                     `json:"total429"`
 	Total5xx          int                     `json:"total5xx"`
-	AntigravityHourly map[string]HourlyBucket `json:"antigravity_hourly,omitempty"`
+	AntigravityHourly []HourlyBucket          `json:"antigravity_hourly,omitempty"`
 }
 
 // ModelSnapshot represents a JSON-serializable telemetry snapshot for a single model.
@@ -332,9 +332,9 @@ type AppConfig struct {
 
 ## Section 4: Hybrid Configuration & State Persistence
 
-### 4.1 Hybrid Configuration System (`config.LoadAppConfig`)
+### 4.1 Hybrid Configuration System (`config.LoadCatalog`)
 * **Embedded Defaults:** `const DefaultConfigJSON` embedded in the binary containing active Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`) and default settings (`port: 8080`, `refresh_interval_ms: 1000`, etc.). Exact per-project quotas from Google AI Studio can be overlaid via `~/.gemtop.json` or `-override`.
-* **User Settings Overlay:** On startup, `config.LoadAppConfig` checks for an optional `~/.gemtop.json` settings file. If present, it unmarshals user settings over the defaults.
+* **User Settings Overlay:** On startup, `config.LoadCatalog` checks for an optional `~/.gemtop.json` settings file. If present, it unmarshals user settings over the defaults.
 * **CLI Precedence:** Explicit CLI flags take precedence over both file settings (`~/.gemtop.json`, including `watch_antigravity`) and embedded defaults. Both single-dash (`-flag`) and double-dash (`--flag`) forms are accepted interchangeably (Go stdlib `flag`; short flags are not clustered):
 
 | Short | Full Flag | Type | Default | Role |
@@ -363,10 +363,10 @@ type AppConfig struct {
   * Prompt tokens split into **Uncached Input** (`prompt - cached`) at `input_per_1m` and **Cached Input** at `cached_input_per_1m` (~95% discount, computing `CacheSavedUSD` relative to uncached list rates while still counting 1:1 against **TPM** limits).
   * Output tokens split into **Visible Output** (`candidates - thoughts`) and **Thinking** (`thoughts`), both billed at `output_per_1m`.
   * Under the `free` profile, displayed active spend is `$0.00` while estimated list savings are preserved.
-  * **Time-to-Limit Runway:** Computes bottleneck duration from active RPM/TPM burn rates or remaining RPD headroom (e.g., `4m TPM`, `12m RPM`, `148 req`, `~8h RPD`, or `SAFE`).
+  * **Time-to-Limit Runway:** Computes bottleneck duration from active RPM/TPM burn rates or remaining RPD headroom (e.g., `4m TPM`, `12m RPM`, `18req RPD`, `45m RPD`, or `SAFE`).
 * **Multi-Instance State Isolation:** Non-default ports (e.g. `8081`) automatically namespace their disk state to `~/.gemtop-state-<port>.json` (e.g. `~/.gemtop-state-8081.json`), unless an explicit path is specified via `-state-file`.
 * **Periodic 30-Second Auto-Flush & Graceful Signals:** A background timer periodically flushes disk state (`0600` + `fsync`), and `SIGINT`/`SIGTERM` handlers flush telemetry and restore terminal state on exit. Disk loads enforce bounded reads (`io.LimitReader`) and model-map cardinality caps.
-* **Daily Slate Pruning & Manual Reset:** Resets automatically at 00:00 Pacific Time (`PacificLoc`). On startup, `stats.LoadDiskState` starts clean when the persisted state file is from a previous Pacific date and skips zero-RPD ghost models, preventing stale historical models from reappearing with zero traffic. Operators can also start fresh via `-reset-state` or clear and flush immediately via `[c]` (`GatewayState.Reset()` + `OnClear`).
+* **Daily Slate Pruning & Manual Reset:** Resets automatically at 00:00 Pacific Time (`America/Los_Angeles` via embedded `time/tzdata`). On startup, `StateStore.Load` starts clean when the persisted state file is from a previous Pacific date and skips zero-RPD ghost models, preventing stale historical models from reappearing with zero traffic. Operators can also start fresh via `-reset-state` or clear and flush immediately via `[c]` (`GatewayState.Reset()` + `OnClear`).
 
 ### 4.3 Passive Antigravity Watcher & `agy /usage` Poller (`internal/antigravity`)
 * Enabled by default (opt-out via `-w=false` / `--watch-antigravity=false` or `"watch_antigravity": false` in `~/.gemtop.json`); rendered in its own independent **ANTIGRAVITY** section on the unified single-screen dashboard with zero combined aggregation against AI Studio API limits.
@@ -395,12 +395,12 @@ type AppConfig struct {
 * Both endpoints return `Content-Type: application/json`, `Cache-Control: no-store`, and echoed `Access-Control-Allow-Origin` + `Vary: Origin` for verified loopback browser origins.
 * **`GET /__gemtop/health`** response schema:
   ```json
-  { "status": "ok", "version": "0.14.0", "port": 8080, "uptime_seconds": 142 }
+  { "status": "ok", "version": "1.20261224.1", "port": 8080, "uptime_seconds": 142 }
   ```
 * **`GET /__gemtop/status`** response schema (`stats.StatusSnapshot`):
   ```json
   {
-    "version": "0.14.0",
+    "version": "1.20261224.1",
     "port": 8080,
     "profile": "paid",
     "sources": ["Proxy", "Antigravity"],
@@ -525,4 +525,4 @@ type AppConfig struct {
 * [x] **Go 1.22 Proxy Modernization:** Modern `ProxyRequest.Rewrite` reverse proxy architecture.
 * [x] **Modular Test Suite:** 1-to-1 domain unit test suites, multi-package integration suite (`tests/integration_test.go`), and compiled-binary E2E suite (`tests/e2e_test.go`).
 * [x] **Standard Go Project Layout:** Segregated into `cmd/`, `internal/`, and `tests/`.
-* [x] **Semantic Versioning:** Unified `v0.14.0` across binary, CLI flags (`-v`, `--version`), and documentation.
+* [x] **Go-Safe CalVer:** Unified `v1.20261224.1` (`v1.YYYYMMDD.N`, 1-indexed) across binary, CLI flags (`-v`, `--version`), and documentation.

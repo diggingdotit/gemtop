@@ -35,6 +35,9 @@ const (
 
 	// maxWatchedFiles bounds the number of concurrent transcript cursors tracked in memory.
 	maxWatchedFiles = 64
+
+	// maxKnownOffsets bounds the historical file-offset memory retained for files outside the active top-64 window.
+	maxKnownOffsets = 1024
 )
 
 // DefaultPatterns returns the standard Antigravity transcript glob patterns under the user's home directory.
@@ -80,6 +83,7 @@ type Watcher struct {
 	pollInterval time.Duration
 	onCompletion func(model string, usage stats.UsageMetadata)
 	cursors      map[string]*fileCursor
+	knownOffsets map[string]int64
 	initialized  bool
 }
 
@@ -90,6 +94,7 @@ func NewWatcher(onCompletion func(model string, usage stats.UsageMetadata), opts
 		pollInterval: DefaultPollInterval,
 		onCompletion: onCompletion,
 		cursors:      make(map[string]*fileCursor),
+		knownOffsets: make(map[string]int64),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -126,9 +131,13 @@ type discoveredFile struct {
 // PollOnce discovers matching transcript.jsonl files and reads any newly appended
 // complete lines since the last byte offset. Returns the number of completions emitted.
 func (w *Watcher) PollOnce() int {
-	files := w.discoverFiles()
+	files, allFiles := w.discoverFiles()
 
 	if !w.initialized {
+		limit := min(len(allFiles), maxKnownOffsets)
+		for i := 0; i < limit; i++ {
+			w.knownOffsets[allFiles[i].path] = allFiles[i].size
+		}
 		for _, df := range files {
 			w.cursors[df.path] = &fileCursor{
 				offset:    df.size,
@@ -147,8 +156,19 @@ func (w *Watcher) PollOnce() int {
 		activeSet[df.path] = true
 		cur, exists := w.cursors[df.path]
 		if !exists {
-			// Newly created conversation discovered after startup: read from offset 0.
-			cur = &fileCursor{offset: 0, modTime: df.modTime}
+			if knownOff, seenBefore := w.knownOffsets[df.path]; seenBefore {
+				if knownOff > df.size {
+					knownOff = 0
+				}
+				cur = &fileCursor{
+					offset:    knownOff,
+					lastModel: seedLastModel(df.path, knownOff),
+					modTime:   df.modTime,
+				}
+			} else {
+				// Newly created conversation discovered after startup: read from offset 0.
+				cur = &fileCursor{offset: 0, modTime: df.modTime}
+			}
 			w.cursors[df.path] = cur
 		} else {
 			cur.modTime = df.modTime
@@ -159,15 +179,19 @@ func (w *Watcher) PollOnce() int {
 		}
 
 		if df.size <= cur.offset {
+			w.recordKnownOffset(df.path, cur.offset)
 			continue
 		}
 
 		emitted += w.readAppendedLines(df.path, cur)
+		w.recordKnownOffset(df.path, cur.offset)
 	}
 
-	// Prune cursors for deleted or evicted files to keep memory bounded.
-	for path := range w.cursors {
+	// Prune cursors for deleted or evicted files to keep active cursor memory bounded,
+	// while retaining their last known offset so resumed pre-existing files do not replay from 0.
+	for path, cur := range w.cursors {
 		if !activeSet[path] {
+			w.recordKnownOffset(path, cur.offset)
 			delete(w.cursors, path)
 		}
 	}
@@ -175,7 +199,19 @@ func (w *Watcher) PollOnce() int {
 	return emitted
 }
 
-func (w *Watcher) discoverFiles() []discoveredFile {
+func (w *Watcher) recordKnownOffset(path string, offset int64) {
+	if _, exists := w.knownOffsets[path]; !exists && len(w.knownOffsets) >= maxKnownOffsets {
+		for k := range w.knownOffsets {
+			if _, active := w.cursors[k]; !active {
+				delete(w.knownOffsets, k)
+				break
+			}
+		}
+	}
+	w.knownOffsets[path] = offset
+}
+
+func (w *Watcher) discoverFiles() (active []discoveredFile, all []discoveredFile) {
 	seen := make(map[string]bool)
 	var files []discoveredFile
 
@@ -209,10 +245,10 @@ func (w *Watcher) discoverFiles() []discoveredFile {
 			}
 			return files[i].modTime.After(files[j].modTime)
 		})
-		files = files[:maxWatchedFiles]
+		return files[:maxWatchedFiles], files
 	}
 
-	return files
+	return files, files
 }
 
 // seedLastModel inspects at most the trailing 64 KB of an existing transcript on startup

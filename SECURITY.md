@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Only the latest released minor version of `gemtop` (built with the currently supported Go toolchain floor, Go `1.26+`) receives security updates.
+Only the latest released version of `gemtop` (built with the currently supported Go toolchain floor, Go `1.26+`) receives security updates.
 
 | Version | Supported |
 | --- | --- |
-| `v0.14.x` | Yes |
-| `< v0.14.0` | No |
+| `v1.YYYYMMDD.N` (latest) | Yes |
+| `< v1.20261224.1` | No |
 
 ## Security Model & Guarantees
 

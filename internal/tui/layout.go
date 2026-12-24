@@ -3,6 +3,8 @@ package tui
 import (
 	"math"
 	"sort"
+	"strings"
+	"time"
 
 	"gemtop/internal/config"
 	"gemtop/internal/stats"
@@ -167,6 +169,41 @@ func computeLayoutBudget(h int, density DensityMode, proxyCount, agyCount, agyPo
 func ActiveModelsPageSize(h int) int {
 	b := computeLayoutBudget(h, DensityAuto, 20, 0, 0, false)
 	return max(1, b.proxyRows)
+}
+
+// ResolveSectionScrollBounds returns the focused section's exact item count and visible page size
+// for the given dashboard snapshot, view state, and terminal height.
+func ResolveSectionScrollBounds(snap stats.DashboardSnapshot, view ViewSnapshot, termHeight int, now time.Time) (totalItems, pageSize int) {
+	h := termHeight
+	if h <= 0 {
+		h = MinTermRows
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	proxyModels := snap.ProxyModels
+	agyModels := snap.AntigravityModels
+	if len(proxyModels) == 0 && len(agyModels) == 0 && len(snap.Models) > 0 && !snap.AntigravityQuotas.Available {
+		proxyModels = snap.Models
+	}
+
+	visibleGroups := filterGeminiQuotaGroups(snap.AntigravityQuotas.Groups)
+	agyPoolLines := 0
+	if snap.AntigravityQuotas.Available && len(visibleGroups) > 0 {
+		agyPoolLines = min(2, len(visibleGroups))
+	} else if len(agyModels) > 0 {
+		agyPoolLines = 1
+	}
+
+	throttled := snap.Total429 > 0 && !snap.Last429Time.IsZero() && now.Sub(snap.Last429Time) < 5*time.Minute
+	hasHealthAlert := throttled || snap.HasDeprecatedModels || strings.TrimSpace(snap.LastClientError) != ""
+	budget := computeLayoutBudget(h, view.Density, len(proxyModels), len(agyModels), agyPoolLines, hasHealthAlert)
+
+	if view.FocusSection == SectionAntigravity {
+		return len(agyModels), max(1, budget.agyRows)
+	}
+	return len(proxyModels), max(1, budget.proxyRows)
 }
 
 // ClampScrollOffset bounds a model viewport scroll offset to [0, max(0, totalItems-pageSize)].

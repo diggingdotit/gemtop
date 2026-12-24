@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"time"
 
 	"gemtop/internal/config"
 	"gemtop/internal/stats"
@@ -20,27 +21,49 @@ const (
 
 // HandleKeypresses processes interactive user keypresses from os.Stdin in cbreak mode.
 func HandleKeypresses(state *stats.GatewayState, view *ViewState, catalog QuotaCatalog, cancel context.CancelFunc, triggerRender chan struct{}) {
-	HandleKeypressesFromReader(os.Stdin, state, view, catalog, cancel, triggerRender, func() int {
+	HandleKeypressesFromReaderWithHeight(os.Stdin, state, view, catalog, cancel, triggerRender, func() int {
 		_, h := terminal.GetTerminalSize()
-		return ActiveModelsPageSize(h)
+		return h
 	})
 }
 
-// HandleKeypressesFromReader processes interactive keypresses and ANSI arrow escape sequences from r.
+// HandleKeypressesFromReader processes interactive keypresses and ANSI arrow escape sequences from r
+// using an explicit pageSizeFn override (primarily for tests).
 func HandleKeypressesFromReader(r io.Reader, state *stats.GatewayState, view *ViewState, catalog QuotaCatalog, cancel context.CancelFunc, triggerRender chan struct{}, pageSizeFn func() int) {
+	if pageSizeFn == nil {
+		pageSizeFn = func() int { return 2 }
+	}
+	handleKeypresses(r, state, view, catalog, cancel, triggerRender, func(vs ViewSnapshot) (int, int) {
+		now := time.Now()
+		total, _ := ResolveSectionScrollBounds(state.DashboardView(now), vs, MinTermRows, now)
+		return total, max(1, pageSizeFn())
+	})
+}
+
+// HandleKeypressesFromReaderWithHeight processes interactive keypresses from r using the dynamic
+// per-section layout budget for the terminal height returned by heightFn.
+func HandleKeypressesFromReaderWithHeight(r io.Reader, state *stats.GatewayState, view *ViewState, catalog QuotaCatalog, cancel context.CancelFunc, triggerRender chan struct{}, heightFn func() int) {
+	if heightFn == nil {
+		heightFn = func() int { return MinTermRows }
+	}
+	handleKeypresses(r, state, view, catalog, cancel, triggerRender, func(vs ViewSnapshot) (int, int) {
+		now := time.Now()
+		return ResolveSectionScrollBounds(state.DashboardView(now), vs, heightFn(), now)
+	})
+}
+
+func handleKeypresses(r io.Reader, state *stats.GatewayState, view *ViewState, catalog QuotaCatalog, cancel context.CancelFunc, triggerRender chan struct{}, boundsFn func(ViewSnapshot) (int, int)) {
 	cat := resolveCatalog(catalog)
 	defer terminal.RecoverWithTerminalRestore("keypress handler", func() {
 		cancel()
 	})
-	if pageSizeFn == nil {
-		pageSizeFn = func() int { return 2 }
-	}
 	if view == nil {
 		view = NewViewState(config.SortByTokens)
 	}
 
 	scrollBy := func(delta int) {
-		view.ScrollBy(delta, state.ModelCount(), pageSizeFn())
+		total, pageSize := boundsFn(view.Snapshot())
+		view.ScrollBy(delta, total, pageSize)
 	}
 
 	notifyRender := func() {
