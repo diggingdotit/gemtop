@@ -7,7 +7,7 @@ Only the latest released version of `gemtop` (built with the currently supported
 | Version | Supported |
 | --- | --- |
 | `v1.YYYYMMDD.N` (latest) | Yes |
-| `< v1.20261224.1` | No |
+| `< v1.20261224.2` | No |
 
 ## Security Model & Guarantees
 

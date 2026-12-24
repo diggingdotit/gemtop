@@ -10,8 +10,8 @@ import (
 
 // Application version metadata.
 const (
-	AppVersion       = "1.20261224.1"
-	AppVersionBanner = "v1.20261224.1-local"
+	AppVersion       = "1.20261224.2"
+	AppVersionBanner = "v1.20261224.2-local"
 )
 
 // Antigravity CLI polling bounds in seconds.

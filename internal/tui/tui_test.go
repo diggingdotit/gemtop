@@ -106,11 +106,11 @@ func TestBoxAlignmentAndWidths(t *testing.T) {
 }
 
 func TestVersionBanner(t *testing.T) {
-	if config.AppVersion != "1.20261224.1" {
-		t.Errorf("expected config.AppVersion '1.20261224.1', got: %s", config.AppVersion)
+	if config.AppVersion != "1.20261224.2" {
+		t.Errorf("expected config.AppVersion '1.20261224.2', got: %s", config.AppVersion)
 	}
-	if config.AppVersionBanner != "v1.20261224.1-local" {
-		t.Errorf("expected config.AppVersionBanner 'v1.20261224.1-local', got: %s", config.AppVersionBanner)
+	if config.AppVersionBanner != "v1.20261224.2-local" {
+		t.Errorf("expected config.AppVersionBanner 'v1.20261224.2-local', got: %s", config.AppVersionBanner)
 	}
 
 	now := time.Now()
