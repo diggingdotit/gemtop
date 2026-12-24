@@ -45,6 +45,7 @@ const (
 	URLGeminiPricing         = "https://ai.google.dev/pricing"
 	URLGeminiModelsDoc       = "https://ai.google.dev/gemini-api/docs/models.md.txt"
 	URLGeminiDeprecationsDoc = "https://ai.google.dev/gemini-api/docs/deprecations.md.txt"
+	URLGeminiPricingDoc      = "https://ai.google.dev/gemini-api/docs/pricing.md.txt"
 )
 
 // ModelLimits specifies quota limits for requests per minute (RPM), tokens per minute (TPM), and daily requests (RPD).

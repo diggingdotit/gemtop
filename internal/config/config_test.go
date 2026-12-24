@@ -1069,6 +1069,173 @@ func TestDefaultConfigLivePublicDocs(t *testing.T) {
 	}
 }
 
+func TestParseActiveGAModelsFromDoc(t *testing.T) {
+	sampleModelsDoc := `# Models
+
+## All Gemini 4 models {#all-gemini-4-models}
+<table><tbody>
+<tr><th>[Gemini Carbon](/docs/models/gemini-4-carbon)</th><th>` + "`gemini-4-carbon`" + `</th></tr>
+<tr><td>[Gemini Helium](/docs/models/gemini-helium)</td><td>` + "`gemini-helium`" + `</td></tr>
+<tr><td>[Gemini Live 1](/docs/models/gemini-live-1)</td><td>` + "`gemini-live-1`" + `</td></tr>
+<tr><td>[Gemini 4 Live](/docs/models/gemini-4-live)</td><td>` + "`gemini-4-live`" + `</td></tr>
+</tbody></table>
+
+## All Gemini 3 models {#all-gemini-3-models}
+<table><tbody>
+<tr><th>[Gemini 3.8 Flash](/docs/models/gemini-3.8-flash)</th><th>` + "`gemini-3.8-flash`" + `</th></tr>
+<tr><td>[Gemini 3.8 Flash TTS](/docs/models/gemini-3.8-flash-tts)</td><td>` + "`gemini-3.8-flash-tts`" + `</td></tr>
+<tr><td>[Nano Banana 3](/docs/models/gemini-nano-banana-3)</td><td>` + "`gemini-nano-banana-3`" + `</td></tr>
+<tr><td>[Gemini 3.1 Pro](/docs/models/gemini-3.1-pro-preview)</td><td>` + "`gemini-3.1-pro-preview`" + `</td></tr>
+<tr><td>[Gemini 3.5 Flash-Lite](/docs/models/gemini-3.5-flash-lite)</td><td>` + "`gemini-3.5-flash-lite`" + `</td></tr>
+</tbody></table>
+`
+	got := ParseActiveGAModelsFromDoc(sampleModelsDoc)
+	want := []string{"gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-carbon", "gemini-helium"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ParseActiveGAModelsFromDoc() = %v; want %v", got, want)
+	}
+}
+
+func TestParseModelPricingFromDoc(t *testing.T) {
+	samplePricingDoc := `# Gemini API Pricing
+
+## Gemini Carbon {#gemini-4-carbon}
+Standard
+<table>
+<thead><tr><th>Feature</th><th>Free Tier</th><th>Paid Tier, per 1M tokens in USD</th></tr></thead>
+<tbody>
+<tr><th>Input price</th><th>Not available</th><th>$4.00</th></tr>
+<tr><td>Output price (including thinking tokens)</td><td>Not available</td><td>$20.00</td></tr>
+<tr><td>Context caching price</td><td>Not available</td><td>$0.20 Implicit caching only</td></tr>
+</tbody></table>
+
+## Gemini 3.8 Flash {#gemini-3.8-flash}
+Standard
+<table>
+<thead><tr><th>Feature</th><th>Free Tier</th><th>Paid Tier, per 1M tokens in USD</th></tr></thead>
+<tbody>
+<tr><th>Input price</th><th>Free of charge</th><th>$0.75 through December 31, 2026. $1.50 starting January 1, 2027.</th></tr>
+<tr><td>Output price (including thinking tokens)</td><td>Free of charge</td><td>$3.75 through December 31, 2026. $7.50 starting January 1, 2027.</td></tr>
+<tr><td>Context caching price</td><td>Free of charge</td><td>$0.075 through December 31, 2026. $0.15 starting January 1, 2027. $0.50 / 1,000,000 tokens per hour (storage price) through December 31, 2026.</td></tr>
+</tbody></table>
+
+## Gemini 2.5 Flash-Lite {#gemini-2.5-flash-lite}
+Standard
+<table>
+<thead><tr><th>Feature</th><th>Free Tier</th><th>Paid Tier, per 1M tokens in USD</th></tr></thead>
+<tbody>
+<tr><th>Input price (text, image, video)</th><th>Free of charge</th><th>$0.10 (text / image / video) $0.30 (audio)</th></tr>
+<tr><td>Output price (including thinking tokens)</td><td>Free of charge</td><td>$0.40</td></tr>
+<tr><td>Context caching price</td><td>Not available</td><td>$0.01 (text / image / video) $0.03 (audio)</td></tr>
+</tbody></table>
+`
+	beforeJan := time.Date(2026, 12, 24, 7, 0, 0, 0, time.UTC)
+	gotBefore := ParseModelPricingFromDoc(samplePricingDoc, beforeJan)
+
+	carbon, ok := gotBefore["gemini-4-carbon"]
+	if !ok || carbon.FreeTierAvailable || carbon.Pricing.InputPer1M != 4.00 || carbon.Pricing.CachedInputPer1M != 0.20 || carbon.Pricing.OutputPer1M != 20.00 {
+		t.Errorf("unexpected carbon pricing: ok=%v got=%+v", ok, carbon)
+	}
+	f38Before, ok := gotBefore["gemini-3.8-flash"]
+	if !ok || !f38Before.FreeTierAvailable || f38Before.Pricing.InputPer1M != 0.75 || f38Before.Pricing.CachedInputPer1M != 0.075 || f38Before.Pricing.OutputPer1M != 3.75 {
+		t.Errorf("unexpected 3.8-flash pre-2027 pricing: ok=%v got=%+v", ok, f38Before)
+	}
+	lite25, ok := gotBefore["gemini-2.5-flash-lite"]
+	if !ok || !lite25.FreeTierAvailable || lite25.Pricing.InputPer1M != 0.10 || lite25.Pricing.CachedInputPer1M != 0.01 || lite25.Pricing.OutputPer1M != 0.40 {
+		t.Errorf("unexpected 2.5-flash-lite pricing: ok=%v got=%+v", ok, lite25)
+	}
+
+	afterJan := time.Date(2027, 1, 2, 7, 0, 0, 0, time.UTC)
+	gotAfter := ParseModelPricingFromDoc(samplePricingDoc, afterJan)
+	f38After := gotAfter["gemini-3.8-flash"]
+	if f38After.Pricing.InputPer1M != 1.50 || f38After.Pricing.CachedInputPer1M != 0.15 || f38After.Pricing.OutputPer1M != 7.50 {
+		t.Errorf("unexpected 3.8-flash post-2027 pricing: got=%+v", f38After)
+	}
+}
+
+func TestDefaultConfigLiveCatalogDriftHermeticServer(t *testing.T) {
+	baseModels := `# Models
+## All Gemini 4 models {#all-gemini-4-models}
+<table><tbody>
+<tr><td>Carbon</td><td>` + "`gemini-4-carbon`" + `</td></tr>
+<tr><td>Neon</td><td>` + "`gemini-4-neon`" + `</td></tr>
+<tr><td>Helium</td><td>` + "`gemini-helium`" + `</td></tr>
+<tr><td>Hydrogen</td><td>` + "`gemini-4-hydrogen`" + `</td></tr>
+</tbody></table>
+`
+	baseDep := `# Gemini Deprecations
+<table><thead><tr><th>Model</th><th>Release date</th><th>Shutdown date</th></tr></thead><tbody>
+<tr><td>` + "`gemini-helium`" + `</td><td>Dec 18, 2026</td><td>No shutdown date announced</td></tr>
+</tbody></table>
+`
+	basePricing := `# Gemini Pricing
+## Gemini Helium {#gemini-helium}
+Standard
+<table><thead><tr><th>Feature</th><th>Free Tier</th><th>Paid Tier</th></tr></thead><tbody>
+<tr><th>Input price</th><th>Free of charge</th><th>$1.50</th></tr>
+<tr><td>Output price</td><td>Free of charge</td><td>$7.50</td></tr>
+<tr><td>Context caching price</td><td>Free of charge</td><td>$0.075</td></tr>
+</tbody></table>
+`
+	modelsBody := baseModels
+	depBody := baseDep
+	pricingBody := basePricing
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/models.md.txt":
+			_, _ = w.Write([]byte(modelsBody))
+		case "/deprecations.md.txt":
+			_, _ = w.Write([]byte(depBody))
+		case "/pricing.md.txt":
+			_, _ = w.Write([]byte(pricingBody))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	now := time.Date(2026, 12, 24, 7, 0, 0, 0, time.UTC)
+
+	// 1. Clean match produces zero findings.
+	findings, err := verifyDefaultConfigCatalogDrift(client, srv.URL+"/models.md.txt", srv.URL+"/deprecations.md.txt", srv.URL+"/pricing.md.txt", now)
+	if err != nil || len(findings) != 0 {
+		t.Fatalf("expected clean catalog drift check; err=%v findings=%v", err, findings)
+	}
+
+	// 2. Newly launched GA model is caught.
+	modelsBody = baseModels + "\n## All Gemini 5 models {#all-gemini-5-models}\n<table><tbody><tr><td>Lithium</td><td>`gemini-5-lithium`</td></tr></tbody></table>\n"
+	findings, err = verifyDefaultConfigCatalogDrift(client, srv.URL+"/models.md.txt", srv.URL+"/deprecations.md.txt", srv.URL+"/pricing.md.txt", now)
+	if err != nil || len(findings) == 0 || !strings.Contains(strings.Join(findings, "\n"), "gemini-5-lithium") {
+		t.Fatalf("expected new GA model gemini-5-lithium drift finding; err=%v findings=%v", err, findings)
+	}
+	modelsBody = baseModels
+
+	// 3. Price mismatch and Free Tier removal are caught.
+	pricingBody = strings.ReplaceAll(basePricing, "$1.50", "$2.25")
+	pricingBody = strings.ReplaceAll(pricingBody, "Free of charge", "Not available")
+	findings, err = verifyDefaultConfigCatalogDrift(client, srv.URL+"/models.md.txt", srv.URL+"/deprecations.md.txt", srv.URL+"/pricing.md.txt", now)
+	joined := strings.Join(findings, "\n")
+	if err != nil || !strings.Contains(joined, "gemini-helium") || !strings.Contains(joined, "free tier") {
+		t.Fatalf("expected pricing + free tier drift findings for gemini-helium; err=%v findings=%v", err, findings)
+	}
+}
+
+func TestDefaultConfigLiveCatalogDrift(t *testing.T) {
+	if os.Getenv("GEMTOP_VERIFY_LIVE_DOCS") != "1" {
+		t.Skip("skipping live public Gemini catalog drift check (set GEMTOP_VERIFY_LIVE_DOCS=1 to enable)")
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	findings, err := verifyDefaultConfigCatalogDrift(client, URLGeminiModelsDoc, URLGeminiDeprecationsDoc, URLGeminiPricingDoc, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("live public Gemini catalog drift check failed: %v", err)
+	}
+	if len(findings) > 0 {
+		t.Fatalf("Gemini catalog drift detected:\n- %s", strings.Join(findings, "\n- "))
+	}
+}
+
 func TestLoadAppConfigRejectsOversizedAndNonRegularFiles(t *testing.T) {
 	t.Parallel()
 	tmpDir := t.TempDir()

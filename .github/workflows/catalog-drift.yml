@@ -1,0 +1,68 @@
+name: Catalog Drift Check
+
+on:
+  schedule:
+    # Daily check against public Gemini API docs (models, deprecations, pricing) at 07:00 UTC
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  catalog-drift:
+    name: Verify DefaultConfigJSON Against Live Gemini Docs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: Run Live Gemini Catalog Drift Checks
+        id: drift
+        continue-on-error: true
+        env:
+          GEMTOP_VERIFY_LIVE_DOCS: "1"
+        run: |
+          set -o pipefail
+          go test -v -run 'TestDefaultConfigLive(PublicDocs|CatalogDrift)' ./internal/config 2>&1 | tee /tmp/catalog-drift.log
+
+      - name: Open or Update Drift Tracking Issue
+        if: steps.drift.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          issue_title="[Drift] Gemini model catalog / pricing update detected"
+          {
+            echo "Automated daily check detected drift between \`DefaultConfigJSON\` and Google's live Gemini API docs (\`models.md.txt\`, \`deprecations.md.txt\`, \`pricing.md.txt\`)."
+            echo ""
+            echo "**Workflow run:** ${RUN_URL}"
+            echo ""
+            echo "<details><summary>Test output</summary>"
+            echo ""
+            echo '```text'
+            tail -n 120 /tmp/catalog-drift.log
+            echo '```'
+            echo "</details>"
+          } > /tmp/drift-issue.md
+
+          existing="$(gh issue list --state open --search "\"${issue_title}\" in:title" --json number,title --jq ".[] | select(.title == \"${issue_title}\") | .number" | head -n 1)"
+          if [ -n "${existing}" ]; then
+            gh issue comment "${existing}" --body-file /tmp/drift-issue.md
+          else
+            gh issue create --title "${issue_title}" --label "enhancement" --body-file /tmp/drift-issue.md
+          fi
+          exit 1
