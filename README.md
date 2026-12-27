@@ -330,8 +330,9 @@ Google AI Studio (Gemini Developer API) and Google Antigravity use **completely 
 
 | Surface / Sign-In Mode | Billing & Quota Pool | Limit Dimensions | Shared with AI Studio API Key? |
 | :--- | :--- | :--- | :--- |
-| **Google AI Studio (Gemini Developer API)** | Per-GCP-project API tier (Free / Paid Tier 1–3) | **RPM / TPM / RPD** (60s rolling + 00:00 Pacific reset; Paid also has rolling 10-min spend limit; **no weekly quota**) | *(Baseline AI Studio pool)* |
-| **Antigravity — Personal Account** *(Free / AI Plus / AI Pro / AI Ultra)* | Google One subscription baseline quota (+ optional AI Credit overages on paid Pro/Ultra) | **5-hour & weekly** resets (Pro/Ultra) or **weekly** (Free/Plus) | **No — separate.** |
+| **Google AI Studio (Web UI)** *(Browser Google Login)* | Free daily web allowance (`aistudio.google.com`) | Independent daily web usage limits *(not proxied by `gemtop`)* | **No — independent** of API key & Antigravity. |
+| **Google AI Studio (Gemini Developer API)** *(Tracked live by `gemtop`)* | Per-GCP-project API tier (Free / Paid Tier 1–3) | **RPM / TPM / RPD** (60s rolling + 00:00 Pacific reset; Paid also has rolling 10-min spend limit; **no weekly quota**) | *(Baseline AI Studio pool)* |
+| **Antigravity — Personal Account** *(Free / AI Plus / AI Pro / AI Ultra — Also tracked live by `gemtop`)* | Google One subscription baseline quota (+ optional AI Credit overages on paid Pro/Ultra) | **5-hour & weekly** resets (Pro/Ultra) or **weekly** (Free/Plus) | **No — separate.** |
 | **Antigravity — Google Workspace** *(Team Standard / Team Premium / Workspace PAYG / Starter)* | Per-seat Gemini for business entitlement or org Workspace prepaid AI credits | Team / Workspace quota (no consumer 5h/weekly countdown bars; managed in `gemini.admin.google.com`) | **No — separate.** |
 | **Antigravity — Personal BYOK** *(Bring Your Own Gemini API Key)* | Your personal Google AI Studio Gemini API key | **RPM / TPM / RPD** on that AI Studio project | **YES — shared.** |
 | **Antigravity — GCP Pay As You Go** | Cloud Billing on your GCP project (Vertex AI API) | Vertex AI project quotas | **Separate quota surface** (Vertex AI vs. AI Studio). |

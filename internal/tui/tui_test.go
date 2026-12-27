@@ -106,6 +106,42 @@ func TestConfigWarningAndSpend10mAlertRendering(t *testing.T) {
 	}
 }
 
+func TestHelpAndQuotaOverlaysIncludeAIStudioWebUIWithin24x76(t *testing.T) {
+	overlays := []struct {
+		name string
+		text string
+		want []string
+	}{
+		{
+			name: "HelpOverlay",
+			text: RenderHelpOverlay(),
+			want: []string{"AI STUDIO WEB:", "aistudio.google.com"},
+		},
+		{
+			name: "QuotaOverlay",
+			text: RenderQuotaOverlay(),
+			want: []string{"AI STUDIO WEB UI", "aistudio.google.com", "Also Tracked Live by gemtop"},
+		},
+	}
+
+	for _, ov := range overlays {
+		for _, sub := range ov.want {
+			if !strings.Contains(ov.text, sub) {
+				t.Errorf("%s missing %q:\n%s", ov.name, sub, ov.text)
+			}
+		}
+		lines := strings.Split(ov.text, "\n")
+		if len(lines) > MinTermRows {
+			t.Errorf("%s has %d lines; want <= %d", ov.name, len(lines), MinTermRows)
+		}
+		for i, line := range lines {
+			if w := VisibleWidth(line); w != BoxOuterWidth {
+				t.Errorf("%s line %d visible width = %d; want %d (%q)", ov.name, i+1, w, BoxOuterWidth, line)
+			}
+		}
+	}
+}
+
 func TestSparklineGeneration(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	samples := []stats.RequestSample{
