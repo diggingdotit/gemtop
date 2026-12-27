@@ -1,0 +1,68 @@
+name: Docs & Quotas Parity Check
+
+on:
+  schedule:
+    # Weekly check of [h]/[l] overlays, README quota docs, and live Google rate-limits/portal links (Mondays 07:30 UTC)
+    - cron: '30 7 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  docs-quotas-check:
+    name: Verify Help, Quotas & README Against Live Google Docs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: Run Parity & Live Quota Docs Checks
+        id: check
+        continue-on-error: true
+        env:
+          GEMTOP_VERIFY_LIVE_DOCS: "1"
+        run: |
+          set -o pipefail
+          go test -v -run 'Test(HelpQuotaREADMEParity|LiveQuotaDocsAndLinks)' ./tests 2>&1 | tee /tmp/docs-quotas-check.log
+
+      - name: Open or Update Drift Tracking Issue
+        if: steps.check.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          issue_title="[Drift] Quota explainer / README docs drift detected"
+          {
+            echo "Automated weekly check detected drift between \`[h]\` Help, \`[l]\` Quotas, \`README.md\` (#keybindings / #quotas), and Google's live rate-limits documentation or portal links."
+            echo ""
+            echo "**Workflow run:** ${RUN_URL}"
+            echo ""
+            echo "<details><summary>Test output</summary>"
+            echo ""
+            echo '```text'
+            tail -n 120 /tmp/docs-quotas-check.log
+            echo '```'
+            echo "</details>"
+          } > /tmp/docs-drift-issue.md
+
+          existing="$(gh issue list --state open --search "\"${issue_title}\" in:title" --json number,title --jq ".[] | select(.title == \"${issue_title}\") | .number" | head -n 1)"
+          if [ -n "${existing}" ]; then
+            gh issue comment "${existing}" --body-file /tmp/docs-drift-issue.md
+          else
+            gh issue create --title "${issue_title}" --label "documentation" --body-file /tmp/docs-drift-issue.md
+          fi
+          exit 1
