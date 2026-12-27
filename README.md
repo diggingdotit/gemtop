@@ -100,7 +100,7 @@ Configure your API key and point client tools to `localhost:8080` (run in your c
 ```bash
 # Add to your ~/.zshrc or ~/.bashrc:
 export GEMINI_API_KEY="your-gemini-api-key"
-export GEMINI_API_ENDPOINT="http://localhost:8080"
+export GOOGLE_GEMINI_BASE_URL="http://localhost:8080"
 ```
 
 ### 2. Verify Pipeline in 1 Command
@@ -172,12 +172,12 @@ Direct client traffic from your favorite AI coding extensions and SDKs through `
 | Extension / Tool | Configuration File | Setting / Variable |
 | :--- | :--- | :--- |
 | **Google Antigravity** *(CLI, App, IDE, Subagents)* | Zero client changes (passive JSONL watcher) | Launch `./gemtop -w` / `./gemtop --watch-antigravity` (or `"watch_antigravity": true` in `~/.gemtop.json`) |
-| **VS Code / Cursor / Windsurf** | Project `.env` | `GEMINI_API_ENDPOINT=http://localhost:8080` |
+| **Gemini CLI (`gemini-cli`)** *(API Key auth)* | Shell Environment | `export GOOGLE_GEMINI_BASE_URL="http://localhost:8080"` |
+| **VS Code / Cursor / Windsurf** | Project `.env` | `GOOGLE_GEMINI_BASE_URL=http://localhost:8080` |
 | **Continue.dev** | `~/.continue/config.json` | `"apiBase": "http://localhost:8080"` |
 | **Cline / Roo Code** | Extension Settings | Provider: **Gemini**, Base URL: `http://localhost:8080` |
-| **Aider CLI** | Shell Environment | `export GEMINI_API_ENDPOINT="http://localhost:8080"` |
-| **Python SDK (`google-genai`)** | Shell Environment | `export GEMINI_API_ENDPOINT="http://localhost:8080"` |
-| **Node.js (`@google/genai`)** | Client Constructor | `new GoogleGenAI({ baseUrl: "http://localhost:8080" })` |
+| **Python SDK (`google-genai`)** | Shell Environment | `export GOOGLE_GEMINI_BASE_URL="http://localhost:8080"` |
+| **Node.js (`@google/genai`)** | Shell Environment or Client Constructor | `export GOOGLE_GEMINI_BASE_URL="http://localhost:8080"` or `new GoogleGenAI({ httpOptions: { baseUrl: "http://localhost:8080" } })` |
 | **Local Web Dev Servers** *(Vite, Next.js, React)* | Browser `fetch()` | Point to `http://localhost:8080` — loopback `OPTIONS` CORS preflights handled locally (`localhost`, `127.0.0.1`, `::1`) |
 
 ### Snippet Examples:
@@ -185,7 +185,7 @@ Direct client traffic from your favorite AI coding extensions and SDKs through `
 #### A. VS Code / Cursor Project `.env`:
 ```env
 GEMINI_API_KEY=your-gemini-api-key
-GEMINI_API_ENDPOINT=http://localhost:8080
+GOOGLE_GEMINI_BASE_URL=http://localhost:8080
 ```
 
 #### B. Continue.dev (`~/.continue/config.json`):
@@ -220,7 +220,9 @@ import { GoogleGenAI } from '@google/genai';
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
-  baseUrl: 'http://localhost:8080',
+  httpOptions: {
+    baseUrl: 'http://localhost:8080',
+  },
 });
 ```
 

@@ -135,6 +135,33 @@ func TestVersionBanner(t *testing.T) {
 	}
 }
 
+func TestRenderEmptyStateEnvVarGuidance(t *testing.T) {
+	now := time.Now()
+	state := &stats.GatewayState{
+		Models:         make(map[string]*stats.ModelStats),
+		CurrentProfile: "paid",
+		StartTime:      now,
+	}
+
+	empty := RenderEmptyState(state.DashboardView(now), testCatalog(), 8080)
+	if !strings.Contains(empty, `export GOOGLE_GEMINI_BASE_URL="http://localhost:8080"`) {
+		t.Errorf("expected empty state to instruct GOOGLE_GEMINI_BASE_URL, got:\n%s", empty)
+	}
+	if strings.Contains(empty, "GEMINI_API_ENDPOINT") {
+		t.Errorf("expected empty state not to reference legacy GEMINI_API_ENDPOINT, got:\n%s", empty)
+	}
+
+	lines := strings.Split(empty, "\n")
+	if len(lines) > 24 {
+		t.Errorf("expected empty state <= 24 rows, got %d", len(lines))
+	}
+	for i, line := range lines {
+		if w := VisibleWidth(line); w > BoxOuterWidth {
+			t.Errorf("empty state line %d exceeds %d cols (%d): %q", i+1, BoxOuterWidth, w, line)
+		}
+	}
+}
+
 func TestAntiGhostingFormatScreen(t *testing.T) {
 	raw := "line1\nline2\nline3"
 	formatted := FormatScreen(raw)

@@ -62,7 +62,7 @@ func RenderEmptyState(snap stats.DashboardSnapshot, catalog QuotaCatalog, port i
 	writeLine(&buf, sectionDivider)
 	writeLine(&buf, " • Environment Setup (Terminal):")
 	writeLine(&buf, "   export GEMINI_API_KEY=\"your-gemini-api-key\"")
-	writeLine(&buf, TruncateVisible(fmt.Sprintf("   export GEMINI_API_ENDPOINT=\"http://localhost:%d\"", port), BoxOuterWidth))
+	writeLine(&buf, TruncateVisible(fmt.Sprintf("   export GOOGLE_GEMINI_BASE_URL=\"http://localhost:%d\"", port), BoxOuterWidth))
 	buf.WriteByte('\n')
 	writeLine(&buf, " • Quick Test (in another terminal):")
 	writeLine(&buf, TruncateVisible(fmt.Sprintf("   curl \"http://localhost:%d/v1beta/models?key=$GEMINI_API_KEY\"", port), BoxOuterWidth))
