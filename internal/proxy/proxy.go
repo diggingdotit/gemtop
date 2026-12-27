@@ -117,6 +117,7 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, telemetry
 		},
 		ModifyResponse: func(res *http.Response) error {
 			modelName := config.ModelIDSystemOrMeta
+			isInteractions := false
 			if res.Request != nil {
 				if origin, originOK := validateOriginHeaders(res.Request.Header); originOK && origin != "" && !isCrossSiteRequest(res.Request.Header) {
 					res.Header.Set("Access-Control-Allow-Origin", origin)
@@ -126,11 +127,14 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, telemetry
 				}
 				if res.Request.URL != nil {
 					modelName = ResolveModelName(res.Request.URL.Path)
+					isInteractions = IsInteractionsPath(res.Request.URL.Path)
 				}
 			} else {
 				res.Header.Del("Access-Control-Allow-Origin")
 			}
-			res.Body = NewInspectingReadCloser(res.Body, res.StatusCode, modelName, res.Header, telemetry)
+			rc := NewInspectingReadCloser(res.Body, res.StatusCode, modelName, res.Header, telemetry)
+			rc.isInteractions = isInteractions
+			res.Body = rc
 			return nil
 		},
 	}
@@ -140,17 +144,18 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, telemetry
 // inspectingReadCloser taps response streams to extract UsageMetadata from the trailing 64 KB.
 type inspectingReadCloser struct {
 	io.ReadCloser
-	statusCode int
-	modelName  string
-	header     http.Header
-	telemetry  Telemetry
-	tailBuf    []byte
-	hasUsage   bool
-	metadata   stats.UsageMetadata
-	retryAfter int
-	clientErr  string
-	mu         sync.Mutex
-	completed  bool
+	statusCode     int
+	modelName      string
+	isInteractions bool
+	header         http.Header
+	telemetry      Telemetry
+	tailBuf        []byte
+	hasUsage       bool
+	metadata       stats.UsageMetadata
+	retryAfter     int
+	clientErr      string
+	mu             sync.Mutex
+	completed      bool
 }
 
 // NewInspectingReadCloser wraps an HTTP response body with real-time stream inspection.
@@ -190,6 +195,11 @@ func (r *inspectingReadCloser) Read(p []byte) (int, error) {
 		chunk := p[:n]
 		r.mu.Lock()
 		r.tailBuf = append(r.tailBuf, chunk...)
+		if r.isInteractions && r.modelName == config.ModelIDSystemOrMeta {
+			if m, ok := ExtractInteractionsModel(r.tailBuf); ok {
+				r.modelName = m
+			}
+		}
 		if len(r.tailBuf) > MaxTailBuf {
 			// In-place buffer copy eliminates continuous heap allocation churn on multi-megabyte streams.
 			copy(r.tailBuf, r.tailBuf[len(r.tailBuf)-MaxTailBuf:])
@@ -211,11 +221,22 @@ func (r *inspectingReadCloser) finishLocked() {
 	}
 	r.completed = true
 
+	if r.isInteractions && r.modelName == config.ModelIDSystemOrMeta {
+		if m, ok := ExtractInteractionsModel(r.tailBuf); ok {
+			r.modelName = m
+		}
+	}
+
 	if r.statusCode >= 400 {
 		r.clientErr = ExtractErrorMessage(r.tailBuf, r.statusCode)
 	} else if meta, ok := ExtractUsageMetadata(r.tailBuf); ok {
 		r.hasUsage = true
 		r.metadata = meta
+	} else if r.isInteractions {
+		if meta, ok := ExtractInteractionsUsage(r.tailBuf); ok {
+			r.hasUsage = true
+			r.metadata = meta
+		}
 	}
 
 	retryDur := time.Duration(r.retryAfter) * time.Second
@@ -236,20 +257,18 @@ func isJSONSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
 }
 
-// ExtractUsageMetadata searches buffer from the end for an unescaped Gemini usageMetadata JSON object,
-// tracking JSON string literals and escape sequences so model prose mentioning "usageMetadata" cannot spoof metrics.
-func ExtractUsageMetadata(data []byte) (stats.UsageMetadata, bool) {
-	key := []byte(`"usageMetadata"`)
+// scanLastJSONObject searches data from the end for an unescaped JSON key followed by ": { ... }"
+// and invokes accept on each matched object slice until accept returns true.
+func scanLastJSONObject(data, key []byte, accept func([]byte) bool) bool {
 	searchUpper := len(data)
-
 	for searchUpper >= len(key) {
 		idx := bytes.LastIndex(data[:searchUpper], key)
 		if idx == -1 {
-			return stats.UsageMetadata{}, false
+			return false
 		}
 		searchUpper = idx
 
-		// Reject escaped quotes (\"usageMetadata\") appearing inside JSON string values.
+		// Reject escaped quotes (\"key\") appearing inside JSON string values.
 		backslashes := 0
 		for b := idx - 1; b >= 0 && data[b] == '\\'; b-- {
 			backslashes++
@@ -258,7 +277,7 @@ func ExtractUsageMetadata(data []byte) (stats.UsageMetadata, bool) {
 			continue
 		}
 
-		// Require ": {" (with optional JSON whitespace) immediately following "usageMetadata".
+		// Require ": {" (with optional JSON whitespace) immediately following key.
 		pos := idx + len(key)
 		for pos < len(data) && isJSONSpace(data[pos]) {
 			pos++
@@ -314,21 +333,140 @@ func ExtractUsageMetadata(data []byte) (stats.UsageMetadata, bool) {
 		if end == -1 {
 			continue
 		}
+		if accept(data[start:end]) {
+			return true
+		}
+	}
+	return false
+}
 
+// ExtractUsageMetadata searches buffer from the end for an unescaped Gemini usageMetadata JSON object,
+// tracking JSON string literals and escape sequences so model prose mentioning "usageMetadata" cannot spoof metrics.
+func ExtractUsageMetadata(data []byte) (stats.UsageMetadata, bool) {
+	var result stats.UsageMetadata
+	ok := scanLastJSONObject(data, []byte(`"usageMetadata"`), func(obj []byte) bool {
 		var meta stats.UsageMetadata
-		if err := json.Unmarshal(data[start:end], &meta); err == nil {
+		if err := json.Unmarshal(obj, &meta); err == nil {
 			if meta.TotalTokenCount > 0 ||
 				meta.PromptTokenCount > 0 ||
 				meta.CandidatesTokenCount > 0 ||
 				meta.ThoughtsTokenCount > 0 ||
 				meta.ToolUsePromptTokenCount > 0 ||
 				meta.CachedContentTokenCount > 0 {
-				return meta, true
+				result = meta
+				return true
 			}
 		}
-	}
+		return false
+	})
+	return result, ok
+}
 
-	return stats.UsageMetadata{}, false
+// ExtractInteractionsUsage searches buffer from the end for a Gemini Interactions API snake_case "usage" object
+// and maps its token counters into stats.UsageMetadata.
+func ExtractInteractionsUsage(data []byte) (stats.UsageMetadata, bool) {
+	type interactionsUsage struct {
+		TotalInputTokens   int `json:"total_input_tokens"`
+		TotalOutputTokens  int `json:"total_output_tokens"`
+		TotalCachedTokens  int `json:"total_cached_tokens"`
+		TotalThoughtTokens int `json:"total_thought_tokens"`
+		TotalToolUseTokens int `json:"total_tool_use_tokens"`
+		TotalTokens        int `json:"total_tokens"`
+	}
+	var result stats.UsageMetadata
+	ok := scanLastJSONObject(data, []byte(`"usage"`), func(obj []byte) bool {
+		var u interactionsUsage
+		if err := json.Unmarshal(obj, &u); err != nil {
+			return false
+		}
+		if u.TotalTokens == 0 && u.TotalInputTokens == 0 && u.TotalOutputTokens == 0 &&
+			u.TotalCachedTokens == 0 && u.TotalThoughtTokens == 0 && u.TotalToolUseTokens == 0 {
+			return false
+		}
+		result = stats.UsageMetadata{
+			PromptTokenCount:        u.TotalInputTokens,
+			CandidatesTokenCount:    u.TotalOutputTokens,
+			CachedContentTokenCount: u.TotalCachedTokens,
+			ThoughtsTokenCount:      u.TotalThoughtTokens,
+			ToolUsePromptTokenCount: u.TotalToolUseTokens,
+			TotalTokenCount:         u.TotalTokens,
+		}
+		return true
+	})
+	return result, ok
+}
+
+// ExtractInteractionsModel extracts a validated, normalized Gemini model ID from an unescaped
+// `"model": "<id>"` JSON field in an Interactions API response or SSE chunk.
+func ExtractInteractionsModel(data []byte) (string, bool) {
+	key := []byte(`"model"`)
+	searchUpper := len(data)
+	for searchUpper >= len(key) {
+		idx := bytes.LastIndex(data[:searchUpper], key)
+		if idx == -1 {
+			return "", false
+		}
+		searchUpper = idx
+
+		// Reject escaped quotes (\"model\") appearing inside JSON string values.
+		backslashes := 0
+		for b := idx - 1; b >= 0 && data[b] == '\\'; b-- {
+			backslashes++
+		}
+		if backslashes%2 == 1 {
+			continue
+		}
+
+		pos := idx + len(key)
+		for pos < len(data) && isJSONSpace(data[pos]) {
+			pos++
+		}
+		if pos >= len(data) || data[pos] != ':' {
+			continue
+		}
+		pos++
+		for pos < len(data) && isJSONSpace(data[pos]) {
+			pos++
+		}
+		if pos >= len(data) || data[pos] != '"' {
+			continue
+		}
+
+		start := pos
+		escaped := false
+		end := -1
+		for i := start + 1; i < len(data) && i-start <= config.MaxModelIDLen+32; i++ {
+			c := data[i]
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == '"' {
+				end = i + 1
+				break
+			}
+		}
+		if end == -1 {
+			continue
+		}
+
+		var raw string
+		if err := json.Unmarshal(data[start:end], &raw); err != nil {
+			continue
+		}
+		norm := config.NormalizeModelID(terminal.SanitizeTerminalString(raw))
+		if len(norm) > config.MaxModelIDLen {
+			norm = norm[:config.MaxModelIDLen]
+		}
+		if config.IsValidModelID(norm) {
+			return norm, true
+		}
+	}
+	return "", false
 }
 
 // ExtractErrorMessage retrieves sanitized, rune-bounded diagnostic error messages from upstream 4xx/5xx responses.
@@ -373,7 +511,15 @@ func ExtractErrorMessage(data []byte, statusCode int) string {
 	return fmt.Sprintf("%d %s", statusCode, http.StatusText(statusCode))
 }
 
-var modelPathRegex = regexp.MustCompile(`(?i)/(?:models|tunedmodels)/([a-z0-9][a-z0-9.\-_]*)(?:$|[/:#?])`)
+var (
+	modelPathRegex        = regexp.MustCompile(`(?i)/(?:models|tunedmodels)/([a-z0-9][a-z0-9.\-_]*)(?:$|[/:#?])`)
+	interactionsPathRegex = regexp.MustCompile(`(?i)^/v1(?:beta|alpha)?/interactions(?:$|/)`)
+)
+
+// IsInteractionsPath reports whether urlPath targets Google's native Gemini Interactions API.
+func IsInteractionsPath(urlPath string) bool {
+	return interactionsPathRegex.MatchString(urlPath)
+}
 
 // ResolveModelName parses and normalizes the canonical model name from an incoming URL path,
 // supporting both /models/<id> and /tunedModels/<id> with a leading-alphanumeric guard and 128-byte cap.

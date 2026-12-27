@@ -558,3 +558,94 @@ func TestGatewayHandlerRejectsDuplicateOriginAndMixedCaseFetchSite(t *testing.T)
 		}
 	}
 }
+
+func TestIsInteractionsPath(t *testing.T) {
+	tests := []struct {
+		path string
+		want bool
+	}{
+		{"/v1beta/interactions", true},
+		{"/v1/interactions", true},
+		{"/v1beta/interactions/int_abc123", true},
+		{"/v1beta/models/gemini-helium:generateContent", false},
+		{"/v1beta/openai/chat/completions", false},
+		{"/interactions", false},
+	}
+	for _, tc := range tests {
+		if got := IsInteractionsPath(tc.path); got != tc.want {
+			t.Errorf("IsInteractionsPath(%q) = %v; want %v", tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestExtractInteractionsUsageAndModel(t *testing.T) {
+	payload := []byte(`{
+		"id": "int_123",
+		"model": "models/gemini-helium",
+		"outputs": [{"type": "text", "text": "Fake prose: \"model\": \"spoof-model\", \"usage\": {\"total_tokens\": 999999}"}],
+		"usage": {
+			"total_input_tokens": 120,
+			"total_cached_tokens": 80,
+			"total_output_tokens": 45,
+			"total_thought_tokens": 15,
+			"total_tool_use_tokens": 10,
+			"total_tokens": 190
+		}
+	}`)
+
+	model, ok := ExtractInteractionsModel(payload)
+	if !ok || model != "gemini-helium" {
+		t.Fatalf("ExtractInteractionsModel = (%q, %v); want (gemini-helium, true)", model, ok)
+	}
+
+	meta, ok := ExtractInteractionsUsage(payload)
+	if !ok {
+		t.Fatalf("ExtractInteractionsUsage returned ok=false")
+	}
+	if meta.PromptTokenCount != 120 || meta.CachedContentTokenCount != 80 || meta.CandidatesTokenCount != 45 ||
+		meta.ThoughtsTokenCount != 15 || meta.ToolUsePromptTokenCount != 10 || meta.TotalTokenCount != 190 {
+		t.Errorf("unexpected interactions usage metadata: %+v", meta)
+	}
+}
+
+func TestNewGatewayReverseProxyInteractionsAPI(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "text/event-stream")
+		rw.WriteHeader(http.StatusOK)
+		// Emit initial SSE event with model, then >64KB padding so initial chunk rolls out of tailBuf,
+		// then final interaction.completed event with usage.
+		_, _ = rw.Write([]byte("event: interaction.start\ndata: {\"interaction\":{\"id\":\"int_1\",\"model\":\"gemini-helium\"}}\n\n"))
+		pad := strings.Repeat("a", MaxTailBuf+1024)
+		_, _ = rw.Write([]byte("event: content.delta\ndata: {\"delta\":{\"text\":\"" + pad + "\"}}\n\n"))
+		_, _ = rw.Write([]byte("event: interaction.completed\ndata: {\"interaction\":{\"id\":\"int_1\",\"usage\":{\"total_input_tokens\":200,\"total_cached_tokens\":100,\"total_output_tokens\":50,\"total_thought_tokens\":20,\"total_tokens\":270}}}\n\n"))
+	}))
+	defer backend.Close()
+
+	u, _ := url.Parse(backend.URL)
+	state := stats.NewGatewayState("paid", false, nil, 4)
+	p := NewGatewayReverseProxy(u, 10*time.Second, state, nil)
+	frontend := httptest.NewServer(p)
+	defer frontend.Close()
+
+	resp, err := http.Post(frontend.URL+"/v1beta/interactions", "application/json", strings.NewReader(`{"model":"gemini-helium","input":"hi"}`))
+	if err != nil {
+		t.Fatalf("interactions request failed: %v", err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	snap := state.Snapshot(time.Now(), "1.20261227.1", 8080)
+	if _, hasMeta := snap.Models["system-or-meta"]; hasMeta {
+		t.Errorf("expected interactions call not to be bucketed as system-or-meta, got models: %+v", snap.Models)
+	}
+	m, ok := snap.Models["gemini-helium"]
+	if !ok {
+		t.Fatalf("expected gemini-helium in Snapshot.Models, got %+v", snap.Models)
+	}
+	if m.TotalReqs != 1 || m.TotalTokens != 270 || m.PromptTokens != 200 || m.CachedTokens != 100 || m.OutputTokens != 70 || m.ThoughtsTokens != 20 {
+		t.Errorf("unexpected gemini-helium stats: %+v", m)
+	}
+	if m.EstimatedCostUSD <= 0 {
+		t.Errorf("expected non-zero estimated cost for gemini-helium, got %f", m.EstimatedCostUSD)
+	}
+}
