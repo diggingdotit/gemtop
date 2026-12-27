@@ -286,7 +286,7 @@ func TestGatewayStateSnapshot(t *testing.T) {
 	}
 
 	// Empty snapshot should encode models as empty non-nil map.
-	emptySnap := state.Snapshot(now, "1.20261224.2", 8080)
+	emptySnap := state.Snapshot(now, "1.20261227.1", 8080)
 	if emptySnap.Models == nil || len(emptySnap.Models) != 0 {
 		t.Fatalf("expected non-nil empty Models map, got %#v", emptySnap.Models)
 	}
@@ -303,8 +303,8 @@ func TestGatewayStateSnapshot(t *testing.T) {
 	}, true, 0, "")
 	state.RecordCompletion("gemini-4-carbon", 429, UsageMetadata{}, false, 15*time.Second, "429 Too Many Requests")
 
-	snap := state.Snapshot(time.Now(), "1.20261224.2", 8081)
-	if snap.Version != "1.20261224.2" || snap.Port != 8081 || snap.Profile != "paid" {
+	snap := state.Snapshot(time.Now(), "1.20261227.1", 8081)
+	if snap.Version != "1.20261227.1" || snap.Port != 8081 || snap.Profile != "paid" {
 		t.Errorf("unexpected snapshot metadata: %+v", snap)
 	}
 	if snap.TotalRequests != 2 || snap.TotalTokens != 150 || snap.PromptTokens != 100 || snap.OutputTokens != 50 || snap.CachedTokens != 20 {
@@ -520,7 +520,7 @@ func TestSnapshotRetryDecayAndToolUseTokens(t *testing.T) {
 	t429 := state.Last429Time
 	state.mu.RUnlock()
 
-	snapMid := state.Snapshot(t429.Add(5*time.Second), "1.20261224.2", 8080)
+	snapMid := state.Snapshot(t429.Add(5*time.Second), "1.20261227.1", 8080)
 	if snapMid.Last429RetryIn != 10 {
 		t.Errorf("Last429RetryIn at +5s = %d; want 10", snapMid.Last429RetryIn)
 	}
@@ -531,17 +531,17 @@ func TestSnapshotRetryDecayAndToolUseTokens(t *testing.T) {
 		t.Errorf("model ToolUsePromptTokens = %d; want 45", carbon.ToolUsePromptTokens)
 	}
 
-	snapFrac := state.Snapshot(t429.Add(14*time.Second+200*time.Millisecond), "1.20261224.2", 8080)
+	snapFrac := state.Snapshot(t429.Add(14*time.Second+200*time.Millisecond), "1.20261227.1", 8080)
 	if snapFrac.Last429RetryIn != 1 {
 		t.Errorf("Last429RetryIn at +14.2s = %d; want 1", snapFrac.Last429RetryIn)
 	}
 
-	snapExpired := state.Snapshot(t429.Add(15*time.Second), "1.20261224.2", 8080)
+	snapExpired := state.Snapshot(t429.Add(15*time.Second), "1.20261227.1", 8080)
 	if snapExpired.Last429RetryIn != 0 {
 		t.Errorf("Last429RetryIn at +15s = %d; want 0", snapExpired.Last429RetryIn)
 	}
 
-	snapLongAfter := state.Snapshot(t429.Add(2*time.Minute), "1.20261224.2", 8080)
+	snapLongAfter := state.Snapshot(t429.Add(2*time.Minute), "1.20261227.1", 8080)
 	if snapLongAfter.Last429RetryIn != 0 {
 		t.Errorf("Last429RetryIn at +2m = %d; want 0", snapLongAfter.Last429RetryIn)
 	}
@@ -643,7 +643,7 @@ func TestSourceSeparatedModelsAndStatusBreakdown(t *testing.T) {
 		t.Fatalf("unexpected AntigravityModels: %+v", view.AntigravityModels)
 	}
 
-	snap := state.Snapshot(now, "1.20261224.2", 8080)
+	snap := state.Snapshot(now, "1.20261227.1", 8080)
 	if snap.TotalTokens != 150 || snap.TotalRequests != 1 {
 		t.Errorf("expected top-level proxy-only totals 150/1, got %d/%d", snap.TotalTokens, snap.TotalRequests)
 	}
@@ -670,7 +670,7 @@ func TestSnapshotAntigravityOnlyZeroAPISpend(t *testing.T) {
 		PromptTokenCount: 2000, CachedContentTokenCount: 1500, CandidatesTokenCount: 500, TotalTokenCount: 2500,
 	}, true, 0, "")
 
-	snap := state.Snapshot(now, "1.20261224.2", 8080)
+	snap := state.Snapshot(now, "1.20261227.1", 8080)
 	if snap.TotalRequests != 0 || snap.TotalTokens != 0 || snap.EstimatedCostUSD != 0 || snap.Spend10mUSD != 0 || snap.CostPerHourUSD != 0 {
 		t.Errorf("expected zero top-level AI Studio aggregates for antigravity-only session, got reqs=%d tok=%d cost=%f", snap.TotalRequests, snap.TotalTokens, snap.EstimatedCostUSD)
 	}
@@ -777,7 +777,7 @@ func TestInaccessibleAndRetiredModelsExcludedFromActiveViews(t *testing.T) {
 	state.RecordCompletion("gemini-was-working", 404, UsageMetadata{}, false, 0, "404 Not Found")
 
 	dash := state.DashboardView(now)
-	snap := state.Snapshot(now, "1.20261224.2", 8080)
+	snap := state.Snapshot(now, "1.20261227.1", 8080)
 
 	if dash.Total4xx != 9 || dash.Total429 != 1 || dash.Total2xx != 2 {
 		t.Fatalf("unexpected status totals: 2xx=%d 4xx=%d 429=%d", dash.Total2xx, dash.Total4xx, dash.Total429)
@@ -840,7 +840,7 @@ func TestGatewayStateAntigravityWeeklyAnchor(t *testing.T) {
 	}
 
 	// StatusSnapshot also reflects anchored state and next reset.
-	snap := state.Snapshot(nowMidweek, "1.20261224.2", 8080)
+	snap := state.Snapshot(nowMidweek, "1.20261227.1", 8080)
 	if !snap.AntigravityAnchored || !snap.AntigravityNextReset.Equal(wantNext) {
 		t.Fatalf("Snapshot anchor metadata mismatch: anchored=%v next=%s", snap.AntigravityAnchored, snap.AntigravityNextReset)
 	}
@@ -992,7 +992,7 @@ func TestComputeModelRunwayAndAntigravityQuotas(t *testing.T) {
 			},
 		},
 	})
-	snap := state.Snapshot(time.Now(), "1.20261224.2", 8080)
+	snap := state.Snapshot(time.Now(), "1.20261227.1", 8080)
 	if snap.AntigravityQuotas == nil || !snap.AntigravityQuotas.Available {
 		t.Fatalf("expected AntigravityQuotas present in StatusSnapshot: %+v", snap.AntigravityQuotas)
 	}
