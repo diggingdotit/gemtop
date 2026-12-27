@@ -833,8 +833,10 @@ func TestBinaryE2E(t *testing.T) {
 				body, _ := io.ReadAll(resp.Body)
 				_ = resp.Body.Close()
 				_ = json.Unmarshal(body, &snap)
-				if _, ok := snap.Models["gemini-4-carbon-medium"]; ok {
-					break
+				if agy, ok := snap.SourcesBreakdown["antigravity"]; ok {
+					if _, hasCarbon := agy.Models["gemini-4-carbon-medium"]; hasCarbon {
+						break
+					}
 				}
 			}
 			time.Sleep(150 * time.Millisecond)
@@ -843,15 +845,22 @@ func TestBinaryE2E(t *testing.T) {
 		if len(snap.Sources) != 2 || snap.Sources[0] != "Proxy" || snap.Sources[1] != "Antigravity" {
 			t.Errorf("expected Sources [Proxy Antigravity], got %v", snap.Sources)
 		}
-		if _, hadHistorical := snap.Models["gemini-4-hydrogen-medium"]; hadHistorical {
-			t.Errorf("expected pre-existing historical transcript turn to be skipped, got %+v", snap.Models["gemini-4-hydrogen-medium"])
+		if _, leaked := snap.Models["gemini-4-carbon-medium"]; leaked {
+			t.Errorf("expected Antigravity model to stay out of top-level proxy Models, got %+v", snap.Models)
 		}
-		carbon, ok := snap.Models["gemini-4-carbon-medium"]
+		agy := snap.SourcesBreakdown["antigravity"]
+		if agy.BillingModel != "subscription" || agy.EstimatedCostUSD != 0 {
+			t.Errorf("expected antigravity billing_model=subscription and estimated_cost_usd=0, got %+v", agy)
+		}
+		if _, hadHistorical := agy.Models["gemini-4-hydrogen-medium"]; hadHistorical {
+			t.Errorf("expected pre-existing historical transcript turn to be skipped, got %+v", agy.Models["gemini-4-hydrogen-medium"])
+		}
+		carbon, ok := agy.Models["gemini-4-carbon-medium"]
 		if !ok {
-			t.Fatalf("expected gemini-4-carbon-medium from Antigravity transcript, got models: %+v", snap.Models)
+			t.Fatalf("expected gemini-4-carbon-medium in SourcesBreakdown[antigravity], got: %+v", agy.Models)
 		}
 		// PLANNER_RESPONSE (in=120, cache=280, out=60 -> prompt=400, total=460) + CHECKPOINT (in=40, cache=60, out=20 -> prompt=100, total=120)
-		if carbon.TotalReqs != 2 || carbon.PromptTokens != 500 || carbon.CachedTokens != 340 || carbon.OutputTokens != 80 || carbon.TotalTokens != 580 {
+		if carbon.TotalReqs != 2 || carbon.PromptTokens != 500 || carbon.CachedTokens != 340 || carbon.OutputTokens != 80 || carbon.TotalTokens != 580 || carbon.EstimatedCostUSD != 0 {
 			t.Errorf("unexpected gemini-4-carbon-medium totals: %+v", carbon)
 		}
 		g5, ok := snap.Models["gemini-5-neon"]

@@ -362,8 +362,8 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 
 	if opts.plain {
 		plainLog := tui.NewPlainLogger(stdout)
-		gatewayState.OnCompletion = func(model string, statusCode int, _ stats.UsageMetadata, _ bool) {
-			plainLog.Log(gatewayState, catalog, model, statusCode)
+		gatewayState.OnCompletionWithSource = func(source, model string, statusCode int, _ stats.UsageMetadata, _ bool) {
+			plainLog.LogForSource(gatewayState, catalog, source, model, statusCode)
 		}
 	}
 

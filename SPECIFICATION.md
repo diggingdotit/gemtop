@@ -223,6 +223,9 @@ type StatusCounters struct {
 }
 
 // StatusSnapshot represents a live JSON-serializable telemetry snapshot of GatewayState.
+// Top-level request/token/cost aggregates and Models reflect AI Studio API ("proxy") traffic;
+// Antigravity subscription-pool telemetry is exposed in SourcesBreakdown["antigravity"]
+// (billing_model: "subscription", estimated_cost_usd: 0) and AntigravityQuotas.
 type StatusSnapshot struct {
 	Version              string                    `json:"version"`
 	Port                 int                       `json:"port"`

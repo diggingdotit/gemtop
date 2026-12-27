@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"gemtop/internal/config"
 	"gemtop/internal/stats"
 	"gemtop/internal/terminal"
 )
@@ -25,9 +26,15 @@ func NewPlainLogger(w io.Writer) *PlainLogger {
 	return &PlainLogger{w: w}
 }
 
-// Log writes a timestamped, screen-reader-friendly completion summary line.
+// Log writes a timestamped, screen-reader-friendly AI Studio proxy completion summary line.
 func (p *PlainLogger) Log(state *stats.GatewayState, catalog QuotaCatalog, modelName string, statusCode int) {
-	line := formatPlainLogLine(state, catalog, modelName, statusCode)
+	p.LogForSource(state, catalog, config.SourceProxy, modelName, statusCode)
+}
+
+// LogForSource writes a timestamped, screen-reader-friendly completion summary line
+// scoped strictly to source ("proxy" or "antigravity").
+func (p *PlainLogger) LogForSource(state *stats.GatewayState, catalog QuotaCatalog, source, modelName string, statusCode int) {
+	line := formatPlainLogLineForSource(state, catalog, source, modelName, statusCode)
 	p.mu.Lock()
 	_, _ = io.WriteString(p.w, line)
 	p.mu.Unlock()
@@ -38,17 +45,41 @@ func PrintPlainLog(state *stats.GatewayState, catalog QuotaCatalog, modelName st
 	FprintPlainLog(os.Stdout, state, catalog, modelName, statusCode)
 }
 
-// FprintPlainLog logs timestamped metrics to writer w formatted for screen reader accessibility.
+// FprintPlainLog logs timestamped AI Studio proxy metrics to writer w formatted for screen reader accessibility.
 func FprintPlainLog(w io.Writer, state *stats.GatewayState, catalog QuotaCatalog, modelName string, statusCode int) {
-	_, _ = io.WriteString(w, formatPlainLogLine(state, catalog, modelName, statusCode))
+	FprintPlainLogForSource(w, state, catalog, config.SourceProxy, modelName, statusCode)
 }
 
-func formatPlainLogLine(state *stats.GatewayState, catalog QuotaCatalog, modelName string, statusCode int) string {
+// FprintPlainLogForSource logs timestamped metrics to writer w scoped strictly to source.
+func FprintPlainLogForSource(w io.Writer, state *stats.GatewayState, catalog QuotaCatalog, source, modelName string, statusCode int) {
+	_, _ = io.WriteString(w, formatPlainLogLineForSource(state, catalog, source, modelName, statusCode))
+}
+
+func formatPlainLogLineForSource(state *stats.GatewayState, catalog QuotaCatalog, source, modelName string, statusCode int) string {
 	cat := resolveCatalog(catalog)
-	rpm, tpm, rpd, profName, _ := state.ModelMetrics(modelName)
+	nowStr := time.Now().Format("15:04:05")
+	safeName := terminal.SanitizeTerminalString(modelName)
+
+	depSuffix := ""
+	if cat.IsModelDeprecated(modelName) {
+		depSuffix = " [DEPRECATED]"
+	}
+
+	if source == config.SourceAntigravity {
+		turns5h, tokens5h, burnPerMin, _ := state.AntigravityModelSummary(modelName, time.Time{})
+		return fmt.Sprintf("[%s] [antigravity] %s: 5h %dt, %s tok (%s/m, sub pool)%s\n",
+			nowStr,
+			safeName,
+			turns5h,
+			FormatCount(tokens5h),
+			FormatCount(burnPerMin),
+			depSuffix,
+		)
+	}
+
+	rpm, tpm, rpd, profName, _ := state.ModelMetricsForSource(config.SourceProxy, modelName)
 
 	limits := cat.LimitsForModel(profName, modelName)
-	nowStr := time.Now().Format("15:04:05")
 
 	rpmPct := 0
 	if limits.RPM > 0 {
@@ -66,12 +97,6 @@ func formatPlainLogLine(state *stats.GatewayState, catalog QuotaCatalog, modelNa
 		status = "WARN"
 	}
 
-	depSuffix := ""
-	if cat.IsModelDeprecated(modelName) {
-		depSuffix = " [DEPRECATED]"
-	}
-
-	safeName := terminal.SanitizeTerminalString(modelName)
 	return fmt.Sprintf("[%s] %s: %d/%d RPM (%d%%), %s/%s TPM (%d%%), RPD: %d/%s. Status: %s. (HTTP %d)%s\n",
 		nowStr,
 		safeName,

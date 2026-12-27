@@ -644,17 +644,57 @@ func TestSourceSeparatedModelsAndStatusBreakdown(t *testing.T) {
 	}
 
 	snap := state.Snapshot(now, "1.20261224.2", 8080)
-	if snap.TotalTokens != 650 || snap.TotalRequests != 2 {
-		t.Errorf("expected combined totals 650/2, got %d/%d", snap.TotalTokens, snap.TotalRequests)
+	if snap.TotalTokens != 150 || snap.TotalRequests != 1 {
+		t.Errorf("expected top-level proxy-only totals 150/1, got %d/%d", snap.TotalTokens, snap.TotalRequests)
+	}
+	if len(snap.Models) != 1 || snap.Models["gemini-4-neon"].TotalTokens != 150 {
+		t.Errorf("expected top-level Models to reflect proxy-only gemini-4-neon (150 tok), got %+v", snap.Models)
 	}
 	if len(snap.SourcesBreakdown) != 2 {
 		t.Fatalf("expected 2 sources in SourcesBreakdown, got %+v", snap.SourcesBreakdown)
 	}
-	if p := snap.SourcesBreakdown["proxy"]; p.TotalTokens != 150 || p.TotalRequests != 1 {
+	if p := snap.SourcesBreakdown["proxy"]; p.TotalTokens != 150 || p.TotalRequests != 1 || p.BillingModel != "api" {
 		t.Errorf("unexpected proxy breakdown: %+v", p)
 	}
-	if a := snap.SourcesBreakdown["antigravity"]; a.TotalTokens != 500 || a.CachedTokens != 300 || a.TotalRequests != 1 || a.Window5hTokens != 500 || a.Window7dTokens != 500 {
+	if a := snap.SourcesBreakdown["antigravity"]; a.TotalTokens != 500 || a.CachedTokens != 300 || a.TotalRequests != 1 || a.Window5hTokens != 500 || a.Window7dTokens != 500 || a.BillingModel != "subscription" || a.EstimatedCostUSD != 0 || a.Spend10mUSD != 0 || a.CostPerHourUSD != 0 {
 		t.Errorf("unexpected antigravity breakdown: %+v", a)
+	}
+}
+
+func TestSnapshotAntigravityOnlyZeroAPISpend(t *testing.T) {
+	now := time.Date(2026, 12, 27, 1, 30, 0, 0, time.UTC)
+	state := NewGatewayState("paid", false, nil, 4)
+	state.SetClock(func() time.Time { return now })
+
+	state.RecordCompletionWithSource("antigravity", "gemini-4-carbon", 200, UsageMetadata{
+		PromptTokenCount: 2000, CachedContentTokenCount: 1500, CandidatesTokenCount: 500, TotalTokenCount: 2500,
+	}, true, 0, "")
+
+	snap := state.Snapshot(now, "1.20261224.2", 8080)
+	if snap.TotalRequests != 0 || snap.TotalTokens != 0 || snap.EstimatedCostUSD != 0 || snap.Spend10mUSD != 0 || snap.CostPerHourUSD != 0 {
+		t.Errorf("expected zero top-level AI Studio aggregates for antigravity-only session, got reqs=%d tok=%d cost=%f", snap.TotalRequests, snap.TotalTokens, snap.EstimatedCostUSD)
+	}
+	if len(snap.Models) != 0 {
+		t.Errorf("expected empty top-level Models for antigravity-only session, got %+v", snap.Models)
+	}
+	agy, ok := snap.SourcesBreakdown["antigravity"]
+	if !ok {
+		t.Fatalf("expected antigravity breakdown in SourcesBreakdown, got %+v", snap.SourcesBreakdown)
+	}
+	if agy.BillingModel != "subscription" {
+		t.Errorf("expected antigravity BillingModel='subscription', got %q", agy.BillingModel)
+	}
+	if agy.TotalRequests != 1 || agy.TotalTokens != 2500 || agy.Window5hTurns != 1 || agy.Window5hTokens != 2500 {
+		t.Errorf("unexpected antigravity telemetry: %+v", agy)
+	}
+	if agy.EstimatedCostUSD != 0 || agy.CacheSavedUSD != 0 || agy.Spend10mUSD != 0 || agy.CostPerHourUSD != 0 {
+		t.Errorf("expected zero USD spend on subscription antigravity breakdown, got %+v", agy)
+	}
+	if m := agy.Models["gemini-4-carbon"]; m.EstimatedCostUSD != 0 || m.Spend10mUSD != 0 || m.CostPerHourUSD != 0 {
+		t.Errorf("expected zero USD spend on antigravity model snapshot, got %+v", m)
+	}
+	if _, _, rpd, _, ok := state.ModelMetrics("gemini-4-carbon"); ok || rpd != 0 {
+		t.Errorf("expected proxy-scoped ModelMetrics to exclude antigravity-only model, got ok=%v rpd=%d", ok, rpd)
 	}
 }
 

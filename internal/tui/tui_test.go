@@ -1218,3 +1218,42 @@ func TestRenderActiveDashboardPreservesStatusBadgeOnHighUtilization(t *testing.T
 		t.Fatalf("did not find gemini-4-neon row in dashboard:\n%s", out)
 	}
 }
+
+func TestPlainLoggerSourceSeparation(t *testing.T) {
+	now := time.Date(2026, 12, 27, 1, 30, 0, 0, time.UTC)
+	state := stats.NewGatewayState("paid", false, nil, 4)
+	state.SetClock(func() time.Time { return now })
+
+	// Record 1 proxy completion and 3 antigravity completions on the same model.
+	state.RecordCompletionWithSource(config.SourceProxy, "gemini-4-neon", 200, stats.UsageMetadata{
+		PromptTokenCount: 100, CandidatesTokenCount: 50, TotalTokenCount: 150,
+	}, true, 0, "")
+	for range 3 {
+		state.RecordCompletionWithSource(config.SourceAntigravity, "gemini-4-neon", 200, stats.UsageMetadata{
+			PromptTokenCount: 1000, CachedContentTokenCount: 800, CandidatesTokenCount: 200, TotalTokenCount: 1200,
+		}, true, 0, "")
+	}
+
+	var proxyBuf bytes.Buffer
+	NewPlainLogger(&proxyBuf).LogForSource(state, testCatalog(), config.SourceProxy, "gemini-4-neon", 200)
+	proxyLine := proxyBuf.String()
+	if !strings.Contains(proxyLine, "1/1000 RPM") || !strings.Contains(proxyLine, "RPD: 1/") {
+		t.Errorf("expected proxy plain line to reflect proxy-only 1 RPM / 1 RPD, got: %q", proxyLine)
+	}
+	if strings.Contains(proxyLine, "[antigravity]") {
+		t.Errorf("unexpected [antigravity] tag in proxy plain line: %q", proxyLine)
+	}
+
+	var agyBuf bytes.Buffer
+	NewPlainLogger(&agyBuf).LogForSource(state, testCatalog(), config.SourceAntigravity, "gemini-4-neon", 200)
+	agyLine := strings.TrimRight(agyBuf.String(), "\n")
+	if !strings.Contains(agyLine, "[antigravity]") || !strings.Contains(agyLine, "sub pool") || !strings.Contains(agyLine, "5h 3t") {
+		t.Errorf("expected antigravity plain line with [antigravity], 5h 3t, sub pool, got: %q", agyLine)
+	}
+	if strings.Contains(agyLine, "RPM") || strings.Contains(agyLine, "HTTP 200") {
+		t.Errorf("expected antigravity plain line not to emit AI Studio RPM/HTTP fields, got: %q", agyLine)
+	}
+	if w := VisibleWidth(agyLine); w > 80 {
+		t.Errorf("expected antigravity plain line <= 80 cols, got %d: %q", w, agyLine)
+	}
+}

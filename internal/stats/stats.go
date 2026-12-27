@@ -125,28 +125,29 @@ type ModelStats struct {
 // Synchronization is encapsulated internally via mu; callers read immutable snapshots via
 // Snapshot or DashboardView rather than locking the struct directly.
 type GatewayState struct {
-	mu                   sync.RWMutex
-	Models               map[string]*ModelStats
-	ProxyModels          map[string]*ModelStats
-	AntigravityModels    map[string]*ModelStats
-	Total2xx             int
-	Total4xx             int
-	Total429             int
-	Total5xx             int
-	Last429Time          time.Time
-	Last429RetryIn       time.Duration
-	LastClientError      string
-	LastClientTime       time.Time
-	StartTime            time.Time
-	CurrentProfile       string
-	TargetHost           string
-	Sources              []string
-	HasDeprecatedModels  bool
-	DeprecatedModels     []string
-	BaselineMajorVersion int
-	OnCompletion         func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
-	OnUsageLog           func(entry UsageLogEntry)
-	OnClear              func()
+	mu                     sync.RWMutex
+	Models                 map[string]*ModelStats
+	ProxyModels            map[string]*ModelStats
+	AntigravityModels      map[string]*ModelStats
+	Total2xx               int
+	Total4xx               int
+	Total429               int
+	Total5xx               int
+	Last429Time            time.Time
+	Last429RetryIn         time.Duration
+	LastClientError        string
+	LastClientTime         time.Time
+	StartTime              time.Time
+	CurrentProfile         string
+	TargetHost             string
+	Sources                []string
+	HasDeprecatedModels    bool
+	DeprecatedModels       []string
+	BaselineMajorVersion   int
+	OnCompletion           func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
+	OnCompletionWithSource func(source, modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
+	OnUsageLog             func(entry UsageLogEntry)
+	OnClear                func()
 
 	nowFn              func() time.Time
 	catalog            PricingAndDeprecationCatalog
@@ -263,6 +264,7 @@ type StatusCounters struct {
 
 // SourceSummary aggregates strictly numeric telemetry for a single source ("proxy" or "antigravity").
 type SourceSummary struct {
+	BillingModel        string                   `json:"billing_model,omitempty"`
 	TotalRequests       int                      `json:"total_requests"`
 	TotalTokens         int                      `json:"total_tokens"`
 	PromptTokens        int                      `json:"prompt_tokens"`
@@ -489,19 +491,66 @@ func (s *GatewayState) HasAntigravityActivity() bool {
 	return len(s.AntigravityModels) > 0 || len(s.antigravityBuckets) > 0
 }
 
-// ModelMetrics returns the current RPM, TPM, RPD, and active profile for modelName.
+// ModelMetrics returns the current AI Studio proxy RPM, TPM, RPD, and active profile for modelName.
+// Falls back to legacy s.Models only when neither ProxyModels nor Antigravity telemetry is populated.
 func (s *GatewayState) ModelMetrics(modelName string) (rpm, tpm, rpd int, profile string, ok bool) {
+	return s.ModelMetricsForSource(config.SourceProxy, modelName)
+}
+
+// ModelMetricsForSource returns the current RPM, TPM, RPD, and active profile for modelName
+// strictly within the specified telemetry source ("proxy" or "antigravity").
+func (s *GatewayState) ModelMetricsForSource(source, modelName string) (rpm, tpm, rpd int, profile string, ok bool) {
 	normModel := config.NormalizeModelID(modelName)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	profile = s.CurrentProfile
-	if m := s.Models[normModel]; m != nil {
+
+	var models map[string]*ModelStats
+	if source == config.SourceAntigravity {
+		models = s.AntigravityModels
+	} else {
+		models = s.ProxyModels
+		if len(models) == 0 && len(s.AntigravityModels) == 0 && len(s.antigravityBuckets) == 0 {
+			models = s.Models
+		}
+	}
+
+	if m := models[normModel]; m != nil {
 		return m.RPM, m.TPM, m.RPD, profile, true
 	}
-	if m := s.Models[modelName]; m != nil {
+	if m := models[modelName]; m != nil {
 		return m.RPM, m.TPM, m.RPD, profile, true
 	}
 	return 0, 0, 0, profile, false
+}
+
+// AntigravityModelSummary returns the 5h turns, 5h tokens, and tokens/min burn rate
+// for a model within the Antigravity subscription pool.
+func (s *GatewayState) AntigravityModelSummary(modelName string, now time.Time) (turns5h, tokens5h, burnPerMin int, ok bool) {
+	normModel := config.NormalizeModelID(modelName)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if now.IsZero() {
+		now = s.nowLocked()
+	}
+	views, _, _, _ := s.buildAntigravityModelViewsLocked(now)
+	for _, mv := range views {
+		if mv.Name == normModel || mv.Name == modelName {
+			tok := mv.Window5hTokens
+			turns := mv.Window5hTurns
+			if tok == 0 && turns == 0 {
+				tok = mv.Window7dTokens
+				turns = mv.Window7dTurns
+			}
+			burn := mv.TPM
+			if burn == 0 && tok > 0 {
+				burn = max(1, tok/300)
+			}
+			return turns, tok, burn, true
+		}
+	}
+	return 0, 0, 0, false
 }
 
 func (s *GatewayState) ensureConfigDeprecatedCapturedLocked() {
@@ -759,6 +808,7 @@ func isInaccessibleOrRetiredStatus(statusCode int, zeroQuota bool) bool {
 // attributed to source (e.g. "proxy" or "antigravity") and emits OnCompletion / OnUsageLog hooks outside the mutex.
 func (s *GatewayState) RecordCompletionWithSource(source, modelName string, statusCode int, usage UsageMetadata, hasUsage bool, retryIn time.Duration, clientErr string) {
 	var onComplete func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
+	var onCompleteWithSource func(source, modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
 	var onUsageLog func(entry UsageLogEntry)
 
 	cleanSource := terminal.SanitizeTerminalString(source)
@@ -858,11 +908,15 @@ func (s *GatewayState) RecordCompletionWithSource(source, modelName string, stat
 	}
 
 	onComplete = s.OnCompletion
+	onCompleteWithSource = s.OnCompletionWithSource
 	onUsageLog = s.OnUsageLog
 	s.mu.Unlock()
 
 	if onUsageLog != nil {
 		onUsageLog(logEntry)
+	}
+	if onCompleteWithSource != nil {
+		onCompleteWithSource(cleanSource, cleanModel, statusCode, usage, hasUsage)
 	}
 	if onComplete != nil {
 		onComplete(cleanModel, statusCode, usage, hasUsage)
@@ -1386,6 +1440,11 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 		}
 	}
 
+	proxySource := s.ProxyModels
+	if len(proxySource) == 0 && len(s.AntigravityModels) == 0 && len(s.antigravityBuckets) == 0 {
+		proxySource = s.Models
+	}
+
 	snap := StatusSnapshot{
 		Version:       version,
 		Port:          port,
@@ -1398,7 +1457,7 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 			Total429: s.Total429,
 			Total5xx: s.Total5xx,
 		},
-		Models:              make(map[string]ModelSnapshot, len(s.Models)),
+		Models:              make(map[string]ModelSnapshot, len(proxySource)),
 		HasDeprecatedModels: s.HasDeprecatedModels,
 		DeprecatedModels:    depCopy,
 		LastClientErr:       s.LastClientError,
@@ -1406,7 +1465,7 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 	}
 
 	cat := s.catalogLocked()
-	for _, mv := range cloneModelViews(s.Models, s.CurrentProfile, cat) {
+	for _, mv := range cloneModelViews(proxySource, s.CurrentProfile, cat) {
 		snap.TotalRequests += mv.TotalReqs
 		snap.TotalTokens += mv.TotalTokens
 		snap.PromptTokens += mv.PromptTokens
@@ -1450,10 +1509,24 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 	if len(s.ProxyModels) > 0 || len(s.AntigravityModels) > 0 || len(s.antigravityBuckets) > 0 {
 		snap.SourcesBreakdown = make(map[string]SourceSummary, 2)
 		if len(s.ProxyModels) > 0 {
-			snap.SourcesBreakdown[config.SourceProxy] = buildSourceSummary(s.ProxyModels, s.CurrentProfile, cat)
+			proxySummary := buildSourceSummary(s.ProxyModels, s.CurrentProfile, cat)
+			proxySummary.BillingModel = "api"
+			snap.SourcesBreakdown[config.SourceProxy] = proxySummary
 		}
 		if len(s.AntigravityModels) > 0 || len(s.antigravityBuckets) > 0 {
 			agySummary := buildSourceSummary(s.AntigravityModels, s.CurrentProfile, cat)
+			agySummary.BillingModel = "subscription"
+			agySummary.EstimatedCostUSD = 0
+			agySummary.CacheSavedUSD = 0
+			agySummary.Spend10mUSD = 0
+			agySummary.CostPerHourUSD = 0
+			for name, ms := range agySummary.Models {
+				ms.EstimatedCostUSD = 0
+				ms.CacheSavedUSD = 0
+				ms.Spend10mUSD = 0
+				ms.CostPerHourUSD = 0
+				agySummary.Models[name] = ms
+			}
 			agyViews, anchored, nextReset, rolloff5h := s.buildAntigravityModelViewsLocked(now)
 			for _, mv := range agyViews {
 				agySummary.Window5hTurns += mv.Window5hTurns
