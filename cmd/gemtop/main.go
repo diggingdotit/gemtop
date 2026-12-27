@@ -48,6 +48,7 @@ type cliFlags struct {
 	usageLog         string
 	watchAntigravity bool
 	agyUsageInterval int
+	initConfig       bool
 	version          bool
 	help             bool
 }
@@ -65,6 +66,8 @@ func registerFlags(fs *flag.FlagSet, opts *cliFlags) {
 
 	fs.BoolVar(&opts.help, "help", false, "Show this help message and exit")
 	fs.BoolVar(&opts.help, "h", false, "Shorthand for --help")
+
+	fs.BoolVar(&opts.initConfig, "init-config", false, "Write default configuration JSON to --config path (0600, refuses to overwrite) and exit")
 
 	fs.BoolVar(&opts.plain, "plain", false, "Non-interactive accessible plain stream log mode")
 	fs.BoolVar(&opts.plain, "l", false, "Shorthand for --plain")
@@ -138,6 +141,8 @@ func printUsage(w io.Writer) {
         Path to legacy custom profiles JSON (optional) (default "~/.gemtop-profiles.json")
   -h, --help
         Show this help message and exit
+      --init-config
+        Write default configuration JSON to --config path (0600, refuses to overwrite) and exit
   -l, --plain
         Non-interactive accessible plain stream log mode
   -n, --no-color
@@ -231,6 +236,14 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 		_, _ = fmt.Fprintf(stdout, "gemtop v%s\n", config.AppVersion)
 		return nil
 	}
+	if opts.initConfig {
+		createdPath, initErr := config.InitDefaultConfig(opts.configFile)
+		if initErr != nil {
+			return initErr
+		}
+		_, _ = fmt.Fprintf(stdout, "Created default config at %s (0600)\n", createdPath)
+		return nil
+	}
 
 	// Section 6: NO_COLOR Compliance.
 	renderer := tui.NewRenderer(os.Getenv("NO_COLOR") == "" && !opts.noColor)
@@ -242,9 +255,10 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 	}
 
 	// Load unified hybrid configuration (Embedded Defaults + ~/.gemtop.json overlay).
+	var cfgWarning string
 	catalog, cfgErr := config.LoadCatalog(opts.configFile)
 	if cfgErr != nil {
-		log.Printf("Warning: failed to load config: %v", cfgErr)
+		cfgWarning = terminal.SanitizeTerminalString(cfgErr.Error())
 		catalog = config.NewDefaultCatalog()
 	}
 	cfg := catalog.AppConfig()
@@ -262,6 +276,9 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 		if fi, statErr := f.Stat(); statErr == nil && (fi.Mode()&os.ModeCharDevice) != 0 {
 			isTerminal = true
 		}
+	}
+	if cfgWarning != "" && (opts.plain || !isTerminal) {
+		_, _ = fmt.Fprintf(stderr, "Warning: failed to load config (using defaults): %s\n", cfgWarning)
 	}
 
 	ctx, cancel := context.WithCancel(parentCtx)
@@ -325,6 +342,12 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 	gatewayState := stats.NewGatewayState(activeProfile, driftDetected, driftLegacyModels, driftBaselineMajor)
 	gatewayState.SetCatalog(catalog)
 	gatewayState.SetTargetHost(targetURL.Host)
+	if cfgWarning != "" {
+		gatewayState.SetConfigWarning(cfgWarning)
+	}
+	if cfg.Spend10mWarnUSD > 0 {
+		gatewayState.SetSpend10mWarnUSD(cfg.Spend10mWarnUSD)
+	}
 
 	if cfg.AntigravityWeekStart != "" {
 		anchor, anchorErr := config.ParseAntigravityWeekStart(cfg.AntigravityWeekStart)

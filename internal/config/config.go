@@ -42,7 +42,7 @@ const (
 const (
 	URLAIStudioPortal        = "https://aistudio.google.com/app/apikey"
 	URLCloudQuotas           = "https://console.cloud.google.com/iam-admin/quotas"
-	URLGeminiPricing         = "https://ai.google.dev/pricing"
+	URLGeminiPricing         = "https://aistudio.google.com/docs/pricing"
 	URLGeminiModelsDoc       = "https://ai.google.dev/gemini-api/docs/models.md.txt"
 	URLGeminiDeprecationsDoc = "https://ai.google.dev/gemini-api/docs/deprecations.md.txt"
 	URLGeminiPricingDoc      = "https://ai.google.dev/gemini-api/docs/pricing.md.txt"
@@ -83,6 +83,7 @@ type AppConfig struct {
 	AntigravityWeekStart        string                  `json:"antigravity_week_start,omitempty"`
 	AntigravityUsagePollSeconds *int                    `json:"antigravity_usage_poll_seconds,omitempty"`
 	UsageLog                    string                  `json:"usage_log,omitempty"`
+	Spend10mWarnUSD             float64                 `json:"spend_10m_warn_usd,omitempty"`
 	AllowedHosts                []string                `json:"allowed_hosts,omitempty"`
 	Pricing                     map[string]ModelPricing `json:"pricing,omitempty"`
 	Profiles                    map[string]Profile      `json:"profiles,omitempty"`

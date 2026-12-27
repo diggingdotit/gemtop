@@ -157,6 +157,8 @@ type GatewayState struct {
 	configDeprecated   []string
 	configCaptured     bool
 	liveDeprecated     map[string]bool
+	configWarning      string
+	spend10mWarnUSD    float64
 }
 
 // PricingAndDeprecationCatalog provides model deprecation and USD pricing lookups
@@ -227,8 +229,10 @@ type DashboardSnapshot struct {
 	Antigravity5hRolloff time.Time
 	TodaySpendUSD        float64
 	Spend10mUSD          float64
+	Spend10mWarnUSD      float64
 	CacheSavedUSD        float64
 	CostPerHourUSD       float64
+	ConfigWarning        string
 }
 
 // ModelSnapshot represents a JSON-serializable telemetry snapshot for a single model.
@@ -300,6 +304,8 @@ type StatusSnapshot struct {
 	EstimatedCostUSD     float64                   `json:"estimated_cost_usd"`
 	CacheSavedUSD        float64                   `json:"cache_saved_usd"`
 	Spend10mUSD          float64                   `json:"spend_10m_usd"`
+	Spend10mWarnUSD      float64                   `json:"spend_10m_warn_usd,omitempty"`
+	Spend10mWarnExceeded bool                      `json:"spend_10m_warn_exceeded,omitempty"`
 	CostPerHourUSD       float64                   `json:"cost_per_hour_usd"`
 	StatusCounts         StatusCounters            `json:"status_counts"`
 	Models               map[string]ModelSnapshot  `json:"models"`
@@ -311,6 +317,7 @@ type StatusSnapshot struct {
 	AntigravityNextReset time.Time                 `json:"antigravity_next_reset,omitempty"`
 	Antigravity5hRolloff time.Time                 `json:"antigravity_5h_rolloff,omitempty"`
 	LastClientErr        string                    `json:"last_client_error,omitempty"`
+	ConfigWarning        string                    `json:"config_warning,omitempty"`
 	Last429RetryIn       int64                     `json:"last_429_retry_seconds,omitempty"`
 }
 
@@ -1361,9 +1368,29 @@ func (s *GatewayState) DashboardView(now time.Time) DashboardSnapshot {
 		Antigravity5hRolloff: rolloff5h,
 		TodaySpendUSD:        todaySpend,
 		Spend10mUSD:          spend10m,
+		Spend10mWarnUSD:      s.spend10mWarnUSD,
 		CacheSavedUSD:        cacheSaved,
 		CostPerHourUSD:       costPerHr,
+		ConfigWarning:        s.configWarning,
 	}
+}
+
+// SetConfigWarning records a sanitized single-line startup/config warning for TUI and status exposure.
+func (s *GatewayState) SetConfigWarning(msg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.configWarning = strings.TrimSpace(terminal.SanitizeTerminalString(msg))
+}
+
+// SetSpend10mWarnUSD sets the optional rolling 10-minute USD spend alert threshold (<= 0 disables).
+func (s *GatewayState) SetSpend10mWarnUSD(usd float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if usd <= 0 || math.IsNaN(usd) || math.IsInf(usd, 0) {
+		s.spend10mWarnUSD = 0
+		return
+	}
+	s.spend10mWarnUSD = usd
 }
 
 func buildSourceSummary(models map[string]*ModelStats, activeProfile string, cat PricingAndDeprecationCatalog) SourceSummary {
@@ -1461,6 +1488,8 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 		HasDeprecatedModels: s.HasDeprecatedModels,
 		DeprecatedModels:    depCopy,
 		LastClientErr:       s.LastClientError,
+		ConfigWarning:       s.configWarning,
+		Spend10mWarnUSD:     s.spend10mWarnUSD,
 		Last429RetryIn:      retryRemainingSec,
 	}
 
@@ -1499,6 +1528,10 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 			RPD:                 mv.RPD,
 			ChurnPercent:        mv.ChurnPercent,
 		}
+	}
+
+	if snap.Spend10mWarnUSD > 0 && !strings.EqualFold(strings.TrimSpace(s.CurrentProfile), "free") && snap.Spend10mUSD >= snap.Spend10mWarnUSD {
+		snap.Spend10mWarnExceeded = true
 	}
 
 	if s.antigravityQuotas.Available || s.antigravityQuotas.Reason != "" || !s.antigravityQuotas.UpdatedAt.IsZero() {

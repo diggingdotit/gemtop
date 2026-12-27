@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -387,6 +388,66 @@ func TestEnsureSecureConfigPermissions(t *testing.T) {
 	}
 	if infoAfter.Mode().Perm() != 0600 {
 		t.Errorf("expected permissions to be tightened to 0600, got: %04o", infoAfter.Mode().Perm())
+	}
+}
+
+func TestSpend10mWarnUSDConfigMerge(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "gemtop.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"spend_10m_warn_usd": 8.5}`), 0600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cat, err := LoadCatalog(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadCatalog: %v", err)
+	}
+	if got := cat.AppConfig().Spend10mWarnUSD; got != 8.5 {
+		t.Fatalf("Spend10mWarnUSD = %v; want 8.5", got)
+	}
+
+	// Negative thresholds must be ignored (treated as disabled = 0).
+	negPath := filepath.Join(dir, "neg.json")
+	if err := os.WriteFile(negPath, []byte(`{"spend_10m_warn_usd": -5}`), 0600); err != nil {
+		t.Fatalf("write neg config: %v", err)
+	}
+	catNeg, err := LoadCatalog(negPath)
+	if err != nil {
+		t.Fatalf("LoadCatalog neg: %v", err)
+	}
+	if got := catNeg.AppConfig().Spend10mWarnUSD; got != 0 {
+		t.Fatalf("negative Spend10mWarnUSD = %v; want 0", got)
+	}
+}
+
+func TestInitDefaultConfig(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "gemtop.json")
+
+	created, err := InitDefaultConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("InitDefaultConfig first call: %v", err)
+	}
+	if created != cfgPath {
+		t.Fatalf("created path = %q; want %q", created, cfgPath)
+	}
+	info, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatalf("stat created config: %v", err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("created perm = %04o; want 0600", info.Mode().Perm())
+	}
+
+	// Generated config must parse cleanly via LoadCatalog.
+	if _, err := LoadCatalog(cfgPath); err != nil {
+		t.Fatalf("LoadCatalog on initialized config failed: %v", err)
+	}
+
+	// Second call must refuse to overwrite.
+	if _, err := InitDefaultConfig(cfgPath); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("expected os.ErrExist on second InitDefaultConfig, got %v", err)
 	}
 }
 

@@ -49,11 +49,20 @@ func RenderEmptyState(snap stats.DashboardSnapshot, catalog QuotaCatalog, port i
 	writeLine(&buf, MakeBoxBottom())
 	writeLine(&buf, " 👋 Ready for traffic! No requests received yet.")
 
-	if hasDeprecated {
+	cfgWarn := terminal.SanitizeTerminalString(snap.ConfigWarning)
+	switch {
+	case cfgWarn != "" && hasDeprecated:
+		summary := formatDeprecatedModelsSummary(depModels, cat)
+		writeLine(&buf, TruncateVisible(" ⚠️  Config error (using defaults): "+cfgWarn, BoxOuterWidth))
+		writeLine(&buf, TruncateVisible(" ⚠️  Deprecated/legacy models: "+summary, BoxOuterWidth))
+	case cfgWarn != "":
+		writeLine(&buf, TruncateVisible(" ⚠️  Config error (using defaults): "+cfgWarn, BoxOuterWidth))
+		writeLine(&buf, "    Fix ~/.gemtop.json or run gemtop --init-config for a fresh template.")
+	case hasDeprecated:
 		summary := formatDeprecatedModelsSummary(depModels, cat)
 		writeLine(&buf, TruncateVisible(" ⚠️  Deprecated/legacy models configured: "+summary, BoxOuterWidth))
 		writeLine(&buf, "    Update config or overrides to use active Gemini models.")
-	} else {
+	default:
 		buf.WriteByte('\n')
 	}
 	buf.WriteByte('\n')
@@ -409,11 +418,16 @@ func (r *Renderer) renderAntigravitySection(buf *strings.Builder, snap stats.Das
 	}
 }
 
-func renderHealthAndFooter(buf *strings.Builder, snap stats.DashboardSnapshot, catalog QuotaCatalog, expandHealth bool, now time.Time) {
+func (r *Renderer) renderHealthAndFooter(buf *strings.Builder, snap stats.DashboardSnapshot, catalog QuotaCatalog, expandHealth bool, now time.Time) {
 	writeLine(buf, sectionDivider)
 	cleanErr := terminal.SanitizeTerminalString(snap.LastClientError)
+	cfgWarn := terminal.SanitizeTerminalString(snap.ConfigWarning)
 	retrySec := computeRetryRemaining(snap, now)
+	spend10mWarn := snap.Spend10mWarnUSD > 0 && !strings.EqualFold(strings.TrimSpace(snap.Profile), "free") && snap.Spend10mUSD >= snap.Spend10mWarnUSD
 	spend10m := FormatUSD(snap.Spend10mUSD)
+	if spend10mWarn {
+		spend10m = r.ansi("\033[1;33m") + spend10m + " [WARN]" + r.ansi("\033[0m")
+	}
 	savedUSD := FormatUSD(snap.CacheSavedUSD)
 
 	if expandHealth {
@@ -425,6 +439,10 @@ func renderHealthAndFooter(buf *strings.Builder, snap stats.DashboardSnapshot, c
 				retryStr = fmt.Sprintf("(%ds) ", retrySec)
 			}
 			writeLine(buf, TruncateVisible(" 🛑 429 Throttle: "+retryStr+"│ "+config.URLCloudQuotas, BoxOuterWidth))
+		} else if cfgWarn != "" {
+			writeLine(buf, TruncateVisible(" ⚠️ Config (using defaults): "+cfgWarn, BoxOuterWidth))
+		} else if spend10mWarn {
+			writeLine(buf, TruncateVisible(fmt.Sprintf(" ⚠️ 10m Spend %s exceeded threshold %s", FormatUSD(snap.Spend10mUSD), FormatUSD(snap.Spend10mWarnUSD)), BoxOuterWidth))
 		} else if snap.HasDeprecatedModels {
 			writeLine(buf, TruncateVisible(" ⚠️ Deprecated models: "+formatDeprecatedModelsSummary(snap.DeprecatedModels, catalog), BoxOuterWidth))
 		} else if cleanErr != "" {
@@ -438,6 +456,9 @@ func renderHealthAndFooter(buf *strings.Builder, snap stats.DashboardSnapshot, c
 		case snap.Total429 > 0 && retrySec > 0 && !snap.Last429Time.IsZero() && now.Sub(snap.Last429Time) < 5*time.Minute:
 			healthLine = fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 (Retry %ds) │ 10m Spend: %s",
 				snap.Total2xx, snap.Total4xx, snap.Total429, retrySec, spend10m)
+		case cfgWarn != "":
+			healthLine = fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ 10m: %s │ ⚠️ Config: %s",
+				snap.Total2xx, snap.Total4xx, snap.Total429, spend10m, cfgWarn)
 		case snap.HasDeprecatedModels:
 			depSummary := formatDeprecatedModelsSummary(snap.DeprecatedModels, catalog)
 			healthLine = fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ ⚠️ Deprec: %s │ 10m: %s",
@@ -506,7 +527,8 @@ func (r *Renderer) RenderActiveDashboard(snap stats.DashboardSnapshot, view View
 		agyPoolLines = 1
 	}
 
-	hasHealthAlert := throttled || snap.HasDeprecatedModels || strings.TrimSpace(snap.LastClientError) != ""
+	spend10mWarn := snap.Spend10mWarnUSD > 0 && !strings.EqualFold(strings.TrimSpace(snap.Profile), "free") && snap.Spend10mUSD >= snap.Spend10mWarnUSD
+	hasHealthAlert := throttled || snap.HasDeprecatedModels || strings.TrimSpace(snap.LastClientError) != "" || strings.TrimSpace(snap.ConfigWarning) != "" || spend10mWarn
 	budget := computeLayoutBudget(h, view.Density, len(proxyOrdered), len(agyOrdered), agyPoolLines, hasHealthAlert)
 
 	proxyOverflows := len(proxyOrdered) > budget.proxyRows
@@ -517,7 +539,7 @@ func (r *Renderer) RenderActiveDashboard(snap stats.DashboardSnapshot, view View
 	r.renderAIStudioSection(&buf, snap, proxyOrdered, cat, pName, port, budget, view.AIStudioScroll, view.FocusSection == SectionAIStudio, showFocusMarker, now)
 	writeLine(&buf, sectionDivider)
 	r.renderAntigravitySection(&buf, snap, agyOrdered, cat, budget, view.AntigravityScroll, view.FocusSection == SectionAntigravity, showFocusMarker, now)
-	renderHealthAndFooter(&buf, snap, cat, budget.expandHealth, now)
+	r.renderHealthAndFooter(&buf, snap, cat, budget.expandHealth, now)
 
 	res := buf.String()
 	lines := strings.Split(res, "\n")

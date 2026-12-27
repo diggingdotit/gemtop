@@ -49,6 +49,47 @@ func TestSlidingWindowAndChurn(t *testing.T) {
 	}
 }
 
+func TestConfigWarningAndSpend10mWarnThreshold(t *testing.T) {
+	now := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	state := NewGatewayState("paid", false, nil, 4)
+	state.nowFn = func() time.Time { return now }
+	state.SetConfigWarning("invalid JSON\x1b[31m in ~/.gemtop.json\n")
+	state.SetSpend10mWarnUSD(1.0)
+
+	// Record 1M prompt tokens on gemini-4-neon ($3.00 / 1M -> $3.00 > $1.00 threshold).
+	state.RecordCompletionWithSource(config.SourceProxy, "gemini-4-neon", 200, UsageMetadata{
+		PromptTokenCount: 1_000_000,
+		TotalTokenCount:  1_000_000,
+	}, true, 0, "")
+	state.RecalculateWindows(now)
+
+	dv := state.DashboardView(now)
+	if strings.Contains(dv.ConfigWarning, "\x1b") || strings.Contains(dv.ConfigWarning, "\n") {
+		t.Fatalf("ConfigWarning not sanitized: %q", dv.ConfigWarning)
+	}
+	if !strings.Contains(dv.ConfigWarning, "invalid JSON") {
+		t.Fatalf("ConfigWarning = %q; want substring %q", dv.ConfigWarning, "invalid JSON")
+	}
+	if dv.Spend10mWarnUSD != 1.0 {
+		t.Fatalf("DashboardView Spend10mWarnUSD = %v; want 1.0", dv.Spend10mWarnUSD)
+	}
+
+	ss := state.Snapshot(now, "1.20261227.2", 8080)
+	if !ss.Spend10mWarnExceeded {
+		t.Fatalf("expected Spend10mWarnExceeded=true when spend=%.2f >= warn=%.2f", ss.Spend10mUSD, ss.Spend10mWarnUSD)
+	}
+	if ss.ConfigWarning == "" {
+		t.Fatal("expected ConfigWarning in StatusSnapshot")
+	}
+
+	// On free profile, spend warning must never fire.
+	state.CurrentProfile = "free"
+	ssFree := state.Snapshot(now, "1.20261227.2", 8080)
+	if ssFree.Spend10mWarnExceeded {
+		t.Fatal("expected Spend10mWarnExceeded=false on free profile")
+	}
+}
+
 func TestAtomicDiskSaveAndLoad(t *testing.T) {
 	tmpDir := t.TempDir()
 	stateFile := filepath.Join(tmpDir, ".gemtop-state.json")

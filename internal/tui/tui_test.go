@@ -37,6 +37,75 @@ func TestStatusBadgeFormatting(t *testing.T) {
 	}
 }
 
+func TestConfigWarningAndSpend10mAlertRendering(t *testing.T) {
+	now := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	cat := testCatalog()
+
+	// 1. Empty state with ConfigWarning fits within 24 lines and 76 visible cols.
+	emptySnap := stats.DashboardSnapshot{
+		Profile:       "paid",
+		TargetHost:    "generativelanguage.googleapis.com",
+		ConfigWarning: "invalid JSON in ~/.gemtop.json: unexpected end of JSON input",
+	}
+	emptyOut := RenderEmptyState(emptySnap, cat, 8080)
+	if !strings.Contains(emptyOut, "Config error (using defaults):") {
+		t.Fatalf("expected config warning in EmptyState:\n%s", emptyOut)
+	}
+	emptyLines := strings.Split(emptyOut, "\n")
+	if len(emptyLines) > MinTermRows {
+		t.Fatalf("EmptyState with ConfigWarning has %d lines; want <= %d", len(emptyLines), MinTermRows)
+	}
+	for i, line := range emptyLines {
+		if w := VisibleWidth(line); w > BoxOuterWidth {
+			t.Fatalf("EmptyState line %d width = %d > %d: %q", i+1, w, BoxOuterWidth, line)
+		}
+	}
+
+	// 2. Active dashboard highlights 10m Spend with [WARN] when >= Spend10mWarnUSD (paid only).
+	activeSnap := stats.DashboardSnapshot{
+		Profile:         "paid",
+		TargetHost:      "generativelanguage.googleapis.com",
+		StartTime:       now.Add(-5 * time.Minute),
+		Total2xx:        4,
+		TodaySpendUSD:   9.50,
+		Spend10mUSD:     8.50,
+		Spend10mWarnUSD: 8.00,
+		ProxyModels: []stats.ModelView{{
+			Name:        "gemini-4-neon",
+			RPM:         2,
+			TPM:         10000,
+			RPD:         4,
+			SpendUSD:    9.50,
+			Spend10mUSD: 8.50,
+		}},
+	}
+	view := NewViewState(config.SortByTokens).Snapshot()
+	mono := NewRenderer(false)
+	outMono := mono.RenderActiveDashboard(activeSnap, view, cat, 8080, 34, now)
+	if !strings.Contains(outMono, "$8.50 [WARN]") {
+		t.Fatalf("expected '$8.50 [WARN]' in mono active dashboard:\n%s", outMono)
+	}
+	if !strings.Contains(outMono, "exceeded threshold $8.00") {
+		t.Fatalf("expected expanded 10m spend threshold alert on 34-row terminal:\n%s", outMono)
+	}
+
+	// Free profile must not show 10m Spend [WARN].
+	freeSnap := activeSnap
+	freeSnap.Profile = "free"
+	outFree := mono.RenderActiveDashboard(freeSnap, view, cat, 8080, 34, now)
+	if strings.Contains(outFree, "[WARN]") {
+		t.Fatalf("did not expect 10m Spend [WARN] on free profile:\n%s", outFree)
+	}
+
+	// ConfigWarning must appear on compact 24-row active dashboard too.
+	warnSnap := activeSnap
+	warnSnap.ConfigWarning = "invalid JSON in ~/.gemtop.json"
+	outWarn24 := mono.RenderActiveDashboard(warnSnap, view, cat, 8080, 24, now)
+	if !strings.Contains(outWarn24, "Config:") {
+		t.Fatalf("expected Config warning in 24-row active dashboard:\n%s", outWarn24)
+	}
+}
+
 func TestSparklineGeneration(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	samples := []stats.RequestSample{

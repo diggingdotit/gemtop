@@ -38,7 +38,7 @@ The codebase must pass `go vet ./...`, `staticcheck ./...`, and `gopls` with **z
 1. **Loop Break Semantics (`SA4011`):** In Go, a bare `break` statement inside a `switch` branch only exits the `switch`, not an enclosing `for` loop. When parsing JSON or streaming tokens inside a loop, labeled breaks (`break scanLoop`) must be used to terminate the loop immediately upon completion.
 2. **Zero-Allocation String Assembly (`writestring`):** `strings.Builder` is designed specifically to eliminate temporary heap allocations. Concatenating strings via `+` in `WriteString(expr + "\n")` forces a temporary heap allocation. All multi-line construction must use `writeLine(b *strings.Builder, s string)` or `b.WriteByte('\n')` to ensure zero allocations.
 3. **Explicit Parameter Discarding (`unusedparams`):** Signatures satisfying callbacks or interfaces where certain parameters are intentionally disregarded (such as accessible screen-reader logging) must declare those parameters with blank identifiers (`_ UsageMetadata, _ bool`).
-4. **Automated Security Gates (`.github/workflows/security.yml`):** Every push/PR to `main` and `development` plus a weekly Monday 06:00 UTC schedule runs `govulncheck ./...` (reachable Go stdlib CVEs), `gosec ./...` (Go SAST with audited inline `// #nosec` justifications for `G103`, `G304`, and `G117`), and `gitleaks detect --source . --redact --verbose` (full-history secret scanning, with `.gitleaksignore` restricted to 3 audited historical dummy test-fixture fingerprints). All third-party GitHub Actions across `ci.yml`, `release.yml`, and `security.yml` are pinned to full 40-character commit SHAs.
+4. **Automated Security Gates (`.github/workflows/security.yml`):** Every push/PR to `main` and `development` plus a weekly Monday 06:00 UTC schedule runs `govulncheck ./...` (reachable Go stdlib CVEs), `gosec ./...` (Go SAST with audited inline `// #nosec` justifications for `G103` and `G117`), and `gitleaks detect --source . --redact --verbose` (full-history secret scanning, with `.gitleaksignore` restricted to 3 audited historical dummy test-fixture fingerprints). All third-party GitHub Actions across all workflows are pinned to full 40-character commit SHAs.
 
 ### 1.2 Zero-Trust Local Proxy Security Architecture & Hybrid Configuration
 Local reverse proxies binding to loopback addresses (`localhost`) face distinct attack surfaces from browser sandboxes, local scripts, and terminal emulators:
@@ -242,6 +242,8 @@ type StatusSnapshot struct {
 	EstimatedCostUSD     float64                   `json:"estimated_cost_usd"`
 	CacheSavedUSD        float64                   `json:"cache_saved_usd"`
 	Spend10mUSD          float64                   `json:"spend_10m_usd"`
+	Spend10mWarnUSD      float64                   `json:"spend_10m_warn_usd,omitempty"`
+	Spend10mWarnExceeded bool                      `json:"spend_10m_warn_exceeded,omitempty"`
 	CostPerHourUSD       float64                   `json:"cost_per_hour_usd"`
 	StatusCounts         StatusCounters            `json:"status_counts"`
 	Models               map[string]ModelSnapshot  `json:"models"`
@@ -253,6 +255,7 @@ type StatusSnapshot struct {
 	AntigravityNextReset time.Time                 `json:"antigravity_next_reset,omitempty"`
 	Antigravity5hRolloff time.Time                 `json:"antigravity_5h_rolloff,omitempty"`
 	LastClientErr        string                    `json:"last_client_error,omitempty"`
+	ConfigWarning        string                    `json:"config_warning,omitempty"`
 	Last429RetryIn       int64                     `json:"last_429_retry_seconds,omitempty"`
 }
 ```
@@ -296,6 +299,7 @@ type AppConfig struct {
 	AntigravityWeekStart        string                  `json:"antigravity_week_start,omitempty"`
 	AntigravityUsagePollSeconds *int                    `json:"antigravity_usage_poll_seconds,omitempty"`
 	UsageLog                    string                  `json:"usage_log,omitempty"`
+	Spend10mWarnUSD             float64                 `json:"spend_10m_warn_usd,omitempty"`
 	AllowedHosts                []string                `json:"allowed_hosts,omitempty"`
 	Pricing                     map[string]ModelPricing `json:"pricing,omitempty"`
 	Profiles                    map[string]Profile      `json:"profiles,omitempty"`
@@ -346,6 +350,7 @@ type AppConfig struct {
 | `-c` | `--config` | `string` | `~/.gemtop.json` | Unified configuration JSON path |
 | `-f` | `--profiles-file` | `string` | `~/.gemtop-profiles.json` | Optional legacy custom profiles JSON path |
 | `-h` | `--help` | `bool` | `false` | Print grouped CLI usage and exit `0` |
+| — | `--init-config` | `bool` | `false` | Write default configuration JSON to `--config` path (`0600`, refuses to overwrite) and exit `0` |
 | `-l` | `--plain` | `bool` | `false` | Non-interactive accessible plain stream log mode |
 | `-n` | `--no-color` | `bool` | `false` | Strip ANSI colors (monochrome layout) |
 | `-o` | `--override` | `string` | `""` | Ad-hoc model quota override (`model:rpm=...,tpm=...,rpd=...`) |
@@ -437,6 +442,10 @@ type AppConfig struct {
         "churn_percent": 100
       }
     },
+    "sources_breakdown": {
+      "proxy": { "billing_model": "api", "total_requests": 1, "total_tokens": 60, "estimated_cost_usd": 0.000368, "models": {} },
+      "antigravity": { "billing_model": "subscription", "total_requests": 4, "total_tokens": 12400, "estimated_cost_usd": 0, "window_5h_turns": 4, "window_5h_tokens": 12400, "models": {} }
+    },
     "antigravity_quotas": {
       "available": true,
       "source": "agy /usage",
@@ -499,7 +508,8 @@ type AppConfig struct {
 * **Domain Unit Tests:** Decomposed 1-to-1 into focused domain test suites:
   * `antigravity/watcher_test.go` & `usage_poller_test.go`: Startup seek-to-end with `lastModel` tail seeding, incremental JSONL appends, `PLANNER_RESPONSE` + `CHECKPOINT` additive token accounting, oversized line bounds (`256 KB`), truncation rewind; plus `agy usage --output-format json` parsing, fallback classifications, `5s` clamping / `0` disable, and `-race` single-flight execution.
   * `config_test.go` & `doc_parser_test.go`: Hybrid defaults, user overlay & malformed JSON error surfacing, profile overrides, pricing rates & 4-way USD estimation (`EstimateTokenCostUSD`), poll interval resolution, generation-agnostic model drift/deprecation detection, public-docs Markdown validation, secure file permissions (`0600`), timeout configuration, port-namespaced state paths, and profile/top-level API keys.
-  * `proxy_test.go`: Model route extraction, usage metadata streaming parser, error message extraction, loopback/origin security, URL redaction, Go 1.22 `Rewrite` pipeline, and normalized loopback CORS headers (including `502` error responses).
+  * `fsutil/fsutil_test.go`: `os.OpenRoot`-confined atomic `0600` writes, exclusive `O_CREATE|O_EXCL|O_NOFOLLOW` config initialization, bounded regular-file reads, symlink/FIFO rejection, and `0600` permission tightening.
+  * `proxy_test.go`: Model route extraction (including native Gemini Interactions API `/v1*/interactions` JSON/SSE model & snake_case usage parsing), usage metadata streaming parser, error message extraction, loopback/origin security, URL redaction, Go 1.22 `Rewrite` pipeline, and normalized loopback CORS headers (including `502` error responses).
   * `stats_test.go` & `usage_log_test.go`: 60s sliding window rates, 5m churn tracking, 10m spend window, `free` profile `$0.00` spend + savings tracking, `ComputeModelRunway`, `SetAntigravityQuotas`, atomic disk persistence with `fsync`, previous-day slate pruning, `Reset()`, live `Snapshot()` generation, and append-only `0600` `UsageLogger` JSONL export (symlink/directory rejection, permission tightening, and `-race` concurrency).
   * `terminal_test.go`: C0/C1/Bidi injection shielding, `TIOCGWINSZ` terminal sizing, alternate screen restoration, panic hooks, `SIGWINCH` delivery.
   * `tui_test.go`: WCAG 2.1 status badge formatting, Unicode sparklines, pool progress bars, box visual geometry (76 columns across empty/help/quota/active views), adaptive 24/30/38-line single-screen layouts (`[v]` density cycling, `[s]` 3-way cost sort & `[Tab]` per-section focus), official `agy /usage` + fallback rendering, viewport scroll clamping & rendering, ANSI CSI/SS3 keypress & `Ctrl+L` decoding, and concurrent render/scroll/plain-log race safety.
@@ -521,10 +531,10 @@ type AppConfig struct {
 
 * [x] **Zero Dependencies:** Pure Go standard library (`CGO_ENABLED=0`).
 * [x] **Self-Contained & Portable:** Zero machine-local paths or hardcoded external tool paths in tracked files; runtime home paths resolve portably and developer hooks fall back cleanly to standard Go tooling.
-* [x] **Active Models Only:** Gemini 4 Hydrogen, Neon, Carbon.
+* [x] **Active Models Only:** Gemini 4 (Carbon, Neon, Hydrogen), Gemini Helium, and active Gemini 3.x / 2.5 Flash-Lite models.
 * [x] **Multi-Instance Isolation:** Port-namespaced state files.
 * [x] **POSIX Multi-Platform:** macOS and Linux support.
-* [x] **Domain Modularization:** Cohesive split into domain modules (`antigravity`, `config`, `proxy`, `stats`, `terminal`, `tui`, and `main`).
+* [x] **Domain Modularization:** Cohesive split into domain modules (`antigravity`, `config`, `fsutil`, `proxy`, `stats`, `terminal`, `tui`, and `main`).
 * [x] **Go 1.22 Proxy Modernization:** Modern `ProxyRequest.Rewrite` reverse proxy architecture.
 * [x] **Modular Test Suite:** 1-to-1 domain unit test suites, multi-package integration suite (`tests/integration_test.go`), and compiled-binary E2E suite (`tests/e2e_test.go`).
 * [x] **Standard Go Project Layout:** Segregated into `cmd/`, `internal/`, and `tests/`.

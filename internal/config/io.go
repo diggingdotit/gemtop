@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,25 @@ import (
 // DefaultConfigPath returns the expanded default ~/.gemtop.json path.
 func DefaultConfigPath() string {
 	return ExpandHome("~/.gemtop.json")
+}
+
+// InitDefaultConfig writes the embedded DefaultConfigJSON to path (or ~/.gemtop.json
+// when path is empty) with 0600 permissions using O_CREATE|O_EXCL|O_NOFOLLOW.
+// It refuses to overwrite any existing file or symlink at the target path.
+func InitDefaultConfig(path string) (string, error) {
+	filePath := DefaultConfigPath()
+	if strings.TrimSpace(path) != "" {
+		filePath = ExpandHome(path)
+	}
+
+	content := strings.TrimSpace(DefaultConfigJSON) + "\n"
+	if err := fsutil.WriteFileExclusive0600(filePath, []byte(content)); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return filePath, fmt.Errorf("config file already exists at %s (refusing to overwrite): %w", filePath, err)
+		}
+		return filePath, fmt.Errorf("failed to initialize config at %s: %w", filePath, err)
+	}
+	return filePath, nil
 }
 
 // SaveAppConfig serializes cfg into formatted JSON and writes it atomically to path

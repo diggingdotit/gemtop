@@ -72,6 +72,35 @@ func TestFlagDefaults(t *testing.T) {
 	if opts.agyUsageInterval != -1 {
 		t.Errorf("expected default agyUsageInterval -1 (defer to config), got %d", opts.agyUsageInterval)
 	}
+	if opts.initConfig {
+		t.Errorf("expected default initConfig false, got true")
+	}
+}
+
+func TestRunInitConfig(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "gemtop.json")
+
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), []string{"--init-config", "-c", cfgPath}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("run(--init-config) failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "Created default config at "+cfgPath) {
+		t.Fatalf("unexpected stdout: %q", stdout.String())
+	}
+	info, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatalf("stat created config: %v", err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("perm = %04o; want 0600", info.Mode().Perm())
+	}
+
+	// Second invocation must fail without overwriting.
+	stdout.Reset()
+	if err := run(context.Background(), []string{"--init-config", "-c", cfgPath}, strings.NewReader(""), &stdout, &stderr); err == nil {
+		t.Fatal("expected error when running --init-config on existing file")
+	}
 }
 
 func TestRunVersionAndHelp(t *testing.T) {

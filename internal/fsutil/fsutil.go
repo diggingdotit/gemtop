@@ -104,6 +104,57 @@ func WriteFileAtomic0600(path string, data []byte) error {
 	return nil
 }
 
+// WriteFileExclusive0600 creates parent directories with 0700 permissions if needed
+// and exclusively creates a new 0600 regular file at path inside an os.OpenRoot-confined
+// directory using O_CREATE|O_EXCL|O_NOFOLLOW. If any file, symlink, directory, or FIFO
+// already exists at path, it returns an error wrapping os.ErrExist without modifying it.
+func WriteFileExclusive0600(path string, data []byte) error {
+	clean, dir, base, err := splitCleanPath(path)
+	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("failed to create directory %s: %w", dir, err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("failed to open directory %s: %w", dir, err)
+	}
+	defer func() { _ = root.Close() }()
+
+	f, err := root.OpenFile(base, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return fmt.Errorf("failed to create %s: %w", clean, err)
+	}
+
+	committed := false
+	defer func() {
+		if !committed {
+			_ = root.Remove(base)
+		}
+	}()
+
+	if err := f.Chmod(0600); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("failed to set 0600 permissions on %s: %w", clean, err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("failed to write %s: %w", clean, err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("failed to sync %s: %w", clean, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("failed to close %s: %w", clean, err)
+	}
+	committed = true
+	return nil
+}
+
 // OpenRegularReadOnly opens path strictly as a regular file confined via os.OpenRoot
 // and O_NOFOLLOW, rejecting symlinks (including intra-directory relative symlinks),
 // directories, FIFOs, and device files. Callers own the returned *os.File and must Close it.

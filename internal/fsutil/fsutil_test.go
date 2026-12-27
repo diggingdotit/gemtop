@@ -154,3 +154,50 @@ func TestEnsureFilePermissions0600(t *testing.T) {
 		t.Fatal("expected symlink rejection from EnsureFilePermissions0600")
 	}
 }
+
+func TestWriteFileExclusive0600(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "sub", "gemtop.json")
+
+	want := []byte(`{"port":8080}` + "\n")
+	if err := WriteFileExclusive0600(target, want); err != nil {
+		t.Fatalf("WriteFileExclusive0600 first write: %v", err)
+	}
+
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("stat target: %v", err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("perm = %04o; want 0600", info.Mode().Perm())
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read target: %v", err)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("contents = %q; want %q", got, want)
+	}
+
+	// Second call must fail with os.ErrExist and preserve original content.
+	err = WriteFileExclusive0600(target, []byte(`{"port":9999}`))
+	if !errors.Is(err, os.ErrExist) {
+		t.Fatalf("expected os.ErrExist on existing file, got %v", err)
+	}
+	gotAfter, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read target after second call: %v", err)
+	}
+	if string(gotAfter) != string(want) {
+		t.Fatalf("existing file was modified: got %q; want %q", gotAfter, want)
+	}
+
+	// Pre-existing symlink must also be rejected with os.ErrExist.
+	linkPath := filepath.Join(dir, "sub", "link.json")
+	if err := os.Symlink("gemtop.json", linkPath); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if err := WriteFileExclusive0600(linkPath, []byte(`{}`)); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("expected os.ErrExist on symlink target, got %v", err)
+	}
+}

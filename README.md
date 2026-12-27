@@ -149,6 +149,7 @@ Both single-dash (`-flag`) and double-dash (`--flag`) forms are accepted interch
 | **`-c`** | `--config` | `string` | `~/.gemtop.json` | Path to unified configuration JSON |
 | **`-f`** | `--profiles-file` | `string` | `~/.gemtop-profiles.json` | Path to legacy custom profiles JSON (optional) |
 | **`-h`** | `--help` | `bool` | `false` | Show grouped CLI usage help and exit (`0`) |
+| — | `--init-config` | `bool` | `false` | Write default configuration JSON to `--config` path (`0600`, refuses to overwrite) and exit |
 | **`-l`** | `--plain` | `bool` | `false` | Non-interactive accessible plain stream log mode (ideal for CI/CD & screen readers) |
 | **`-n`** | `--no-color` | `bool` | `false` | Strips all ANSI colors; activates monochrome layout |
 | **`-o`** | `--override` | `string` | `""` | Ad-hoc limit override (e.g. `-o "gemini-4-neon:rpm=30"`) |
@@ -273,13 +274,14 @@ Passing `-u ~/.gemtop-usage.jsonl` appends one compact, `0600` owner-only JSONL 
 
 ### Optional `~/.gemtop.json` Overlay
 
-`gemtop` ships with embedded defaults for active Gemini 4, Gemini Helium, and Gemini 3.x / 2.5 Flash-Lite models and needs no config file. To customize project-specific limits, pricing overrides, `agy /usage` polling interval, or extra allowed hosts, create `~/.gemtop.json` (`0600` enforced automatically):
+`gemtop` ships with embedded defaults for active Gemini 4, Gemini Helium, and Gemini 3.x / 2.5 Flash-Lite models and needs no config file. To customize project-specific limits, pricing overrides, `spend_10m_warn_usd` alert threshold, `agy /usage` polling interval, or extra allowed hosts, generate a starter file with `gemtop --init-config` or create `~/.gemtop.json` (`0600` enforced automatically):
 
 ```json
 {
   "port": 8080,
   "default_profile": "custom",
   "timeout_seconds": 60,
+  "spend_10m_warn_usd": 8.0,
   "watch_antigravity": true,
   "antigravity_usage_poll_seconds": 15,
   "antigravity_week_start": "Thu 14:00 UTC",

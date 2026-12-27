@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -125,6 +126,9 @@ func mergeUserConfig(cfg *AppConfig, userCfg AppConfig) {
 	}
 	if userCfg.UsageLog != "" {
 		cfg.UsageLog = userCfg.UsageLog
+	}
+	if userCfg.Spend10mWarnUSD > 0 && !math.IsNaN(userCfg.Spend10mWarnUSD) && !math.IsInf(userCfg.Spend10mWarnUSD, 0) {
+		cfg.Spend10mWarnUSD = userCfg.Spend10mWarnUSD
 	}
 	if len(userCfg.AllowedHosts) > 0 {
 		seenHosts := make(map[string]bool, len(cfg.AllowedHosts))
