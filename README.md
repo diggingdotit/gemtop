@@ -33,7 +33,22 @@
 <a id="quickstart"></a>
 ## 🚀 30-Second Quickstart & Pre-Compiled Releases
 
-### Option A: Download Pre-Compiled Binary & Verify SHA256 *(No Go Required)*
+Because `gemtop` is strictly **zero-phone-home** at runtime (it never checks for updates on startup), use one of the standard install/upgrade options below:
+
+### Option A: Install or Upgrade in 1 Command *(`go install` or `mise`)*
+
+```bash
+# With Go 1.26+ (installs or upgrades via Go-safe CalVer v1.YYYYMMDD.N)
+go install github.com/diggingdotit/gemtop/cmd/gemtop@latest
+
+# With mise (downloads prebuilt GitHub Release binary — no Go required)
+mise use -g github:diggingdotit/gemtop
+# Upgrade later: mise upgrade
+```
+
+> **New to `mise`?** [mise](https://mise.jdx.dev/) is a lightweight, cross-platform tool manager that downloads and updates prebuilt command-line tools for you automatically without needing Go or Homebrew.
+
+### Option B: Download Pre-Compiled Binary & Verify SHA256 *(No Go Required)*
 
 Standalone binaries (`darwin-arm64`, `darwin-amd64`, `linux-amd64`, `linux-arm64`) and SHA256 checksum manifests are published on [GitHub Releases](https://github.com/diggingdotit/gemtop/releases):
 
@@ -57,7 +72,7 @@ chmod +x "gemtop-${PLATFORM}"
 ./"gemtop-${PLATFORM}"
 ```
 
-### Option B: Build from Source *(Go 1.26+, `CGO_ENABLED=0`)*
+### Option C: Build from Source *(Go 1.26+, `CGO_ENABLED=0`)*
 
 ```bash
 # 1. Clone repository & enter directory
@@ -91,7 +106,7 @@ export PATH="$HOME/bin:$PATH"
 <a id="configuration"></a>
 ## 🔑 Environment Configuration & Quick Verification
 
-> **Need a Gemini API key?** Create or copy your key in [Google AI Studio](https://aistudio.google.com/app/apikey), or see Google's official [Gemini API Keys guide](https://ai.google.dev/gemini-api/docs/api-key) for setup and billing details.
+> **Need a Gemini API key?** Create or copy your key in [Google AI Studio](https://aistudio.google.com/app/apikey), or see Google's official [Gemini API Keys guide](https://aistudio.google.com/docs/api-key) for setup and billing details.
 
 ### 1. Set Environment Variables
 
@@ -161,6 +176,7 @@ Common HTTP issues and 1-line self-service resolutions:
 | **HTTP 429 `RESOURCE_EXHAUSTED`**<br>`Rate limit ceiling reached` | Quota exceeded on current model for RPM/TPM/RPD limits. | Press `[p]` in terminal dashboard to switch profile from `paid` to `custom`, or use `-override="gemini-4-neon:rpm=1000"`. |
 | **Connection Refused**<br>`curl: (7) Failed to connect` | `gemtop` proxy server is not running on port 8080. | Launch `./gemtop -port=8080` or verify port availability with `lsof -i :8080`. |
 | **Garbled Terminal / Screen Drift** | Terminal window resized or ANSI sequences interrupted. | Press `[Ctrl+L]` to force screen redraw, or run `./gemtop -plain` for accessible plain text streaming log mode. |
+| **Antigravity Quota Fallback**<br>`agy CLI not found` / `timed out` / `BYOK / unauthenticated` / `unavailable` | `agy` is missing from `PATH`, `agy usage --output-format json` exceeded the `5s` timeout, Antigravity is using BYOK, or returned an unexpected format. | Local `transcript.jsonl` burn tracking continues automatically. Run `agy usage --output-format json` to inspect CLI status, or pass `-U 0` (`"antigravity_usage_poll_seconds": 0`) to silence CLI polling. |
 
 ---
 
@@ -244,6 +260,17 @@ curl -s http://localhost:8080/__gemtop/health
 curl -s http://localhost:8080/__gemtop/status | jq '{spend_usd: .estimated_cost_usd, spend_10m: .spend_10m_usd, agy: .antigravity_quotas.groups}'
 ```
 
+### Append-Only Usage Log (`-u` / `--usage-log`)
+
+Passing `-u ~/.gemtop-usage.jsonl` appends one compact, `0600` owner-only JSONL record per completed proxy or Antigravity turn (strictly numeric metadata — never API keys, prompts, responses, or local paths):
+
+```json
+{"ts":"2026-12-27T14:22:05Z","source":"proxy","profile":"paid","model":"gemini-4-neon","status_code":200,"prompt_tokens":1840,"output_tokens":420,"thoughts_tokens":160,"cached_tokens":1200,"total_tokens":2420}
+```
+
+- **Fields:** `ts` (UTC RFC3339), `source` (`"proxy"` or `"antigravity"`), `profile`, `model`, `status_code`, `prompt_tokens`, `output_tokens`, `thoughts_tokens` *(omitted when `0`)*, `tool_use_prompt_tokens` *(omitted when `0`)*, `cached_tokens`, `total_tokens`.
+- **Example `jq` summary:** `jq -s 'group_by(.model) | map({model: .[0].model, reqs: length, tokens: (map(.total_tokens) | add)})' ~/.gemtop-usage.jsonl`
+
 ### Optional `~/.gemtop.json` Overlay
 
 `gemtop` ships with embedded defaults for active Gemini 4, Gemini Helium, and Gemini 3.x / 2.5 Flash-Lite models and needs no config file. To customize project-specific limits, pricing overrides, `agy /usage` polling interval, or extra allowed hosts, create `~/.gemtop.json` (`0600` enforced automatically):
@@ -308,6 +335,7 @@ Google AI Studio (Gemini Developer API) and Google Antigravity use **completely 
 | **Antigravity — GCP Pay As You Go** | Cloud Billing on your GCP project (Vertex AI API) | Vertex AI project quotas | **Separate quota surface** (Vertex AI vs. AI Studio). |
 
 - **Cost Math, Caching & Hot Burn:** AI Studio tracks a 4-way token split (**Uncached Input**, **Cached Read** at ~95% USD discount while still counting 1:1 toward **TPM**, **Visible Output**, and **Thinking** billed at output rate), surfacing live **`$/hr`**, **10m Spend** guard, **Cache Saved**, **`HOT+X%`** spike detection, and estimated **Time-to-Limit Runway**.
+- **Paid-Only Models & Rolling 10-Minute Spend Limits:** On the Gemini Developer API, **`gemini-4-carbon`** and **`gemini-4-neon`** are **Paid-only** (omitted from the embedded `free` profile). In addition to per-model RPM/TPM/RPD limits, Paid Tier 1 and Tier 2 projects enforce a project-wide **rolling 10-minute spend cap** — `gemtop`'s `10m Spend` readout tracks this live (see Google's [Rate Limits docs](https://aistudio.google.com/docs/rate-limits)).
 - **Official Antigravity Quotas (`agy /usage` + Local Burn):** When `-w` is active, `gemtop` polls `agy usage --output-format json` non-blockingly every **15s** (configurable via `"antigravity_usage_poll_seconds"` or `-U`, `min 5s`, `0` to disable CLI subprocess polling) to display the **Gemini pool** `5h` and `Weekly` remaining % bars and reset countdowns alongside local `transcript.jsonl` burn rates (`tok/m` & cache efficiency). When the `agy` CLI is absent or using BYOK, `gemtop` shows an explicit fallback notice while continuing local transcript burn tracking.
 - **Official Google AI Studio & Cloud Quota portals:**
 
@@ -317,8 +345,8 @@ Google AI Studio (Gemini Developer API) and Google Antigravity use **completely 
    *Inspect whether your API key is on the Free Tier or Pay-as-you-go, and manage linked Google Cloud project billing.*
 3. **Google Cloud Console (IAM & Quotas)**: [https://console.cloud.google.com/iam-admin/quotas?service=generativelanguage.googleapis.com](https://console.cloud.google.com/iam-admin/quotas?service=generativelanguage.googleapis.com)  
    *View project-level quotas and submit requests for Quota Increases (e.g. 10,000 RPM).*
-4. **Official Gemini Pricing & Rate Limits Reference**: [https://ai.google.dev/pricing](https://ai.google.dev/pricing)  
-   *Official Google documentation detailing standard tier allocations and token pricing.*
+4. **Official Gemini Pricing & Rate Limits Reference**: [https://aistudio.google.com/docs/pricing](https://aistudio.google.com/docs/pricing) & [https://aistudio.google.com/docs/rate-limits](https://aistudio.google.com/docs/rate-limits)  
+   *Official Google documentation detailing standard tier allocations, rolling 10-minute spend limits, and token pricing.*
 
 Inside `gemtop`, simply press `[l]` at any time to view the quota explainer and these URLs directly in your terminal.
 
