@@ -32,4 +32,3 @@ Zero-dependency Go terminal capacity monitor and local loopback gateway for the 
 - **Release Versioning (Go-Safe CalVer):** Use `v1.YYYYMMDD.N` (1-indexed daily sequence, valid Go SemVer with zero `/vN` module suffix) unified across `internal/config/config.go` (`AppVersion`, `AppVersionBanner`), tests, `README.md`, `SPECIFICATION.md`, and `SECURITY.md` (`release.yml` enforces `gemtop -v` == signed `v*` tag).
 - **Branches & hygiene:** Do all work on `development` with linear history (`--ff-only` into `main`) and signed Conventional Commits. Never stage or commit local `CHECKPOINT.md`.
 - **Pre-push audit:** Before pushing or tagging, run `gofmt -l .`, `go vet ./...`, `go test -v -race -count=1 ./...`, `gosec ./...`, `govulncheck ./...`, and `golangci-lint run` (or your local audit wrapper script if configured).
-

@@ -8,7 +8,9 @@ linters:
     - durationcheck
     - errorlint
     - gocognit
+    - misspell
     - nilerr
+    - revive
     - unparam
     - unused
   settings:

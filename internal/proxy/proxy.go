@@ -141,8 +141,8 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, telemetry
 	return proxy
 }
 
-// inspectingReadCloser taps response streams to extract UsageMetadata from the trailing 64 KB.
-type inspectingReadCloser struct {
+// InspectingReadCloser taps response streams to extract UsageMetadata from the trailing 64 KB.
+type InspectingReadCloser struct {
 	io.ReadCloser
 	statusCode     int
 	modelName      string
@@ -159,7 +159,7 @@ type inspectingReadCloser struct {
 }
 
 // NewInspectingReadCloser wraps an HTTP response body with real-time stream inspection.
-func NewInspectingReadCloser(rc io.ReadCloser, status int, model string, hdr http.Header, telemetry Telemetry) *inspectingReadCloser {
+func NewInspectingReadCloser(rc io.ReadCloser, status int, model string, hdr http.Header, telemetry Telemetry) *InspectingReadCloser {
 	retrySec := 0
 	if status == http.StatusTooManyRequests {
 		if ra := hdr.Get("Retry-After"); ra != "" {
@@ -168,7 +168,7 @@ func NewInspectingReadCloser(rc io.ReadCloser, status int, model string, hdr htt
 			}
 		}
 	}
-	return &inspectingReadCloser{
+	return &InspectingReadCloser{
 		ReadCloser: rc,
 		statusCode: status,
 		modelName:  model,
@@ -180,13 +180,13 @@ func NewInspectingReadCloser(rc io.ReadCloser, status int, model string, hdr htt
 }
 
 // TailBufferLen returns the current byte length of the trailing response buffer.
-func (r *inspectingReadCloser) TailBufferLen() int {
+func (r *InspectingReadCloser) TailBufferLen() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.tailBuf)
 }
 
-func (r *inspectingReadCloser) Read(p []byte) (int, error) {
+func (r *InspectingReadCloser) Read(p []byte) (int, error) {
 	n, err := r.ReadCloser.Read(p)
 	if n > len(p) {
 		n = len(p)
@@ -215,7 +215,7 @@ func (r *inspectingReadCloser) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (r *inspectingReadCloser) finishLocked() {
+func (r *InspectingReadCloser) finishLocked() {
 	if r.completed {
 		return
 	}
@@ -245,7 +245,8 @@ func (r *inspectingReadCloser) finishLocked() {
 	}
 }
 
-func (r *inspectingReadCloser) Close() error {
+// Close finalizes stream telemetry, releases the tail buffer, and closes the underlying body.
+func (r *InspectingReadCloser) Close() error {
 	r.mu.Lock()
 	r.finishLocked()
 	r.tailBuf = nil // Free buffer
@@ -469,7 +470,6 @@ func ExtractInteractionsModel(data []byte) (string, bool) {
 	return "", false
 }
 
-// ExtractErrorMessage retrieves sanitized, rune-bounded diagnostic error messages from upstream 4xx/5xx responses.
 // IsZeroQuota429 reports whether an HTTP 429 payload indicates zero allocated quota ("limit: 0"),
 // which Google Gemini API returns when a model is unavailable on the caller's current tier.
 func IsZeroQuota429(data []byte, statusCode int) bool {

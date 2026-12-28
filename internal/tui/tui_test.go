@@ -379,7 +379,7 @@ func TestActiveDashboardLineBudget(t *testing.T) {
 	}
 }
 
-func TestPrintPlainLogConcurrentRace(t *testing.T) {
+func TestPrintPlainLogConcurrentRace(_ *testing.T) {
 	state := &stats.GatewayState{
 		Models:         make(map[string]*stats.ModelStats),
 		CurrentProfile: "paid",

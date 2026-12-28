@@ -138,17 +138,17 @@ func buildDeprecationBaseline(activeDefaults map[string]Profile) deprecationBase
 				continue
 			}
 			b.activeExact[mNorm] = true
-			maj, min, ok := ParseGeminiVersion(mNorm)
+			maj, minor, ok := ParseGeminiVersion(mNorm)
 			if !ok {
 				continue
 			}
-			if !b.hasBaseline || maj < b.minMajor || (maj == b.minMajor && min < b.minMinor) {
+			if !b.hasBaseline || maj < b.minMajor || (maj == b.minMajor && minor < b.minMinor) {
 				b.minMajor = maj
-				b.minMinor = min
+				b.minMinor = minor
 				b.hasBaseline = true
 			}
-			if curMin, exists := b.minMinorByMajor[maj]; !exists || min < curMin {
-				b.minMinorByMajor[maj] = min
+			if curMin, exists := b.minMinorByMajor[maj]; !exists || minor < curMin {
+				b.minMinorByMajor[maj] = minor
 			}
 		}
 	}
@@ -169,15 +169,15 @@ func ParseGeminiVersion(modelName string) (major, minor int, ok bool) {
 	if err != nil || maj <= 0 {
 		return 0, 0, false
 	}
-	min := 0
+	minorVal := 0
 	if len(m) >= 3 && m[2] != "" {
 		parsedMin, errMin := strconv.Atoi(m[2])
 		if errMin != nil || parsedMin < 0 {
 			return 0, 0, false
 		}
-		min = parsedMin
+		minorVal = parsedMin
 	}
-	return maj, min, true
+	return maj, minorVal, true
 }
 
 // ExtractGeminiMajorVersion extracts the major generation number from a model identifier
@@ -239,14 +239,14 @@ func evaluateDeprecationWithBaseline(modelName string, b deprecationBaseline) (d
 	if b.activeExact[norm] {
 		return false, ""
 	}
-	maj, min, ok := ParseGeminiVersion(norm)
+	maj, minor, ok := ParseGeminiVersion(norm)
 	if !ok || !b.hasBaseline {
 		return false, ""
 	}
-	if maj < b.minMajor || (maj == b.minMajor && min < b.minMinor) {
+	if maj < b.minMajor || (maj == b.minMajor && minor < b.minMinor) {
 		return true, ""
 	}
-	if reqMin, exists := b.minMinorByMajor[maj]; exists && min < reqMin {
+	if reqMin, exists := b.minMinorByMajor[maj]; exists && minor < reqMin {
 		for _, activePref := range knownActiveSubminorPrefixes {
 			if matchesModelFamilyPrefix(norm, activePref) {
 				return false, ""

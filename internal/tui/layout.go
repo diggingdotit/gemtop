@@ -82,21 +82,21 @@ func computeLayoutBudget(h int, density DensityMode, proxyCount, agyCount, agyPo
 
 		// AI Studio section fixed lines
 		if proxyCount == 0 {
-			fixed += 1 // 1-line idle banner
+			fixed++ // 1-line idle banner
 		} else {
 			fixed += 2 // section header + table header
 			if t >= tierStandard {
-				fixed += 1 // burn sparkline / runway / cache / thk subline
+				fixed++ // burn sparkline / runway / cache / thk subline
 			}
 		}
 
 		// Antigravity section fixed lines
 		if agyCount == 0 && agyPoolLines == 0 {
-			fixed += 1 // 1-line idle banner
+			fixed++ // 1-line idle banner
 		} else {
 			fixed += 1 + agyPoolLines // section header + official pool bars (or unavailable notice)
 			if agyCount > 0 {
-				fixed += 1 // burn table header
+				fixed++ // burn table header
 			}
 		}
 
@@ -111,7 +111,7 @@ func computeLayoutBudget(h int, density DensityMode, proxyCount, agyCount, agyPo
 		minNeeded += b.proxyLineCost
 	}
 	if agyCount > 0 {
-		minNeeded += 1
+		minNeeded++
 	}
 	for rem < minNeeded && tier > tierCompact {
 		tier--
@@ -121,7 +121,7 @@ func computeLayoutBudget(h int, density DensityMode, proxyCount, agyCount, agyPo
 			minNeeded += b.proxyLineCost
 		}
 		if agyCount > 0 {
-			minNeeded += 1
+			minNeeded++
 		}
 	}
 	rem = max(0, rem)

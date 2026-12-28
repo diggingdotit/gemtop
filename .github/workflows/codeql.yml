@@ -2,9 +2,9 @@ name: CodeQL (Go SAST)
 
 on:
   push:
-    branches: [ main, development ]
+    branches: [main, development]
   pull_request:
-    branches: [ main, development ]
+    branches: [main, development]
   schedule:
     # Weekly deep semantic SAST scan (Mondays 06:30 UTC)
     - cron: '30 6 * * 1'

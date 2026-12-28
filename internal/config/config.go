@@ -5,6 +5,7 @@ package config
 import (
 	"regexp"
 	"time"
+	// Embed IANA timezone database so America/Los_Angeles works on minimal containers.
 	_ "time/tzdata"
 )
 

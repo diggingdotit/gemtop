@@ -30,18 +30,22 @@ A zero-install, real-time terminal capacity monitor, local gateway, and quota go
   * All exported identifiers documented with complete English sentences beginning with the identifier name.
   * Standardized initialism casing (`URL`, `HTTP`, `JSON`, `API`, `SSE`, `EOF`, `RPM`, `TPM`, `RPD`, `ANSI`, `TTY`, `CSI`, `OSC`).
   * Guard clauses ("Keep the normal path on the left") for clean error handling.
-  * Uniform single-letter method receivers (`s *GatewayState`, `r *inspectingReadCloser`).
+  * Uniform single-letter method receivers (`s *GatewayState`, `r *InspectingReadCloser`).
   * Annotations for blank imports (e.g. `// Embed IANA timezone database... import _ "time/tzdata"`).
 
 ### 1.1 Strict Static Analysis & `gopls` Quality Gates
+
 The codebase must pass `go vet ./...`, `staticcheck ./...`, and `gopls` with **zero warnings, zero diagnostics, and zero hints**:
+
 1. **Loop Break Semantics (`SA4011`):** In Go, a bare `break` statement inside a `switch` branch only exits the `switch`, not an enclosing `for` loop. When parsing JSON or streaming tokens inside a loop, labeled breaks (`break scanLoop`) must be used to terminate the loop immediately upon completion.
 2. **Zero-Allocation String Assembly (`writestring`):** `strings.Builder` is designed specifically to eliminate temporary heap allocations. Concatenating strings via `+` in `WriteString(expr + "\n")` forces a temporary heap allocation. All multi-line construction must use `writeLine(b *strings.Builder, s string)` or `b.WriteByte('\n')` to ensure zero allocations.
 3. **Explicit Parameter Discarding (`unusedparams`):** Signatures satisfying callbacks or interfaces where certain parameters are intentionally disregarded (such as accessible screen-reader logging) must declare those parameters with blank identifiers (`_ UsageMetadata, _ bool`).
 4. **Automated Security Gates (`.github/workflows/security.yml`):** Every push/PR to `main` and `development` plus a weekly Monday 06:00 UTC schedule runs `govulncheck ./...` (reachable Go stdlib CVEs), `gosec ./...` (Go SAST with audited inline `// #nosec` justifications for `G103` and `G117`), and `gitleaks detect --source . --redact --verbose` (full-history secret scanning, with `.gitleaksignore` restricted to 3 audited historical dummy test-fixture fingerprints). All third-party GitHub Actions across all workflows are pinned to full 40-character commit SHAs.
 
 ### 1.2 Zero-Trust Local Proxy Security Architecture & Hybrid Configuration
+
 Local reverse proxies binding to loopback addresses (`localhost`) face distinct attack surfaces from browser sandboxes, local scripts, and terminal emulators:
+
 1. **Drive-By CSRF & Origin Isolation:** Untrusted web applications loaded in a user's browser can issue cross-origin requests to `http://localhost:<port>`. Enforces origin validation and blocks any request with an external `Origin` or `Sec-Fetch-Site: cross-site`.
 2. **Safe Ambient Credential Guard:** Ambient environment keys (`GEMINI_API_KEY`, `GOOGLE_API_KEY`) must **never** be injected on behalf of external browser origins. Injection is strictly restricted to verified loopback consumers.
 3. **Zero-Leak Error Handling:** `httputil.ReverseProxy` must install a dedicated `ErrorHandler` that uses regex credential redaction (`proxy.SanitizeURL`) to prevent API keys in request paths from leaking to logs, error output, or terminal screens.
@@ -311,26 +315,31 @@ type AppConfig struct {
 ## Section 3: Reverse Proxy & Stream Pipeline
 
 ### 3.1 Network Transport & Dual-Stack Binding
+
 * Bind strictly to `localhost:<port>`. Binding to `0.0.0.0` or public interfaces is strictly prohibited.
 * Go's `net.Listen("tcp", "localhost:8080")` resolves dual-stack `127.0.0.1` and `::1`.
 * **Automatic Port Fallback (`-auto-port`):** When enabled, automatically increments and binds to the next available loopback port (`port+1` ... `port+10`) if the initial port is occupied.
 
 ### 3.2 Gzip Prevention & Rewrite Architecture
+
 * Google Gemini API returns compressed JSON responses when clients emit `Accept-Encoding: gzip`.
 * In `Rewrite` (`ProxyRequest.Rewrite`): Strip incoming `Accept-Encoding` header (`req.Header.Del("Accept-Encoding")`), rewrite target host, and inject ambient API keys (`GEMINI_API_KEY` / `GOOGLE_API_KEY`) for verified loopback origins.
 * In `Transport`: Explicitly configure `DisableCompression: true`.
 
 ### 3.3 Streaming Low-Latency Forwarding
+
 * Configure `ReverseProxy.FlushInterval = -1`.
 * Every SSE event chunk (`data: {...}\n\n`) is forwarded immediately to the client with zero proxy buffering.
 
 ### 3.4 Bounded 64 KB Stream Tap with In-Place Buffer Recycling
-* `inspectingReadCloser` wraps `res.Body`.
+
+* `InspectingReadCloser` wraps `res.Body`.
 * Bytes read by the client are piped directly (`io.Reader`).
 * Only the trailing 64 KB (`65536 bytes`) are preserved in memory to inspect `usageMetadata`.
 * To prevent heap allocation churn during multi-megabyte streams, when buffer capacity exceeds 64 KB, the tail is copied in-place via `copy(r.tailBuf, r.tailBuf[len-maxTailBuf:])` and resliced, maintaining zero continuous heap allocations.
 
 ### 3.5 Decoupled Accounting Rule
+
 * Cumulative request count (`TotalReqs` and `RPD`) increments immediately when HTTP status is received.
 * Token count increments **only** if valid `usageMetadata` is present in the tail buffer.
 * Failed requests (4xx, 5xx) increment request counters but contribute 0 tokens.
@@ -340,6 +349,7 @@ type AppConfig struct {
 ## Section 4: Hybrid Configuration & State Persistence
 
 ### 4.1 Hybrid Configuration System (`config.LoadCatalog`)
+
 * **Embedded Defaults:** `const DefaultConfigJSON` embedded in the binary containing active Gemini 4, Gemini Helium, and active Gemini 3.x / 2.5 Flash-Lite models (`paid` and `free` tiers, with paid-only `gemini-4-carbon` and `gemini-4-neon` omitted from `free`), token pricing catalog, and default settings (`port: 8080`, `refresh_interval_ms: 1000`, etc.). Exact per-project quotas from Google AI Studio can be overlaid via `~/.gemtop.json` or `-override`.
 * **User Settings Overlay:** On startup, `config.LoadCatalog` checks for an optional `~/.gemtop.json` settings file. If present, it unmarshals user settings over the defaults.
 * **CLI Precedence:** Explicit CLI flags take precedence over both file settings (`~/.gemtop.json`, including `watch_antigravity`) and embedded defaults. Both single-dash (`-flag`) and double-dash (`--flag`) forms are accepted interchangeably (Go stdlib `flag`; short flags are not clustered):
@@ -366,6 +376,7 @@ type AppConfig struct {
 | `-w` | `--watch-antigravity` | `bool` | `true` | Enable passive Antigravity `transcript.jsonl` watcher (`-w=false` to disable) |
 
 ### 4.2 Telemetry Persistence (`config.ResolveStateFilePath`) & Cost Accounting
+
 * Daily session statistics (RPD counts, 4-way token breakdowns, cumulative `SpendUSD` / `SavedUSD`, and HTTP status breakdowns) are persisted atomically to `~/.gemtop-state.json`.
 * **4-Way Cost & Quota Contract (`config.EstimateTokenCostUSD`, `stats.ComputeModelRunway`):**
   * Prompt tokens split into **Uncached Input** (`prompt - cached`) at `input_per_1m` and **Cached Input** at `cached_input_per_1m` (~95% discount, computing `CacheSavedUSD` relative to uncached list rates while still counting 1:1 against **TPM** limits).
@@ -377,12 +388,14 @@ type AppConfig struct {
 * **Daily Slate Pruning & Manual Reset:** Resets automatically at 00:00 Pacific Time (`America/Los_Angeles` via embedded `time/tzdata`). On startup, `StateStore.Load` starts clean when the persisted state file is from a previous Pacific date and skips zero-RPD ghost models, preventing stale historical models from reappearing with zero traffic. Operators can also start fresh via `-reset-state` or clear and flush immediately via `[c]` (`GatewayState.Reset()` + `OnClear`).
 
 ### 4.3 Passive Antigravity Watcher & `agy /usage` Poller (`internal/antigravity`)
+
 * Enabled by default (opt-out via `-w=false` / `--watch-antigravity=false` or `"watch_antigravity": false` in `~/.gemtop.json`); rendered in its own independent **ANTIGRAVITY** section on the unified single-screen dashboard with zero combined aggregation against AI Studio API limits.
 * **Official `agy usage --output-format json` Poller (`UsagePoller`):** Resolves `agy` via `exec.LookPath("agy")` without a shell, runs at `15s` default cadence (configurable via `antigravity_usage_poll_seconds` or `-U` / `--agy-usage-interval`, clamped to a `5s` safety floor when positive, or `0` to disable CLI subprocess polling), enforces a `5s` timeout, `64 KB` stdout/stderr caps, and `atomic.Bool` single-flight guard, and maps the Google/Gemini quota pool (`5h` & `weekly` remaining % + reset countdown), filtering out third-party (`Claude/GPT` / `3p-*`) pools. Missing binary, BYOK/unauthenticated sessions, timeouts, and disabled polling emit explicit non-blocking fallback reasons.
 * **Passive Transcript Watcher (`Watcher`):** Polls `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` read-only via `os.OpenRoot` (`internal/fsutil`) byte-offset cursors (1.5s cadence, bounded `256 KB` line reader, max 64 active files, rejecting symlinks/FIFOs, seeking to EOF on pre-existing transcripts at startup and reading newly created conversations from offset `0`), computing live `5h` burn rates and cache efficiency.
 * Ingests `PLANNER_RESPONSE` (`status == "DONE"`) and `CHECKPOINT` (`/compact`, attributed to the conversation's last seen model) using additive token accounting (`PromptTokenCount = input_tokens + cache_read_tokens`), emitting sanitized model IDs and numeric `stats.UsageMetadata` into `GatewayState.RecordCompletionWithSource("antigravity", ...)` without retaining or exposing prompt text or filesystem paths.
 
 ### 4.4 Append-Only JSONL Usage Telemetry Export (`stats.UsageLogger`)
+
 * Enabled via `-u` / `--usage-log <path>` or `"usage_log"` in `~/.gemtop.json` (disabled by default).
 * Opens parent directory via stdlib `os.OpenRoot` (`Go 1.26+` security-supported toolchain floor), rejects pre-existing non-regular targets (directories, symlinks, FIFOs), enforces `0700` parent directories and `0600` owner-only file permissions, and appends one compact JSONL object per completion (`ts`, `source`, `profile`, `model`, `status_code`, and numeric token counts only — zero API keys, prompt text, response bodies, or local paths).
 
@@ -391,21 +404,29 @@ type AppConfig struct {
 ## Section 5: Security & Host Validation
 
 ### 5.1 Host Header Validation (DNS Rebinding Guard)
+
 * Verifies `Host` header against normalized loopback destinations (`localhost`, `localhost.`, `127.0.0.1`, `::1`) or custom configured `allowed_hosts`.
 
 ### 5.2 Origin, Loopback CORS & CSRF Isolation
+
 * Blocks cross-origin requests with unauthorized `Origin` headers (requiring `http`/`https` loopback hosts without userinfo/path/query/fragment) or `Sec-Fetch-Site: cross-site`.
 * Intercepts `OPTIONS` preflight requests from verified loopback origins (`localhost`, `127.0.0.1`, `::1`) locally with `204 No Content`, echoing `Access-Control-Allow-Origin` along with `Access-Control-Allow-Methods: GET, POST, OPTIONS`, `Access-Control-Allow-Headers`, and `Vary`.
 * Normalizes `Access-Control-Allow-Origin` and `Vary: Origin` on proxied and `502` responses for verified loopback origins without header duplication.
 
 ### 5.3 Internal Gateway Endpoints
+
 * Intercepts `GET`/`HEAD` requests to `/__gemtop/health` and `/__gemtop/status` behind all loopback security guards (`Host`, `Origin`, `Sec-Fetch-Site`) without proxying upstream or mutating telemetry counters. Non-`GET`/`HEAD` requests return `405 Method Not Allowed` with `Allow: GET, HEAD, OPTIONS`.
+
 * Both endpoints return `Content-Type: application/json`, `Cache-Control: no-store`, and echoed `Access-Control-Allow-Origin` + `Vary: Origin` for verified loopback browser origins.
+
 * **`GET /__gemtop/health`** response schema:
+
   ```json
   { "status": "ok", "version": "1.20261227.4", "port": 8080, "uptime_seconds": 142 }
   ```
+
 * **`GET /__gemtop/status`** response schema (`stats.StatusSnapshot`):
+
   ```json
   {
     "version": "1.20261227.4",
@@ -461,9 +482,11 @@ type AppConfig struct {
   ```
 
 ### 5.4 Terminal Injection Shield
+
 * Rejects C0 controls, 8-bit C1 controls (`0x80`–`0x9F`), and Unicode Bidi overrides (`\u202A`–`\u202E`).
 
 ### 5.5 HTTP Server Timeout Hardening
+
 * Enforces `ReadHeaderTimeout: 5s`, `IdleTimeout: 60s`, and `MaxHeaderBytes: 1 MB` on the loopback `http.Server` to prevent slow-header or connection-starvation abuse.
 
 ---
@@ -480,6 +503,7 @@ type AppConfig struct {
 ## Section 7: Interactive Terminal Experience
 
 ### 7.1 Interactive Terminal Keybindings
+
 * `[Space]`: Pause / Resume screen rendering (counters continue in background).
 * `[p]`: Cycle active quota profile (`paid` ➔ `free` ➔ `custom`).
 * `[s]`: Cycle model ranking metric (`tokens` ➔ `requests` ➔ `cost`) and reset viewport scroll offset.

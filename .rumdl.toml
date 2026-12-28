@@ -1,0 +1,7 @@
+[global]
+disable = [
+  "MD013", # Line length (GFM tables, URLs, and badges)
+  "MD026", # Trailing punctuation in headings (e.g. "Snippet Examples:")
+  "MD033", # Inline HTML (badges, alignment, details)
+]
+exclude = ["CHECKPOINT.md"]

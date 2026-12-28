@@ -2,7 +2,7 @@ name: OpenSSF Scorecard
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   schedule:
     # Weekly supply-chain posture audit (Mondays 07:00 UTC)
     - cron: '0 7 * * 1'

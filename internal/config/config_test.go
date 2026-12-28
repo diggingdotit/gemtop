@@ -686,10 +686,10 @@ func TestNormalizeModelIDAndParseGeminiVersion(t *testing.T) {
 		{"", 0, 0, false},
 	}
 	for _, tc := range verTests {
-		maj, min, ok := ParseGeminiVersion(tc.input)
-		if maj != tc.wantMajor || min != tc.wantMinor || ok != tc.wantOK {
+		maj, minor, ok := ParseGeminiVersion(tc.input)
+		if maj != tc.wantMajor || minor != tc.wantMinor || ok != tc.wantOK {
 			t.Errorf("ParseGeminiVersion(%q) = (%d, %d, %v); want (%d, %d, %v)",
-				tc.input, maj, min, ok, tc.wantMajor, tc.wantMinor, tc.wantOK)
+				tc.input, maj, minor, ok, tc.wantMajor, tc.wantMinor, tc.wantOK)
 		}
 		wantExtract := 0
 		if tc.wantOK {

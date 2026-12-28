@@ -518,7 +518,7 @@ func TestExtractErrorMessageZeroQuota429(t *testing.T) {
 
 func TestGatewayHandlerRejectsDuplicateOriginAndMixedCaseFetchSite(t *testing.T) {
 	upstreamCalled := false
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		upstreamCalled = true
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -609,7 +609,7 @@ func TestExtractInteractionsUsageAndModel(t *testing.T) {
 }
 
 func TestNewGatewayReverseProxyInteractionsAPI(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+	backend := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
 		rw.Header().Set("Content-Type", "text/event-stream")
 		rw.WriteHeader(http.StatusOK)
 		// Emit initial SSE event with model, then >64KB padding so initial chunk rolls out of tailBuf,

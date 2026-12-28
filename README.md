@@ -31,6 +31,7 @@
 ---
 
 <a id="quickstart"></a>
+
 ## 🚀 30-Second Quickstart & Pre-Compiled Releases
 
 Because `gemtop` is strictly **zero-phone-home** at runtime (it never checks for updates on startup), use one of the standard install/upgrade options below:
@@ -104,6 +105,7 @@ export PATH="$HOME/bin:$PATH"
 ---
 
 <a id="configuration"></a>
+
 ## 🔑 Environment Configuration & Quick Verification
 
 > **Need a Gemini API key?** Create or copy your key in [Google AI Studio](https://aistudio.google.com/app/apikey), or see Google's official [Gemini API Keys guide](https://aistudio.google.com/docs/api-key) for setup and billing details.
@@ -139,6 +141,7 @@ curl -X POST "http://localhost:8080/v1beta/models/gemini-4-hydrogen:generateCont
 ---
 
 <a id="cli-flags"></a>
+
 ## ⚙️ Options & CLI Flags
 
 Both single-dash (`-flag`) and double-dash (`--flag`) forms are accepted interchangeably at runtime (via Go's stdlib `flag` package; short flags are not clustered, e.g. use `-w -n` rather than `-wn`).
@@ -167,6 +170,7 @@ Both single-dash (`-flag`) and double-dash (`--flag`) forms are accepted interch
 ---
 
 <a id="troubleshooting"></a>
+
 ## 🛠️ Diagnostic & Troubleshooting Matrix
 
 Common HTTP issues and 1-line self-service resolutions:
@@ -182,6 +186,7 @@ Common HTTP issues and 1-line self-service resolutions:
 ---
 
 <a id="integrations"></a>
+
 ## 💻 IDE & Coding Assistant Integration Cards
 
 Direct client traffic from your favorite AI coding extensions and SDKs through `gemtop` to track real-time token spend:
@@ -200,12 +205,14 @@ Direct client traffic from your favorite AI coding extensions and SDKs through `
 ### Snippet Examples:
 
 #### A. VS Code / Cursor Project `.env`:
+
 ```env
 GEMINI_API_KEY=your-gemini-api-key
 GOOGLE_GEMINI_BASE_URL=http://localhost:8080
 ```
 
 #### B. Continue.dev (`~/.continue/config.json`):
+
 ```json
 {
   "models": [
@@ -221,6 +228,7 @@ GOOGLE_GEMINI_BASE_URL=http://localhost:8080
 ```
 
 #### C. Python SDK (`google-genai`):
+
 ```python
 from google import genai
 from google.genai import types
@@ -232,6 +240,7 @@ client = genai.Client(
 ```
 
 #### D. Node.js / TypeScript SDK (`@google/genai`):
+
 ```typescript
 import { GoogleGenAI } from '@google/genai';
 
@@ -246,6 +255,7 @@ const ai = new GoogleGenAI({
 ---
 
 <a id="telemetry-and-config"></a>
+
 ## 📊 Local Telemetry Endpoints & Custom Config (`~/.gemtop.json`)
 
 ### Local Health & JSON Telemetry (`/__gemtop/health` & `/__gemtop/status`)
@@ -269,8 +279,8 @@ Passing `-u ~/.gemtop-usage.jsonl` appends one compact, `0600` owner-only JSONL 
 {"ts":"2026-12-27T14:22:05Z","source":"proxy","profile":"paid","model":"gemini-4-neon","status_code":200,"prompt_tokens":1840,"output_tokens":420,"thoughts_tokens":160,"cached_tokens":1200,"total_tokens":2420}
 ```
 
-- **Fields:** `ts` (UTC RFC3339), `source` (`"proxy"` or `"antigravity"`), `profile`, `model`, `status_code`, `prompt_tokens`, `output_tokens`, `thoughts_tokens` *(omitted when `0`)*, `tool_use_prompt_tokens` *(omitted when `0`)*, `cached_tokens`, `total_tokens`.
-- **Example `jq` summary:** `jq -s 'group_by(.model) | map({model: .[0].model, reqs: length, tokens: (map(.total_tokens) | add)})' ~/.gemtop-usage.jsonl`
+* **Fields:** `ts` (UTC RFC3339), `source` (`"proxy"` or `"antigravity"`), `profile`, `model`, `status_code`, `prompt_tokens`, `output_tokens`, `thoughts_tokens` *(omitted when `0`)*, `tool_use_prompt_tokens` *(omitted when `0`)*, `cached_tokens`, `total_tokens`.
+* **Example `jq` summary:** `jq -s 'group_by(.model) | map({model: .[0].model, reqs: length, tokens: (map(.total_tokens) | add)})' ~/.gemtop-usage.jsonl`
 
 ### Optional `~/.gemtop.json` Overlay
 
@@ -303,6 +313,7 @@ Passing `-u ~/.gemtop-usage.jsonl` appends one compact, `0600` owner-only JSONL 
 ---
 
 <a id="keybindings"></a>
+
 ## ⌨️ Interactive Terminal Keybindings
 
 While `gemtop` is running in your terminal, press any of these keys:
@@ -324,6 +335,7 @@ While `gemtop` is running in your terminal, press any of these keys:
 ---
 
 <a id="quotas"></a>
+
 ## 🔍 AI Studio API vs. Antigravity Quotas & Billing Explainer
 
 Google AI Studio (Gemini Developer API) and Google Antigravity use **completely separate quota and billing pools**—so `gemtop` displays them in **two strictly separate sections on one adaptive screen** (idle tracks collapse to a single status line, and visible model counts & verbosity scale dynamically with terminal height) with **zero combined aggregation**:
@@ -337,10 +349,10 @@ Google AI Studio (Gemini Developer API) and Google Antigravity use **completely 
 | **Antigravity — Personal BYOK** *(Bring Your Own Gemini API Key)* | Your personal Google AI Studio Gemini API key | **RPM / TPM / RPD** on that AI Studio project | **YES — shared.** |
 | **Antigravity — GCP Pay As You Go** | Cloud Billing on your GCP project (Vertex AI API) | Vertex AI project quotas | **Separate quota surface** (Vertex AI vs. AI Studio). |
 
-- **Cost Math, Caching & Hot Burn:** AI Studio tracks a 4-way token split (**Uncached Input**, **Cached Read** at ~95% USD discount while still counting 1:1 toward **TPM**, **Visible Output**, and **Thinking** billed at output rate), surfacing live **`$/hr`**, **10m Spend** guard, **Cache Saved**, **`HOT+X%`** spike detection, and estimated **Time-to-Limit Runway**.
-- **Paid-Only Models & Rolling 10-Minute Spend Limits:** On the Gemini Developer API, **`gemini-4-carbon`** and **`gemini-4-neon`** are **Paid-only** (omitted from the embedded `free` profile). In addition to per-model RPM/TPM/RPD limits, Paid Tier 1 and Tier 2 projects enforce a project-wide **rolling 10-minute spend cap** — `gemtop`'s `10m Spend` readout tracks this live (see Google's [Rate Limits docs](https://aistudio.google.com/docs/rate-limits)).
-- **Official Antigravity Quotas (`agy /usage` + Local Burn):** When `-w` is active, `gemtop` polls `agy usage --output-format json` non-blockingly every **15s** (configurable via `"antigravity_usage_poll_seconds"` or `-U`, `min 5s`, `0` to disable CLI subprocess polling) to display the **Gemini pool** `5h` and `Weekly` remaining % bars and reset countdowns alongside local `transcript.jsonl` burn rates (`tok/m` & cache efficiency). When the `agy` CLI is absent or using BYOK, `gemtop` shows an explicit fallback notice while continuing local transcript burn tracking.
-- **Official Google AI Studio & Cloud Quota portals:**
+* **Cost Math, Caching & Hot Burn:** AI Studio tracks a 4-way token split (**Uncached Input**, **Cached Read** at ~95% USD discount while still counting 1:1 toward **TPM**, **Visible Output**, and **Thinking** billed at output rate), surfacing live **`$/hr`**, **10m Spend** guard, **Cache Saved**, **`HOT+X%`** spike detection, and estimated **Time-to-Limit Runway**.
+* **Paid-Only Models & Rolling 10-Minute Spend Limits:** On the Gemini Developer API, **`gemini-4-carbon`** and **`gemini-4-neon`** are **Paid-only** (omitted from the embedded `free` profile). In addition to per-model RPM/TPM/RPD limits, Paid Tier 1 and Tier 2 projects enforce a project-wide **rolling 10-minute spend cap** — `gemtop`'s `10m Spend` readout tracks this live (see Google's [Rate Limits docs](https://aistudio.google.com/docs/rate-limits)).
+* **Official Antigravity Quotas (`agy /usage` + Local Burn):** When `-w` is active, `gemtop` polls `agy usage --output-format json` non-blockingly every **15s** (configurable via `"antigravity_usage_poll_seconds"` or `-U`, `min 5s`, `0` to disable CLI subprocess polling) to display the **Gemini pool** `5h` and `Weekly` remaining % bars and reset countdowns alongside local `transcript.jsonl` burn rates (`tok/m` & cache efficiency). When the `agy` CLI is absent or using BYOK, `gemtop` shows an explicit fallback notice while continuing local transcript burn tracking.
+* **Official Google AI Studio & Cloud Quota portals:**
 
 1. **Google AI Studio (Live Rate Limits Dashboard)**: [https://aistudio.google.com/rate-limit](https://aistudio.google.com/rate-limit)  
    *Inspect your exact project-level Gemini 4 RPM, TPM, and RPD allocations for your current billing tier.*
@@ -356,6 +368,7 @@ Inside `gemtop`, simply press `[l]` at any time to view the quota explainer and 
 ---
 
 <a id="security"></a>
+
 ## 🛡️ Security, Privacy & Zero-Trust Guarantees
 
 * **Loopback Binding Only:** Binds strictly to `localhost:<port>` (`127.0.0.1` / `::1`). Never opens external listening sockets (`0.0.0.0`).

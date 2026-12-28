@@ -62,7 +62,7 @@ func TestRecoverWithTerminalRestoreNoPanic(t *testing.T) {
 	}
 }
 
-func TestRestoreTerminalSafeExecution(t *testing.T) {
+func TestRestoreTerminalSafeExecution(_ *testing.T) {
 	// RestoreTerminal should be safe to call multiple times even in test environments without a tty.
 	for i := 0; i < 3; i++ {
 		RestoreTerminal()
