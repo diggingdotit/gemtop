@@ -1,0 +1,33 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - dupl
+    - durationcheck
+    - errorlint
+    - gocognit
+    - nilerr
+    - unparam
+    - unused
+  settings:
+    dupl:
+      threshold: 100
+    gocognit:
+      # TODO(#40-#44): tighten from 45 down to 30 as refactor batches land.
+      min-complexity: 45
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - dupl
+          - gocognit
+      # TODO(#43): remove once GatewayState.Snapshot reuses buildSourceSummary.
+      - path: internal/stats/stats\.go
+        linters:
+          - dupl
+      # TODO(#40-#44): pre-existing >45 cognitive complexity sites; remove as refactored.
+      - path: (cmd/gemtop/main|internal/config/catalog|internal/proxy/proxy|internal/stats/store|internal/tui/input|internal/tui/views)\.go
+        linters:
+          - gocognit

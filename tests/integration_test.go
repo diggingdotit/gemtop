@@ -2,6 +2,7 @@ package tests
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -268,7 +269,11 @@ func TestSecurityHostHeaderGuard(t *testing.T) {
 	reqValid, _ := http.NewRequest("GET", testServer.URL, nil)
 	reqValid.Host = "localhost:8080"
 	respValid, err := client.Do(reqValid)
-	if err != nil || respValid.StatusCode != http.StatusOK {
+	if err != nil {
+		t.Fatalf("localhost:8080 request failed: %v", err)
+	}
+	_ = respValid.Body.Close()
+	if respValid.StatusCode != http.StatusOK {
 		t.Errorf("expected status 200 for localhost:8080, got: %v", respValid.StatusCode)
 	}
 
@@ -276,7 +281,11 @@ func TestSecurityHostHeaderGuard(t *testing.T) {
 	reqIP, _ := http.NewRequest("GET", testServer.URL, nil)
 	reqIP.Host = "127.0.0.1:8080"
 	respIP, err := client.Do(reqIP)
-	if err != nil || respIP.StatusCode != http.StatusOK {
+	if err != nil {
+		t.Fatalf("127.0.0.1:8080 request failed: %v", err)
+	}
+	_ = respIP.Body.Close()
+	if respIP.StatusCode != http.StatusOK {
 		t.Errorf("expected status 200 for 127.0.0.1:8080, got: %v", respIP.StatusCode)
 	}
 
@@ -284,7 +293,11 @@ func TestSecurityHostHeaderGuard(t *testing.T) {
 	reqEvil, _ := http.NewRequest("GET", testServer.URL, nil)
 	reqEvil.Host = "attacker.evil.com:8080"
 	respEvil, err := client.Do(reqEvil)
-	if err != nil || respEvil.StatusCode != http.StatusForbidden {
+	if err != nil {
+		t.Fatalf("attacker.evil.com request failed: %v", err)
+	}
+	_ = respEvil.Body.Close()
+	if respEvil.StatusCode != http.StatusForbidden {
 		t.Errorf("expected status 403 Forbidden for attacker.evil.com, got: %v", respEvil.StatusCode)
 	}
 }
@@ -308,7 +321,7 @@ func TestLargeTailBufferBoundedSafety(t *testing.T) {
 	for {
 		n, err := inspecting.Read(buf)
 		totalRead += n
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
