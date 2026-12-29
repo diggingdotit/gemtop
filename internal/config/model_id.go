@@ -13,6 +13,8 @@ func NormalizeModelID(raw string) string {
 	s = strings.TrimPrefix(s, "/")
 	if strings.HasPrefix(s, "v1beta/") {
 		s = strings.TrimPrefix(s, "v1beta/")
+	} else if strings.HasPrefix(s, "v1alpha/") {
+		s = strings.TrimPrefix(s, "v1alpha/")
 	} else if strings.HasPrefix(s, "v1/") {
 		s = strings.TrimPrefix(s, "v1/")
 	}

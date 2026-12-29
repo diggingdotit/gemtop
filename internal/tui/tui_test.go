@@ -1469,3 +1469,58 @@ func TestRenderAntigravityClaudePoolDynamicVisibilityAndBudget(t *testing.T) {
 		t.Errorf("expected Gemini pool ordered above Claude pool regardless of input slice order:\n%s", outBothNoColor)
 	}
 }
+
+func TestResolveSectionScrollBoundsMatchesRenderWithConfigAndSpendWarnings(t *testing.T) {
+	now := time.Now()
+	cat := testCatalog()
+
+	makeAgyOverflowState := func(configWarning string, spend10mWarn float64, withProxySpend bool) *stats.GatewayState {
+		s := stats.NewGatewayState("paid", false, nil, 4)
+		s.SetCatalog(cat)
+		s.SetSources([]string{"Proxy", "Antigravity"})
+		if configWarning != "" {
+			s.SetConfigWarning(configWarning)
+		}
+		if spend10mWarn > 0 {
+			s.SetSpend10mWarnUSD(spend10mWarn)
+		}
+		if withProxySpend {
+			s.RecordCompletionWithSource(config.SourceProxy, "gemini-4-neon", 200, stats.UsageMetadata{
+				PromptTokenCount:     1_000_000,
+				CandidatesTokenCount: 200_000,
+				TotalTokenCount:      1_200_000,
+			}, true, 0, "")
+		}
+		for i := 0; i < 30; i++ {
+			s.RecordCompletionWithSource(config.SourceAntigravity, fmt.Sprintf("gemini-synth-%02d", i), 200, stats.UsageMetadata{
+				PromptTokenCount:     1000,
+				CandidatesTokenCount: 200,
+				TotalTokenCount:      1200,
+			}, true, 0, "")
+		}
+		return s
+	}
+
+	view := NewViewState(config.SortByTokens)
+	view.SetFocusSection(SectionAntigravity)
+
+	// Baseline without health alerts at 34 rows (tierDetailed).
+	baseSnap := makeAgyOverflowState("", 0, false).DashboardView(now)
+	_, basePage := ResolveSectionScrollBounds(baseSnap, view.Snapshot(), 34, now)
+
+	// 1. Active ConfigWarning triggers expandHealth (+1 health line => -1 agy row).
+	cfgWarnSnap := makeAgyOverflowState("invalid custom profiles JSON", 0, false).DashboardView(now)
+	_, cfgWarnPage := ResolveSectionScrollBounds(cfgWarnSnap, view.Snapshot(), 34, now)
+	if cfgWarnPage != basePage-1 {
+		t.Errorf("ConfigWarning scroll pageSize = %d; want %d (basePage-1)", cfgWarnPage, basePage-1)
+	}
+
+	// 2. Active 10m spend warning triggers expandHealth (+1 health line => -1 agy row).
+	spendBaseSnap := makeAgyOverflowState("", 0, true).DashboardView(now)
+	_, spendBasePage := ResolveSectionScrollBounds(spendBaseSnap, view.Snapshot(), 34, now)
+	spendWarnSnap := makeAgyOverflowState("", 0.01, true).DashboardView(now)
+	_, spendWarnPage := ResolveSectionScrollBounds(spendWarnSnap, view.Snapshot(), 34, now)
+	if spendWarnPage != spendBasePage-1 {
+		t.Errorf("Spend10mWarn scroll pageSize = %d; want %d (spendBasePage-1)", spendWarnPage, spendBasePage-1)
+	}
+}

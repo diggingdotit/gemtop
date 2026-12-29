@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -329,8 +328,20 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 		return err
 	}
 
-	catalog.LoadCustomProfiles(opts.profilesFile)
-	catalog.ApplyOverride(activeProfile, opts.override)
+	if profErr := catalog.LoadCustomProfiles(opts.profilesFile); profErr != nil {
+		profWarn := terminal.SanitizeTerminalString(profErr.Error())
+		if cfgWarning != "" {
+			cfgWarning += "; " + profWarn
+		} else {
+			cfgWarning = profWarn
+		}
+		if opts.plain || !isTerminal {
+			_, _ = fmt.Fprintf(stderr, "Warning: failed to load custom profiles: %s\n", profWarn)
+		}
+	}
+	if overrideErr := catalog.ApplyOverride(activeProfile, opts.override); overrideErr != nil {
+		return fmt.Errorf("invalid -o override: %w", overrideErr)
+	}
 	driftDetected, driftLegacyModels, driftBaselineMajor := catalog.DriftStatus()
 
 	stateFilePath := config.ResolveStateFilePath(opts.stateFile, port)
@@ -414,7 +425,7 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 		timeoutSec = opts.timeout
 	}
 
-	proxyHandler := proxy.NewGatewayReverseProxy(targetURL, time.Duration(timeoutSec)*time.Second, gatewayState, catalog)
+	proxyHandler := proxy.NewGatewayReverseProxy(targetURL, time.Duration(timeoutSec)*time.Second, gatewayState, catalog, cfg.AllowedHosts)
 	handler := proxy.NewGatewayHandler(proxyHandler, cfg.AllowedHosts, gatewayState, port)
 
 	// Section 5.5: HTTP server timeout hardening against slow connection starvation.
@@ -461,7 +472,7 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 
 	go func() {
 		if serveErr := server.Serve(listener); serveErr != nil && serveErr != http.ErrServerClosed {
-			log.Printf("Proxy error: %v", serveErr)
+			_, _ = fmt.Fprintf(stderr, "Proxy error: %v\n", serveErr)
 			cancel()
 		}
 	}()
@@ -503,6 +514,7 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 		opts:            opts,
 		port:            port,
 		stdout:          stdout,
+		stderr:          stderr,
 		pacificLoc:      pacificLoc,
 		refreshDuration: refreshDuration,
 		catalog:         catalog,
@@ -540,6 +552,7 @@ type eventLoopParams struct {
 	opts            cliFlags
 	port            int
 	stdout          io.Writer
+	stderr          io.Writer
 	pacificLoc      *time.Location
 	refreshDuration time.Duration
 	catalog         *config.Catalog
@@ -561,12 +574,12 @@ func runEventLoop(ctx context.Context, p eventLoopParams) {
 	flushTicker := time.NewTicker(30 * time.Second)
 	defer flushTicker.Stop()
 
-	lastPacificDate := time.Now().In(p.pacificLoc).Format("2006-01-02")
-	firstRender := true
-
-	if !p.opts.plain {
-		_, _ = fmt.Fprint(p.stdout, "\033[2J\033[H")
+	stderr := p.stderr
+	if stderr == nil {
+		stderr = io.Discard
 	}
+
+	lastPacificDate := time.Now().In(p.pacificLoc).Format("2006-01-02")
 
 	renderScreen := func(now time.Time) {
 		if p.opts.plain {
@@ -600,29 +613,38 @@ func runEventLoop(ctx context.Context, p eventLoopParams) {
 		_, _ = fmt.Fprint(p.stdout, "\033[H"+tui.FormatScreen(output))
 	}
 
+	if !p.opts.plain && ctx.Err() == nil {
+		_, _ = fmt.Fprint(p.stdout, "\033[2J\033[H")
+		renderScreen(time.Now())
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
+			var shutdownWarnings []string
 			shutdownCtx, sCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			if err := p.server.Shutdown(shutdownCtx); err != nil {
-				log.Printf("warning: graceful HTTP shutdown failed (%v); forcing close", err)
+				shutdownWarnings = append(shutdownWarnings, fmt.Sprintf("graceful HTTP shutdown failed (%v); forcing close", err))
 				_ = p.server.Close()
 			}
 			sCancel()
 			p.watcherWG.Wait()
 			if p.usageLogger != nil {
 				if err := p.usageLogger.Close(); err != nil {
-					log.Printf("warning: failed to close usage log: %v", err)
+					shutdownWarnings = append(shutdownWarnings, fmt.Sprintf("failed to close usage log: %v", err))
 				}
 			}
 			if err := p.stateStore.Save(p.gatewayState); err != nil {
-				log.Printf("warning: failed to save state on shutdown: %v", err)
+				shutdownWarnings = append(shutdownWarnings, fmt.Sprintf("failed to save state on shutdown: %v", err))
 			}
 			if err := config.EnsureSecureConfigPermissions(p.opts.configFile); err != nil {
-				log.Printf("warning: secure config permissions check: %v", err)
+				shutdownWarnings = append(shutdownWarnings, fmt.Sprintf("secure config permissions check: %v", err))
 			}
 			if p.restoreTerminal != nil {
 				p.restoreTerminal()
+			}
+			for _, w := range shutdownWarnings {
+				_, _ = fmt.Fprintf(stderr, "warning: %s\n", w)
 			}
 			_, _ = fmt.Fprintln(p.stdout, "\ngemtop: Clean shutdown completed.")
 			return
@@ -637,10 +659,9 @@ func runEventLoop(ctx context.Context, p eventLoopParams) {
 			p.stateStore.CheckMidnightRollover(p.gatewayState, &lastPacificDate)
 			p.gatewayState.RecalculateWindows(now)
 
-			if p.viewState.Snapshot().IsPaused && !firstRender {
+			if p.viewState.Snapshot().IsPaused {
 				continue
 			}
-			firstRender = false
 			renderScreen(now)
 		}
 	}

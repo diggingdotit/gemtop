@@ -37,6 +37,19 @@ func writeLocalJSON(rw http.ResponseWriter, req *http.Request, origin string, pa
 	_, _ = rw.Write(append(data, '\n'))
 }
 
+func requireReadMethod(rw http.ResponseWriter, req *http.Request, origin string) bool {
+	if req.Method == http.MethodGet || req.Method == http.MethodHead {
+		return true
+	}
+	if origin != "" {
+		rw.Header().Set("Access-Control-Allow-Origin", origin)
+		rw.Header().Add("Vary", "Origin")
+	}
+	rw.Header().Set("Allow", "GET, HEAD, OPTIONS")
+	http.Error(rw, "Method Not Allowed", http.StatusMethodNotAllowed)
+	return false
+}
+
 // NewGatewayHandler wraps proxyHandler with gemtop's loopback security guards
 // (Host DNS-rebinding guard, Origin CSRF guard, Sec-Fetch-Site check), local
 // OPTIONS CORS preflight handling for verified loopback browser origins, and
@@ -49,7 +62,7 @@ func NewGatewayHandler(proxyHandler http.Handler, allowedHosts []string, telemet
 			return
 		}
 		// Section 5.2: Origin validation (Anti-CSRF / Drive-by cross-site attack guard).
-		origin, originOK := validateOriginHeaders(req.Header)
+		origin, originOK := validateOriginHeaders(req.Header, allowedHosts)
 		if !originOK {
 			http.Error(rw, "Forbidden: Cross-origin request blocked by gemtop security policy", http.StatusForbidden)
 			return
@@ -71,13 +84,7 @@ func NewGatewayHandler(proxyHandler http.Handler, allowedHosts []string, telemet
 		// Internal gateway endpoints: serve locally without proxying upstream or mutating metrics.
 		switch req.URL.Path {
 		case "/__gemtop/health":
-			if req.Method != http.MethodGet && req.Method != http.MethodHead {
-				if origin != "" {
-					rw.Header().Set("Access-Control-Allow-Origin", origin)
-					rw.Header().Add("Vary", "Origin")
-				}
-				rw.Header().Set("Allow", "GET, HEAD, OPTIONS")
-				http.Error(rw, "Method Not Allowed", http.StatusMethodNotAllowed)
+			if !requireReadMethod(rw, req, origin) {
 				return
 			}
 			var uptimeSec int64
@@ -93,13 +100,7 @@ func NewGatewayHandler(proxyHandler http.Handler, allowedHosts []string, telemet
 			return
 
 		case "/__gemtop/status":
-			if req.Method != http.MethodGet && req.Method != http.MethodHead {
-				if origin != "" {
-					rw.Header().Set("Access-Control-Allow-Origin", origin)
-					rw.Header().Add("Vary", "Origin")
-				}
-				rw.Header().Set("Allow", "GET, HEAD, OPTIONS")
-				http.Error(rw, "Method Not Allowed", http.StatusMethodNotAllowed)
+			if !requireReadMethod(rw, req, origin) {
 				return
 			}
 			var snap stats.StatusSnapshot

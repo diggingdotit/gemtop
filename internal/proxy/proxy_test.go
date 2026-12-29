@@ -744,3 +744,76 @@ func TestNewGatewayReverseProxyWebSocketUpgrade(t *testing.T) {
 		t.Errorf("expected zero upstream errors on 101 upgrade, got Total5xx=%d LastClientError=%q", dash.Total5xx, dash.LastClientError)
 	}
 }
+
+func TestNewGatewayHandlerCustomAllowedHostsOrigin(t *testing.T) {
+	var seenAPIKey string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAPIKey = r.Header.Get("x-goog-api-key")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2,"totalTokenCount":7}}`))
+	}))
+	defer upstream.Close()
+
+	targetURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse upstream url: %v", err)
+	}
+
+	allowed := []string{"devbox.local"}
+	state := stats.NewGatewayState("paid", false, nil, 4)
+	keyProv := KeyProviderFunc(func(string) string { return "custom-host-test-key" })
+	rp := NewGatewayReverseProxy(targetURL, 5*time.Second, state, keyProv, allowed)
+	gw := NewGatewayHandler(rp, allowed, state, 8080)
+
+	// 1. OPTIONS preflight from custom allowed_hosts Origin succeeds.
+	preflight := httptest.NewRequest(http.MethodOptions, "http://devbox.local:8080/v1beta/models/gemini-4-neon:generateContent", nil)
+	preflight.Host = "devbox.local:8080"
+	preflight.Header.Set("Origin", "http://devbox.local:3000")
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, preflight)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("OPTIONS custom allowed origin status = %d; want 204", rec.Code)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "http://devbox.local:3000" {
+		t.Errorf("OPTIONS ACAO = %q; want http://devbox.local:3000", got)
+	}
+
+	// 2. Local /__gemtop/health accepts custom allowed_hosts Origin and echoes ACAO.
+	healthReq := httptest.NewRequest(http.MethodGet, "http://devbox.local:8080/__gemtop/health", nil)
+	healthReq.Host = "devbox.local:8080"
+	healthReq.Header.Set("Origin", "http://devbox.local:3000")
+	rec = httptest.NewRecorder()
+	gw.ServeHTTP(rec, healthReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /__gemtop/health custom allowed origin status = %d; want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "http://devbox.local:3000" {
+		t.Errorf("health ACAO = %q; want http://devbox.local:3000", got)
+	}
+
+	// 3. Proxied POST with custom allowed_hosts Origin echoes ACAO and injects fallback API key.
+	proxyReq := httptest.NewRequest(http.MethodPost, "http://devbox.local:8080/v1beta/models/gemini-4-neon:generateContent", strings.NewReader(`{}`))
+	proxyReq.Host = "devbox.local:8080"
+	proxyReq.Header.Set("Origin", "http://devbox.local:3000")
+	rec = httptest.NewRecorder()
+	gw.ServeHTTP(rec, proxyReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("proxied POST custom allowed origin status = %d; want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "http://devbox.local:3000" {
+		t.Errorf("proxied ACAO = %q; want http://devbox.local:3000", got)
+	}
+	if seenAPIKey != "custom-host-test-key" {
+		t.Errorf("proxied fallback API key = %q; want custom-host-test-key", seenAPIKey)
+	}
+
+	// 4. Unlisted Origin is still rejected with 403 Forbidden.
+	evilReq := httptest.NewRequest(http.MethodGet, "http://devbox.local:8080/__gemtop/health", nil)
+	evilReq.Host = "devbox.local:8080"
+	evilReq.Header.Set("Origin", "https://evil.example")
+	rec = httptest.NewRecorder()
+	gw.ServeHTTP(rec, evilReq)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("unlisted Origin status = %d; want 403", rec.Code)
+	}
+}

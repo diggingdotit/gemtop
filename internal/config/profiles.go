@@ -3,7 +3,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
-	"log"
+	"fmt"
 	"os"
 	"sort"
 	"strconv"
@@ -55,21 +55,21 @@ func cloneAppConfig(cfg AppConfig) AppConfig {
 }
 
 // LoadCustomProfiles loads custom quota profiles from the specified JSON file
-// into the catalog and refreshes drift detection state.
-func (c *Catalog) LoadCustomProfiles(filePath string) {
+// into the catalog and refreshes drift detection state. Missing files are
+// treated as optional and return nil.
+func (c *Catalog) LoadCustomProfiles(filePath string) error {
 	resolved := ExpandHome(filePath)
 	data, err := fsutil.ReadBoundedRegularFile(resolved, maxConfigFileBytes)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			log.Printf("Warning: skipping custom profiles file %s: %v", resolved, err)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil // Custom profiles file is optional.
 		}
-		return // Custom profiles file is optional.
+		return fmt.Errorf("custom profiles %s: %w", resolved, err)
 	}
 
 	var custom map[string]Profile
 	if err := json.Unmarshal(data, &custom); err != nil {
-		log.Printf("Warning: invalid JSON in custom profiles file %s: %v", resolved, err)
-		return
+		return fmt.Errorf("invalid JSON in custom profiles %s: %w", resolved, err)
 	}
 
 	c.mu.Lock()
@@ -78,24 +78,26 @@ func (c *Catalog) LoadCustomProfiles(filePath string) {
 		c.profiles[name] = cloneProfile(p)
 	}
 	c.recomputeDriftLocked(c.profiles)
+	return nil
 }
 
 // ApplyOverride parses and applies ad-hoc model quota overrides (e.g., "model:rpm=30,tpm=2000000,rpd=3000"),
 // preserving baseline TPM/RPD limits for partial overrides and refreshing drift detection state.
-func (c *Catalog) ApplyOverride(activeProfile, overrideStr string) {
-	if strings.TrimSpace(overrideStr) == "" {
-		return
+func (c *Catalog) ApplyOverride(activeProfile, overrideStr string) error {
+	trimmed := strings.TrimSpace(overrideStr)
+	if trimmed == "" {
+		return nil
 	}
 
-	idx := strings.LastIndex(overrideStr, ":")
-	if idx <= 0 || idx >= len(overrideStr)-1 {
-		return
+	idx := strings.LastIndex(trimmed, ":")
+	if idx <= 0 || idx >= len(trimmed)-1 {
+		return fmt.Errorf("malformed override %q: expected model:key=value", overrideStr)
 	}
-	model := NormalizeModelID(overrideStr[:idx])
+	model := NormalizeModelID(trimmed[:idx])
 	if model == "" {
-		return
+		return fmt.Errorf("malformed override %q: empty model name", overrideStr)
 	}
-	rules := strings.Split(overrideStr[idx+1:], ",")
+	rules := strings.Split(trimmed[idx+1:], ",")
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -116,12 +118,12 @@ func (c *Catalog) ApplyOverride(activeProfile, overrideStr string) {
 	for _, rule := range rules {
 		kv := strings.Split(strings.TrimSpace(rule), "=")
 		if len(kv) != 2 {
-			continue
+			return fmt.Errorf("malformed override rule %q: expected key=value", strings.TrimSpace(rule))
 		}
 		key := strings.ToLower(strings.TrimSpace(kv[0]))
 		val, err := strconv.Atoi(strings.TrimSpace(kv[1]))
 		if err != nil || val < 0 {
-			continue
+			return fmt.Errorf("invalid value for %q in override %q: must be a non-negative integer", key, overrideStr)
 		}
 		switch key {
 		case "rpm":
@@ -133,15 +135,18 @@ func (c *Catalog) ApplyOverride(activeProfile, overrideStr string) {
 		case "rpd":
 			limits.RPD = val
 			applied = true
+		default:
+			return fmt.Errorf("unknown override key %q: expected rpm, tpm, or rpd", key)
 		}
 	}
 	if !applied {
-		return
+		return fmt.Errorf("malformed override %q: no quota limits specified", overrideStr)
 	}
 
 	p.Models[model] = limits
 	c.profiles[activeProfile] = p
 	c.recomputeDriftLocked(c.profiles)
+	return nil
 }
 
 func (c *Catalog) resolveLimitsLocked(profileName, modelName string) ModelLimits {

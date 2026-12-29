@@ -58,7 +58,7 @@ type KeyProviderFunc func(profileName string) string
 func (f KeyProviderFunc) ProfileAPIKey(profileName string) string { return f(profileName) }
 
 // NewGatewayReverseProxy constructs a configured httputil.ReverseProxy using the Go 1.22+ Rewrite hook.
-func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, telemetry Telemetry, keyProvider KeyProvider) *httputil.ReverseProxy {
+func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, telemetry Telemetry, keyProvider KeyProvider, allowedHosts ...[]string) *httputil.ReverseProxy {
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(targetURL)
@@ -68,7 +68,7 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, telemetry
 			// Fallback: If client did not provide an API key in query params or headers,
 			// inject key from active profile, appConfig, or ambient environment variables ONLY for safe local non-cross-origin requests.
 			if r.In.URL.Query().Get("key") == "" && r.In.Header.Get("x-goog-api-key") == "" && r.In.Header.Get("Authorization") == "" {
-				if _, originOK := validateOriginHeaders(r.In.Header); originOK && !isCrossSiteRequest(r.In.Header) {
+				if _, originOK := validateOriginHeaders(r.In.Header, allowedHosts...); originOK && !isCrossSiteRequest(r.In.Header) {
 					activeProfile := ""
 					if telemetry != nil {
 						activeProfile = telemetry.ActiveProfile()
@@ -109,7 +109,7 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, telemetry
 				telemetry.RecordUpstreamError(fmt.Sprintf("502 Bad Gateway (Upstream error for %s)", sanitizedURL))
 			}
 
-			if origin, originOK := validateOriginHeaders(req.Header); originOK && origin != "" && !isCrossSiteRequest(req.Header) {
+			if origin, originOK := validateOriginHeaders(req.Header, allowedHosts...); originOK && origin != "" && !isCrossSiteRequest(req.Header) {
 				rw.Header().Set("Access-Control-Allow-Origin", origin)
 				addVaryHeader(rw.Header(), "Origin")
 			}
@@ -119,7 +119,7 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, telemetry
 			modelName := config.ModelIDSystemOrMeta
 			isInteractions := false
 			if res.Request != nil {
-				if origin, originOK := validateOriginHeaders(res.Request.Header); originOK && origin != "" && !isCrossSiteRequest(res.Request.Header) {
+				if origin, originOK := validateOriginHeaders(res.Request.Header, allowedHosts...); originOK && origin != "" && !isCrossSiteRequest(res.Request.Header) {
 					res.Header.Set("Access-Control-Allow-Origin", origin)
 					addVaryHeader(res.Header, "Origin")
 				} else {
@@ -541,14 +541,18 @@ func ResolveModelName(urlPath string) string {
 	return config.ModelIDSystemOrMeta
 }
 
-// IsAllowedHost validates incoming Host header against local loopback and optional custom allowed hosts.
-func IsAllowedHost(hostHeader string, customAllowed ...[]string) bool {
-	host := hostHeader
-	if h, _, err := net.SplitHostPort(hostHeader); err == nil {
+func normalizeHost(raw string) string {
+	host := raw
+	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
 	host = strings.Trim(host, "[]")
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	return strings.TrimSuffix(strings.ToLower(host), ".")
+}
+
+// IsAllowedHost validates incoming Host header against local loopback and optional custom allowed hosts.
+func IsAllowedHost(hostHeader string, customAllowed ...[]string) bool {
+	host := normalizeHost(hostHeader)
 	if host == "localhost" {
 		return true
 	}
@@ -559,13 +563,7 @@ func IsAllowedHost(hostHeader string, customAllowed ...[]string) bool {
 
 	if len(customAllowed) > 0 {
 		for _, allowed := range customAllowed[0] {
-			clean := allowed
-			if h, _, err := net.SplitHostPort(clean); err == nil {
-				clean = h
-			}
-			clean = strings.Trim(clean, "[]")
-			clean = strings.TrimSuffix(strings.ToLower(clean), ".")
-			if host == clean {
+			if host == normalizeHost(allowed) {
 				return true
 			}
 		}
@@ -594,8 +592,8 @@ func IsAllowedOrigin(originHeader string, customAllowed ...[]string) bool {
 }
 
 // validateOriginHeaders inspects all Origin headers on a request. It rejects requests
-// carrying multiple Origin headers (header smuggling / bypass) or any non-loopback origin.
-func validateOriginHeaders(h http.Header) (origin string, ok bool) {
+// carrying multiple Origin headers (header smuggling / bypass) or any non-allowed origin.
+func validateOriginHeaders(h http.Header, customAllowed ...[]string) (origin string, ok bool) {
 	origins := h.Values("Origin")
 	if len(origins) == 0 {
 		return "", true
@@ -606,7 +604,7 @@ func validateOriginHeaders(h http.Header) (origin string, ok bool) {
 	if origins[0] == "" {
 		return "", true
 	}
-	if !IsAllowedOrigin(origins[0]) {
+	if !IsAllowedOrigin(origins[0], customAllowed...) {
 		return "", false
 	}
 	return origins[0], true

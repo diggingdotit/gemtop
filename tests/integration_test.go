@@ -368,7 +368,9 @@ func TestCustomProfilesLoading(t *testing.T) {
 	}
 
 	cat := config.NewDefaultCatalog()
-	cat.LoadCustomProfiles(profileFile)
+	if err := cat.LoadCustomProfiles(profileFile); err != nil {
+		t.Fatalf("LoadCustomProfiles failed: %v", err)
+	}
 
 	limitsFlash := cat.LimitsForModel("ai-course-uk", "gemini-3.8-flash")
 	if limitsFlash.RPM != 60 || limitsFlash.TPM != 3000000 || limitsFlash.RPD != 4000 {

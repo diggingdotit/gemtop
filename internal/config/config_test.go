@@ -22,7 +22,9 @@ func TestProfileOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to load default config: %v", err)
 	}
-	cat.ApplyOverride("paid", "gemini-3.8-flash:rpm=45,tpm=3000000,rpd=5000")
+	if err := cat.ApplyOverride("paid", "gemini-3.8-flash:rpm=45,tpm=3000000,rpd=5000"); err != nil {
+		t.Fatalf("ApplyOverride failed: %v", err)
+	}
 
 	limits := cat.LimitsForModel("paid", "gemini-3.8-flash")
 	if limits.RPM != 45 {
@@ -603,7 +605,9 @@ func TestGetProfileAPIKey(t *testing.T) {
 		t.Fatalf("failed to write profiles file: %v", err)
 	}
 
-	cat.LoadCustomProfiles(profilesPath)
+	if err := cat.LoadCustomProfiles(profilesPath); err != nil {
+		t.Fatalf("LoadCustomProfiles failed: %v", err)
+	}
 
 	if got := cat.ProfileAPIKey("keyed"); got != "dummy-profile-secret" {
 		t.Errorf("ProfileAPIKey(keyed) = %q; want %q", got, "dummy-profile-secret")
@@ -619,7 +623,9 @@ func TestGetProfileAPIKey(t *testing.T) {
 	cfgWithKey := cat.AppConfig()
 	cfgWithKey.APIKey = "dummy-top-level-fallback"
 	cat.SetAppConfig(cfgWithKey)
-	cat.LoadCustomProfiles(profilesPath)
+	if err := cat.LoadCustomProfiles(profilesPath); err != nil {
+		t.Fatalf("LoadCustomProfiles failed: %v", err)
+	}
 	if got := cat.ProfileAPIKey("keyed"); got != "dummy-profile-secret" {
 		t.Errorf("profile key should take precedence over top-level key, got %q", got)
 	}
@@ -827,8 +833,12 @@ func TestGetLimitsForModelResolutionChain(t *testing.T) {
 	if lim := cat.LimitsForModel("free", "gemini-3.5-flash-lite-001"); lim.RPM != 30 || lim.TPM != 1000000 || lim.RPD != 1500 {
 		t.Errorf("expected gemini-3.5-flash-lite-001 to inherit gemini-3.5-flash-lite free limits, got %+v", lim)
 	}
-	cat.ApplyOverride("paid", "gemini-5-flash:rpm=800,tpm=3000000,rpd=0")
-	cat.ApplyOverride("paid", "gemini-5-flash-lite:rpm=2000,tpm=8000000,rpd=0")
+	if err := cat.ApplyOverride("paid", "gemini-5-flash:rpm=800,tpm=3000000,rpd=0"); err != nil {
+		t.Fatalf("ApplyOverride failed: %v", err)
+	}
+	if err := cat.ApplyOverride("paid", "gemini-5-flash-lite:rpm=2000,tpm=8000000,rpd=0"); err != nil {
+		t.Fatalf("ApplyOverride failed: %v", err)
+	}
 	if lim := cat.LimitsForModel("paid", "gemini-5-flash-lite-preview-09"); lim.RPM != 2000 || lim.TPM != 8000000 {
 		t.Errorf("expected longest prefix gemini-5-flash-lite to win, got %+v", lim)
 	}
@@ -863,14 +873,20 @@ func TestApplyOverrideEdgeCasesDeepCopyAndDrift(t *testing.T) {
 	if err := os.WriteFile(profilesPath, []byte(`{"nilprof": {"description": "Nil Models Map", "models": null}}`), 0600); err != nil {
 		t.Fatalf("failed to write custom profiles: %v", err)
 	}
-	cat.LoadCustomProfiles(profilesPath)
-	cat.ApplyOverride("nilprof", "gemini-5-pro:rpm=75")
+	if err := cat.LoadCustomProfiles(profilesPath); err != nil {
+		t.Fatalf("LoadCustomProfiles failed: %v", err)
+	}
+	if err := cat.ApplyOverride("nilprof", "gemini-5-pro:rpm=75"); err != nil {
+		t.Fatalf("ApplyOverride(nilprof) failed: %v", err)
+	}
 	if lim := cat.LimitsForModel("nilprof", "gemini-5-pro"); lim.RPM != 75 || lim.TPM != 4000000 {
 		t.Errorf("expected partial override on nilprof to set RPM=75 and preserve baseline TPM=4000000, got %+v", lim)
 	}
 
 	// 2. Partial override on free tier unlisted Gemini 5+ model preserves free baseline TPM and RPD.
-	cat.ApplyOverride("free", "gemini-5-pro:rpm=25")
+	if err := cat.ApplyOverride("free", "gemini-5-pro:rpm=25"); err != nil {
+		t.Fatalf("ApplyOverride(free) failed: %v", err)
+	}
 	if lim := cat.LimitsForModel("free", "gemini-5-pro"); lim.RPM != 25 || lim.TPM != 1000000 || lim.RPD != 1500 {
 		t.Errorf("expected partial free override to preserve TPM=1000000 and RPD=1500, got %+v", lim)
 	}
@@ -899,8 +915,12 @@ func TestApplyOverrideEdgeCasesDeepCopyAndDrift(t *testing.T) {
 	}`), 0600); err != nil {
 		t.Fatalf("failed to write legacy profiles: %v", err)
 	}
-	freshCat.LoadCustomProfiles(legacyProfilesPath)
-	freshCat.ApplyOverride("paid", "models/GEMINI-4-ARGON:rpm=10")
+	if err := freshCat.LoadCustomProfiles(legacyProfilesPath); err != nil {
+		t.Fatalf("LoadCustomProfiles(legacy) failed: %v", err)
+	}
+	if err := freshCat.ApplyOverride("paid", "models/GEMINI-4-ARGON:rpm=10"); err != nil {
+		t.Fatalf("ApplyOverride(argon) failed: %v", err)
+	}
 
 	detected, depModels, _ := freshCat.DriftStatus()
 	wantSorted := []string{"gemini-2.5-pro", "gemini-4-argon", "gemini-pro"}
@@ -916,7 +936,7 @@ func TestApplyOverrideEdgeCasesDeepCopyAndDrift(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < 25; i++ {
 				if id%2 == 0 {
-					freshCat.ApplyOverride("paid", fmt.Sprintf("gemini-5-flash:rpm=%d", 100+i))
+					_ = freshCat.ApplyOverride("paid", fmt.Sprintf("gemini-5-flash:rpm=%d", 100+i))
 				} else {
 					_ = freshCat.LimitsForModel("paid", "gemini-5-flash")
 					_, _, _ = freshCat.DriftStatus()
@@ -1319,10 +1339,12 @@ func TestLoadAppConfigRejectsOversizedAndNonRegularFiles(t *testing.T) {
 		t.Errorf("expected LoadCatalog to reject file exceeding %d bytes", maxConfigFileBytes)
 	}
 
-	// 3. LoadCustomProfiles must skip oversized files cleanly without mutating existing profiles.
+	// 3. LoadCustomProfiles must reject oversized files cleanly without mutating existing profiles.
 	cat := NewDefaultCatalog()
 	before := cat.SortedProfileNames()
-	cat.LoadCustomProfiles(oversizedPath)
+	if err := cat.LoadCustomProfiles(oversizedPath); err == nil {
+		t.Errorf("LoadCustomProfiles(oversized) = nil; want error")
+	}
 	after := cat.SortedProfileNames()
 	if !reflect.DeepEqual(before, after) {
 		t.Errorf("LoadCustomProfiles mutated profiles on oversized file: before=%v after=%v", before, after)
@@ -1584,5 +1606,58 @@ func TestAntigravityUsagePollIntervalResolution(t *testing.T) {
 				t.Errorf("ResolveAntigravityUsagePollSeconds(%d) = %v; want %v", tc.cliOverride, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestNormalizeModelIDStripsV1Alpha(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"v1alpha/models/gemini-4-neon:generateContent": "gemini-4-neon",
+		"/v1alpha/gemini-4-carbon":                     "gemini-4-carbon",
+		"V1ALPHA/tunedModels/my-model:stream":          "my-model",
+	}
+	for raw, want := range cases {
+		if got := NormalizeModelID(raw); got != want {
+			t.Errorf("NormalizeModelID(%q) = %q; want %q", raw, got, want)
+		}
+	}
+}
+
+func TestLoadCustomProfilesAndApplyOverrideReturnErrors(t *testing.T) {
+	t.Parallel()
+	cat := NewDefaultCatalog()
+
+	// Missing optional custom profiles file returns nil.
+	if err := cat.LoadCustomProfiles(filepath.Join(t.TempDir(), "does-not-exist.json")); err != nil {
+		t.Errorf("LoadCustomProfiles(missing) = %v; want nil", err)
+	}
+
+	// Malformed JSON returns a descriptive error.
+	badPath := filepath.Join(t.TempDir(), "bad-profiles.json")
+	if err := os.WriteFile(badPath, []byte(`{"broken":`), 0600); err != nil {
+		t.Fatalf("write bad profiles: %v", err)
+	}
+	if err := cat.LoadCustomProfiles(badPath); err == nil {
+		t.Errorf("LoadCustomProfiles(malformed JSON) = nil; want error")
+	}
+
+	// Empty override is a no-op returning nil.
+	if err := cat.ApplyOverride("paid", "   "); err != nil {
+		t.Errorf("ApplyOverride(empty) = %v; want nil", err)
+	}
+
+	// Malformed overrides return errors instead of being silently dropped.
+	for _, bad := range []string{
+		"no-colon",
+		":rpm=10",
+		"gemini-4-neon:",
+		"gemini-4-neon:rpm=-5",
+		"gemini-4-neon:rpm=abc",
+		"gemini-4-neon:unknown=10",
+		"gemini-4-neon:rpm=10,bogus",
+	} {
+		if err := cat.ApplyOverride("paid", bad); err == nil {
+			t.Errorf("ApplyOverride(%q) = nil; want error", bad)
+		}
 	}
 }

@@ -484,13 +484,9 @@ func (r *Renderer) renderHealthAndFooter(buf *strings.Builder, snap stats.Dashbo
 // adapting visible model counts and verbosity dynamically to termHeight.
 func (r *Renderer) RenderActiveDashboard(snap stats.DashboardSnapshot, view ViewSnapshot, catalog QuotaCatalog, port int, termHeight int, now time.Time) string {
 	cat := resolveCatalog(catalog)
-	h := termHeight
-	if h <= 0 {
-		h = MinTermRows
-	}
-	if now.IsZero() {
-		now = time.Now()
-	}
+	frame := resolveFrameLayout(snap, view, termHeight, now)
+	h := frame.height
+	now = frame.now
 
 	var buf strings.Builder
 	pName := terminal.SanitizeTerminalString(snap.Profile)
@@ -500,12 +496,11 @@ func (r *Renderer) RenderActiveDashboard(snap stats.DashboardSnapshot, view View
 	}
 	uptimeStr := fmt.Sprintf("%02dh%02dm", int(uptime.Hours()), int(uptime.Minutes())%60)
 
-	throttled := snap.Total429 > 0 && !snap.Last429Time.IsZero() && now.Sub(snap.Last429Time) < 5*time.Minute
 	retrySec := computeRetryRemaining(snap, now)
 	statusLabel := r.ansi("\033[32m") + "● NOMINAL" + r.ansi("\033[0m")
 	if view.IsPaused {
 		statusLabel = r.ansi("\033[33m") + "⏸ PAUSED" + r.ansi("\033[0m")
-	} else if throttled {
+	} else if frame.throttled {
 		if retrySec > 0 {
 			statusLabel = r.ansi("\033[1;31m") + fmt.Sprintf("🛑 THROTTLED (%ds)", retrySec) + r.ansi("\033[0m")
 		} else {
@@ -513,26 +508,9 @@ func (r *Renderer) RenderActiveDashboard(snap stats.DashboardSnapshot, view View
 		}
 	}
 
-	proxyModels := snap.ProxyModels
-	agyModels := snap.AntigravityModels
-	if len(proxyModels) == 0 && len(agyModels) == 0 && len(snap.Models) > 0 && !snap.AntigravityQuotas.Available {
-		proxyModels = snap.Models
-	}
-
-	proxyOrdered := sortModelViews(proxyModels, view.SortBy)
-	agyOrdered := sortAntigravityViews(agyModels, view.SortBy)
-
-	visibleGroups := selectVisibleQuotaGroups(snap.AntigravityQuotas.Groups)
-	agyPoolLines := 0
-	if snap.AntigravityQuotas.Available && len(visibleGroups) > 0 {
-		agyPoolLines = min(2, len(visibleGroups))
-	} else if len(agyOrdered) > 0 {
-		agyPoolLines = 1
-	}
-
-	spend10mWarn := snap.Spend10mWarnUSD > 0 && !strings.EqualFold(strings.TrimSpace(snap.Profile), "free") && snap.Spend10mUSD >= snap.Spend10mWarnUSD
-	hasHealthAlert := throttled || snap.HasDeprecatedModels || strings.TrimSpace(snap.LastClientError) != "" || strings.TrimSpace(snap.ConfigWarning) != "" || spend10mWarn
-	budget := computeLayoutBudget(h, view.Density, len(proxyOrdered), len(agyOrdered), agyPoolLines, hasHealthAlert)
+	proxyOrdered := sortModelViews(frame.proxyModels, view.SortBy)
+	agyOrdered := sortAntigravityViews(frame.agyModels, view.SortBy)
+	budget := frame.budget
 
 	proxyOverflows := len(proxyOrdered) > budget.proxyRows
 	agyOverflows := len(agyOrdered) > budget.agyRows

@@ -20,6 +20,7 @@ import (
 	"gemtop/internal/config"
 	"gemtop/internal/proxy"
 	"gemtop/internal/stats"
+	"gemtop/internal/tui"
 )
 
 func TestProxyServerServeErrorCancelsContext(t *testing.T) {
@@ -846,5 +847,89 @@ func TestRunEventLoopRestoresTerminalBeforeShutdownBanner(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "gemtop: Clean shutdown completed.") {
 		t.Fatalf("expected clean shutdown banner in stdout, got %q", out.String())
+	}
+}
+
+func TestRunEventLoopRendersImmediatelyOnStartup(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var out, errBuf bytes.Buffer
+
+	stateFile := filepath.Join(t.TempDir(), "state.json")
+	cfgFile := filepath.Join(t.TempDir(), "config.json")
+	cat := config.NewDefaultCatalog()
+	state := stats.NewGatewayState("paid", false, nil, 4)
+	state.SetCatalog(cat)
+	view := tui.NewViewState(config.SortByTokens)
+	store := stats.NewStateStore(stateFile, time.UTC)
+	srv := &http.Server{Handler: http.NotFoundHandler()}
+	var wg sync.WaitGroup
+
+	// Cancel well before the 10-second refresh ticker can fire; initial render must still occur.
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+	}()
+
+	runEventLoop(ctx, eventLoopParams{
+		opts:            cliFlags{plain: false, configFile: cfgFile},
+		port:            8080,
+		stdout:          &out,
+		stderr:          &errBuf,
+		pacificLoc:      time.UTC,
+		refreshDuration: 10 * time.Second,
+		catalog:         cat,
+		renderer:        tui.NewRenderer(false),
+		gatewayState:    state,
+		viewState:       view,
+		stateStore:      store,
+		server:          srv,
+		watcherWG:       &wg,
+	})
+
+	// Initial render must emit either the empty-state frame or the small-terminal notice before shutdown.
+	got := out.String()
+	hasFrame := strings.Contains(got, "READY & LISTENING") || strings.Contains(got, "[gemtop: Terminal too small")
+	if !hasFrame {
+		t.Fatalf("expected immediate initial render before first ticker tick, got stdout: %q", got)
+	}
+}
+
+func TestRunEventLoopShutdownWarningsRestoreTerminalAndUseStderr(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var out, errBuf bytes.Buffer
+	restoredBeforeErr := false
+
+	// Point stateFile at a directory so stateStore.Save returns an error during shutdown.
+	dirAsFile := t.TempDir()
+	cfgFile := filepath.Join(t.TempDir(), "config.json")
+	state := stats.NewGatewayState("paid", false, nil, 4)
+	store := stats.NewStateStore(dirAsFile, time.UTC)
+	srv := &http.Server{Handler: http.NotFoundHandler()}
+	var wg sync.WaitGroup
+
+	cancel()
+	runEventLoop(ctx, eventLoopParams{
+		opts:            cliFlags{plain: true, configFile: cfgFile},
+		port:            8080,
+		stdout:          &out,
+		stderr:          &errBuf,
+		pacificLoc:      time.UTC,
+		refreshDuration: time.Second,
+		gatewayState:    state,
+		stateStore:      store,
+		server:          srv,
+		watcherWG:       &wg,
+		restoreTerminal: func() {
+			if errBuf.Len() == 0 && out.Len() == 0 {
+				restoredBeforeErr = true
+			}
+		},
+	})
+
+	if !restoredBeforeErr {
+		t.Errorf("expected restoreTerminal to run before any stderr/stdout shutdown output (stderr=%q stdout=%q)", errBuf.String(), out.String())
+	}
+	if !strings.Contains(errBuf.String(), "warning: failed to save state on shutdown:") {
+		t.Errorf("expected shutdown warning on injected stderr, got %q", errBuf.String())
 	}
 }

@@ -183,9 +183,19 @@ func ActiveModelsPageSize(h int) int {
 	return max(1, b.proxyRows)
 }
 
-// ResolveSectionScrollBounds returns the focused section's exact item count and visible page size
-// for the given dashboard snapshot, view state, and terminal height.
-func ResolveSectionScrollBounds(snap stats.DashboardSnapshot, view ViewSnapshot, termHeight int, now time.Time) (totalItems, pageSize int) {
+// frameLayout holds the single-source-of-truth layout inputs and computed row budget
+// shared by RenderActiveDashboard and ResolveSectionScrollBounds.
+type frameLayout struct {
+	height       int
+	now          time.Time
+	proxyModels  []stats.ModelView
+	agyModels    []stats.ModelView
+	throttled    bool
+	spend10mWarn bool
+	budget       layoutBudget
+}
+
+func resolveFrameLayout(snap stats.DashboardSnapshot, view ViewSnapshot, termHeight int, now time.Time) frameLayout {
 	h := termHeight
 	if h <= 0 {
 		h = MinTermRows
@@ -209,13 +219,29 @@ func ResolveSectionScrollBounds(snap stats.DashboardSnapshot, view ViewSnapshot,
 	}
 
 	throttled := snap.Total429 > 0 && !snap.Last429Time.IsZero() && now.Sub(snap.Last429Time) < 5*time.Minute
-	hasHealthAlert := throttled || snap.HasDeprecatedModels || strings.TrimSpace(snap.LastClientError) != ""
+	spend10mWarn := snap.Spend10mWarnUSD > 0 && !strings.EqualFold(strings.TrimSpace(snap.Profile), "free") && snap.Spend10mUSD >= snap.Spend10mWarnUSD
+	hasHealthAlert := throttled || snap.HasDeprecatedModels || strings.TrimSpace(snap.LastClientError) != "" || strings.TrimSpace(snap.ConfigWarning) != "" || spend10mWarn
 	budget := computeLayoutBudget(h, view.Density, len(proxyModels), len(agyModels), agyPoolLines, hasHealthAlert)
 
-	if view.FocusSection == SectionAntigravity {
-		return len(agyModels), max(1, budget.agyRows)
+	return frameLayout{
+		height:       h,
+		now:          now,
+		proxyModels:  proxyModels,
+		agyModels:    agyModels,
+		throttled:    throttled,
+		spend10mWarn: spend10mWarn,
+		budget:       budget,
 	}
-	return len(proxyModels), max(1, budget.proxyRows)
+}
+
+// ResolveSectionScrollBounds returns the focused section's exact item count and visible page size
+// for the given dashboard snapshot, view state, and terminal height.
+func ResolveSectionScrollBounds(snap stats.DashboardSnapshot, view ViewSnapshot, termHeight int, now time.Time) (totalItems, pageSize int) {
+	frame := resolveFrameLayout(snap, view, termHeight, now)
+	if view.FocusSection == SectionAntigravity {
+		return len(frame.agyModels), max(1, frame.budget.agyRows)
+	}
+	return len(frame.proxyModels), max(1, frame.budget.proxyRows)
 }
 
 // ClampScrollOffset bounds a model viewport scroll offset to [0, max(0, totalItems-pageSize)].
