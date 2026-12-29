@@ -636,7 +636,7 @@ func TestNewGatewayReverseProxyInteractionsAPI(t *testing.T) {
 	_, _ = io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 
-	snap := state.Snapshot(time.Now(), "1.20261227.4", 8080)
+	snap := state.Snapshot(time.Now(), "1.20261229.1", 8080)
 	if _, hasMeta := snap.Models["system-or-meta"]; hasMeta {
 		t.Errorf("expected interactions call not to be bucketed as system-or-meta, got models: %+v", snap.Models)
 	}
