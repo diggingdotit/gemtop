@@ -1220,13 +1220,15 @@ func TestRenderAntigravityOfficialPoolsAndCostBurnDashboard(t *testing.T) {
 
 	outOfficial24 := RenderActiveDashboard(state.DashboardView(now), NewViewState("cost").Snapshot(), testCatalog(), 8080, 24, now)
 	assertGeometry(t, "AgyOfficial24(h=24)", outOfficial24, 24)
-	for _, needle := range []string{"THROTTLED (25s)", "ANTIGRAVITY (agy /usage)", "Gemini pool", "60%", "3h12m", "78%", "6d04h"} {
+	for _, needle := range []string{"THROTTLED (25s)", "ANTIGRAVITY (agy /usage)", "Gemini pool", "60%", "3h12m", "78%", "6d04h", "Claude pool", "92%", "4h50m", "99%", "6d11h"} {
 		if !strings.Contains(outOfficial24, needle) {
 			t.Errorf("expected %q in official agy /usage h=24 dashboard:\n%s", needle, outOfficial24)
 		}
 	}
-	if strings.Contains(outOfficial24, "Claude/GPT pool") {
-		t.Errorf("expected third-party Claude/GPT pool to be omitted from Gemini-focused dashboard:\n%s", outOfficial24)
+	geminiIdx := strings.Index(outOfficial24, "Gemini pool")
+	claudeIdx := strings.Index(outOfficial24, "Claude pool")
+	if geminiIdx < 0 || claudeIdx < 0 || claudeIdx <= geminiIdx {
+		t.Errorf("expected Claude pool row directly beneath Gemini pool row:\n%s", outOfficial24)
 	}
 
 	outOfficial38 := RenderActiveDashboard(state.DashboardView(now), NewViewState("cost").Snapshot(), testCatalog(), 8080, 38, now)
@@ -1360,5 +1362,110 @@ func TestPlainLoggerSourceSeparation(t *testing.T) {
 	}
 	if w := VisibleWidth(agyLine); w > 80 {
 		t.Errorf("expected antigravity plain line <= 80 cols, got %d: %q", w, agyLine)
+	}
+}
+
+func TestSortAntigravityViewsGroupsNonGeminiAfterGemini(t *testing.T) {
+	// Synthetic IDs: the rule is "Gemini family first, any other provider grouped after",
+	// independent of today's real model catalog.
+	models := []stats.ModelView{
+		{Name: "gemini-test-b", Window5hTokens: 900, Window5hTurns: 1},
+		{Name: "vendor-x-large", Window5hTokens: 5000, Window5hTurns: 9},
+		{Name: "gemini-test-c", Window5hTokens: 100, Window5hTurns: 5},
+		{Name: "other-y-small", Window5hTokens: 700, Window5hTurns: 2},
+		{Name: "gemini-test-a", Window5hTokens: 400, Window5hTurns: 3},
+	}
+	names := func(o []modelOrder) []string {
+		out := make([]string, len(o))
+		for i := range o {
+			out[i] = o[i].m.Name
+		}
+		return out
+	}
+	cases := []struct {
+		sortBy string
+		want   []string
+	}{
+		{config.SortByTokens, []string{"gemini-test-b", "gemini-test-a", "gemini-test-c", "vendor-x-large", "other-y-small"}},
+		{config.SortByRequests, []string{"gemini-test-c", "gemini-test-a", "gemini-test-b", "vendor-x-large", "other-y-small"}},
+	}
+	for _, tc := range cases {
+		got := names(sortAntigravityViews(models, tc.sortBy))
+		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+			t.Errorf("sortBy=%s order = %v; want %v", tc.sortBy, got, tc.want)
+		}
+	}
+}
+
+func TestRenderAntigravityClaudePoolDynamicVisibilityAndBudget(t *testing.T) {
+	now := time.Date(2026, 12, 29, 2, 0, 0, 0, time.UTC)
+
+	makeState := func(groups []stats.AntigravityQuotaGroup) *stats.GatewayState {
+		st := stats.NewGatewayState("paid", true, nil, 4)
+		st.SetClock(func() time.Time { return now })
+		st.SetAntigravityQuotas(stats.AntigravityQuotaSnapshot{
+			Available: true,
+			Source:    "agy /usage",
+			UpdatedAt: now,
+			Groups:    groups,
+		})
+		for i := range 16 {
+			id := fmt.Sprintf("gemini-model-%02d", i+1)
+			st.RecordCompletionWithSource(config.SourceAntigravity, id, 200, stats.UsageMetadata{
+				PromptTokenCount: 1000, CachedContentTokenCount: 800, CandidatesTokenCount: 200, TotalTokenCount: 1200,
+			}, true, 0, "")
+		}
+		return st
+	}
+
+	// 1. Gemini-only (Free/trial plan): Claude pool row is hidden and 1 extra row is available for models.
+	geminiOnly := makeState([]stats.AntigravityQuotaGroup{
+		{
+			GroupName: "Gemini Models",
+			FiveHour:  stats.AntigravityPoolLimit{RemainingPercent: 98, ResetTime: now.Add(4*time.Hour + 58*time.Minute)},
+			Weekly:    stats.AntigravityPoolLimit{RemainingPercent: 99, ResetTime: now.Add(44 * time.Hour)},
+		},
+	})
+	view := NewViewState("cost")
+	view.SetFocusSection(SectionAntigravity)
+
+	_, pageGeminiOnly := ResolveSectionScrollBounds(geminiOnly.DashboardView(now), view.Snapshot(), 24, now)
+	outGeminiOnly := RenderActiveDashboard(geminiOnly.DashboardView(now), view.Snapshot(), testCatalog(), 8080, 24, now)
+	assertGeometry(t, "AgyGeminiOnly24", outGeminiOnly, 24)
+	if strings.Contains(outGeminiOnly, "Claude pool") {
+		t.Errorf("expected Claude pool row hidden when absent from agy usage:\n%s", outGeminiOnly)
+	}
+
+	// 2. Both pools (even when Claude appears first in JSON) + omitted reset_time at 100% + --no-color ASCII bars.
+	bothPools := makeState([]stats.AntigravityQuotaGroup{
+		{
+			GroupName: "Claude and GPT models",
+			FiveHour:  stats.AntigravityPoolLimit{RemainingPercent: 100},
+			Weekly:    stats.AntigravityPoolLimit{RemainingPercent: 50, ResetTime: now.Add(6 * 24 * time.Hour)},
+		},
+		{
+			GroupName: "Gemini Models",
+			FiveHour:  stats.AntigravityPoolLimit{RemainingPercent: 98, ResetTime: now.Add(4*time.Hour + 58*time.Minute)},
+			Weekly:    stats.AntigravityPoolLimit{RemainingPercent: 99, ResetTime: now.Add(44 * time.Hour)},
+		},
+	})
+
+	_, pageBoth := ResolveSectionScrollBounds(bothPools.DashboardView(now), view.Snapshot(), 24, now)
+	if pageBoth != pageGeminiOnly-1 {
+		t.Errorf("expected Claude pool row to reduce agy page size by 1 (geminiOnly=%d, both=%d)", pageGeminiOnly, pageBoth)
+	}
+
+	outBothNoColor := NewRenderer(false).RenderActiveDashboard(bothPools.DashboardView(now), view.Snapshot(), testCatalog(), 8080, 24, now)
+	assertGeometry(t, "AgyBothPoolsNoColor24", outBothNoColor, 24)
+	if strings.Contains(outBothNoColor, "\x1b[") {
+		t.Errorf("expected no ANSI escapes with color disabled:\n%s", outBothNoColor)
+	}
+	for _, needle := range []string{"Gemini pool", "Claude pool", "100% (--)", "50% (6d00h)", "[████████]", "[████░░░░]"} {
+		if !strings.Contains(outBothNoColor, needle) {
+			t.Errorf("expected %q in no-color dual-pool dashboard:\n%s", needle, outBothNoColor)
+		}
+	}
+	if strings.Index(outBothNoColor, "Claude pool") <= strings.Index(outBothNoColor, "Gemini pool") {
+		t.Errorf("expected Gemini pool ordered above Claude pool regardless of input slice order:\n%s", outBothNoColor)
 	}
 }

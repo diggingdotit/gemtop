@@ -262,25 +262,26 @@ func formatResetCountdown(nextReset, now time.Time) string {
 	return fmt.Sprintf("%dh%02dm", hours, mins)
 }
 
-func isThirdPartyPoolName(raw string) bool {
-	lower := strings.ToLower(strings.TrimSpace(raw))
-	return strings.Contains(lower, "claude") ||
-		strings.Contains(lower, "gpt") ||
-		strings.Contains(lower, "openai") ||
-		strings.Contains(lower, "anthropic")
-}
-
-func filterGeminiQuotaGroups(groups []stats.AntigravityQuotaGroup) []stats.AntigravityQuotaGroup {
+func selectVisibleQuotaGroups(groups []stats.AntigravityQuotaGroup) []stats.AntigravityQuotaGroup {
 	if len(groups) == 0 {
 		return nil
 	}
-	out := make([]stats.AntigravityQuotaGroup, 0, len(groups))
+	var gemini, claude, other []stats.AntigravityQuotaGroup
 	for _, g := range groups {
-		if isThirdPartyPoolName(g.GroupName) {
-			continue
+		lower := strings.ToLower(strings.TrimSpace(g.GroupName))
+		switch {
+		case strings.Contains(lower, "gemini"):
+			gemini = append(gemini, g)
+		case strings.Contains(lower, "claude"):
+			claude = append(claude, g)
+		default:
+			other = append(other, g)
 		}
-		out = append(out, g)
 	}
+	out := make([]stats.AntigravityQuotaGroup, 0, len(groups))
+	out = append(out, gemini...)
+	out = append(out, claude...)
+	out = append(out, other...)
 	return out
 }
 
@@ -290,6 +291,8 @@ func formatPoolGroupName(raw string) string {
 	switch {
 	case strings.Contains(lower, "gemini"):
 		return "Gemini pool"
+	case strings.Contains(lower, "claude"):
+		return "Claude pool"
 	case clean == "":
 		return "Gemini pool"
 	default:

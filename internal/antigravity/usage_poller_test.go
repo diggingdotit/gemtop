@@ -44,8 +44,8 @@ func TestParseUsageJSONSnakeAndCamelCase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseUsageJSON unexpected error: %v", err)
 	}
-	if len(groups) != 2 {
-		t.Fatalf("expected 2 groups, got %d", len(groups))
+	if len(groups) != 3 {
+		t.Fatalf("expected 3 groups (including Claude), got %d", len(groups))
 	}
 
 	g0 := groups[0]
@@ -63,6 +63,11 @@ func TestParseUsageJSONSnakeAndCamelCase(t *testing.T) {
 	}
 	if g1.FiveHour.RemainingPercent != 40 || g1.Weekly.RemainingPercent != 100 {
 		t.Errorf("expected clamped camelCase percentages 40/100, got %+v", g1)
+	}
+
+	g2 := groups[2]
+	if g2.GroupName != "Claude and GPT models" || g2.FiveHour.RemainingPercent != 100 || g2.Weekly.RemainingPercent != 100 {
+		t.Errorf("unexpected Claude group 2: %+v", g2)
 	}
 }
 
@@ -222,14 +227,20 @@ func TestParseUsageJSONCommandDataEnvelope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseUsageJSON(livePayload) unexpected error: %v", err)
 	}
-	if len(groups) != 1 {
-		t.Fatalf("expected only 1 Gemini group (Claude/GPT filtered out), got %d: %+v", len(groups), groups)
+	if len(groups) != 2 {
+		t.Fatalf("expected 2 groups (Gemini + Claude), got %d: %+v", len(groups), groups)
 	}
 	if groups[0].GroupName != "Gemini Models" || groups[0].FiveHour.RemainingPercent != 60 || groups[0].Weekly.RemainingPercent != 67 {
 		t.Errorf("unexpected Gemini Models group: %+v", groups[0])
 	}
 	if groups[0].FiveHour.ResetTime.Format(time.RFC3339) != "2026-12-22T04:15:07Z" || groups[0].Weekly.ResetTime.Format(time.RFC3339) != "2026-12-23T22:10:58Z" {
 		t.Errorf("unexpected reset times: 5h=%s wk=%s", groups[0].FiveHour.ResetTime, groups[0].Weekly.ResetTime)
+	}
+	if groups[1].GroupName != "Claude and GPT models" || groups[1].FiveHour.RemainingPercent != 100 || groups[1].Weekly.RemainingPercent != 100 {
+		t.Errorf("unexpected Claude group: %+v", groups[1])
+	}
+	if !groups[1].FiveHour.ResetTime.IsZero() || !groups[1].Weekly.ResetTime.IsZero() {
+		t.Errorf("expected zero reset times when omitted, got 5h=%s wk=%s", groups[1].FiveHour.ResetTime, groups[1].Weekly.ResetTime)
 	}
 }
 

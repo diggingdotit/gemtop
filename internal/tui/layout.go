@@ -14,6 +14,18 @@ import (
 type modelOrder struct {
 	m     stats.ModelView
 	score float64
+	rank  int
+}
+
+// antigravityPoolRank groups Antigravity models to mirror the quota pool rows:
+// 0 = Gemini (the core family), 1 = every other provider. Matching on the
+// Gemini family keeps the rule future-proof: new third-party models group
+// after Gemini automatically, without maintaining a vendor list.
+func antigravityPoolRank(name string) int {
+	if strings.Contains(strings.ToLower(name), "gemini") {
+		return 0
+	}
+	return 1
 }
 
 // layoutTier represents the resolved visual verbosity tier for a single render frame.
@@ -188,7 +200,7 @@ func ResolveSectionScrollBounds(snap stats.DashboardSnapshot, view ViewSnapshot,
 		proxyModels = snap.Models
 	}
 
-	visibleGroups := filterGeminiQuotaGroups(snap.AntigravityQuotas.Groups)
+	visibleGroups := selectVisibleQuotaGroups(snap.AntigravityQuotas.Groups)
 	agyPoolLines := 0
 	if snap.AntigravityQuotas.Available && len(visibleGroups) > 0 {
 		agyPoolLines = min(2, len(visibleGroups))
@@ -255,9 +267,12 @@ func sortAntigravityViews(models []stats.ModelView, sortBy string) []modelOrder 
 		case config.SortByCost:
 			score = m.SpendUSD
 		}
-		ordered = append(ordered, modelOrder{m: m, score: score})
+		ordered = append(ordered, modelOrder{m: m, score: score, rank: antigravityPoolRank(m.Name)})
 	}
 	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].rank != ordered[j].rank {
+			return ordered[i].rank < ordered[j].rank
+		}
 		if ordered[i].score != ordered[j].score {
 			return ordered[i].score > ordered[j].score
 		}
