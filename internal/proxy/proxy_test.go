@@ -822,7 +822,7 @@ func TestNewGatewayHandlerCustomAllowedHostsOrigin(t *testing.T) {
 func TestNewGatewayReverseProxyErrorHandlerCancelAndTimeout(t *testing.T) {
 	// 1. Client context cancel must NOT count as an upstream 5xx or set LastClientError.
 	blockCh := make(chan struct{})
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 		case <-blockCh:
