@@ -399,7 +399,7 @@ func TestPacificMidnightRollover(t *testing.T) {
 	lastDate := "2026-10-08"
 
 	// When current date is evaluated, it should detect rollover and reset RPD to 0
-	stats.CheckPacificMidnightRollover(state, &lastDate, loc, "")
+	stats.NewStateStore("", loc).CheckMidnightRollover(state, &lastDate)
 
 	if _, _, rpd, _, _ := state.ModelMetrics("gemini-3.8-flash"); rpd != 0 {
 		t.Errorf("expected RPD to be reset to 0 after Pacific midnight rollover, got: %d", rpd)
@@ -423,7 +423,7 @@ func TestPlainScreenReaderMode(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	tui.FprintPlainLog(&out, state, cat, "gemini-3.8-flash", 200)
+	tui.NewPlainLogger(&out).LogForSource(state, cat, config.SourceProxy, "gemini-3.8-flash", 200)
 	outputStr := out.String()
 
 	// Verify accessible -plain log output format: [12:15:00] gemini-3.8-flash: 12/15 RPM (80%), ... Status: WARN.

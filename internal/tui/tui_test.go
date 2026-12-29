@@ -418,19 +418,20 @@ func TestPrintPlainLogConcurrentRace(_ *testing.T) {
 		}
 	}()
 
-	// 3. Reader goroutines: continuously invoke FprintPlainLog concurrently to a discard buffer
+	// 3. Reader goroutines: continuously invoke PlainLogger.LogForSource concurrently to a discard buffer
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			var buf bytes.Buffer
+			logger := NewPlainLogger(&buf)
 			for {
 				select {
 				case <-stop:
 					return
 				default:
 					buf.Reset()
-					FprintPlainLog(&buf, state, testCatalog(), modelName, 200)
+					logger.LogForSource(state, testCatalog(), config.SourceProxy, modelName, 200)
 				}
 			}
 		}()

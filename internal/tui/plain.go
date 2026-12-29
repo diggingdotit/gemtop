@@ -26,11 +26,6 @@ func NewPlainLogger(w io.Writer) *PlainLogger {
 	return &PlainLogger{w: w}
 }
 
-// Log writes a timestamped, screen-reader-friendly AI Studio proxy completion summary line.
-func (p *PlainLogger) Log(state *stats.GatewayState, catalog QuotaCatalog, modelName string, statusCode int) {
-	p.LogForSource(state, catalog, config.SourceProxy, modelName, statusCode)
-}
-
 // LogForSource writes a timestamped, screen-reader-friendly completion summary line
 // scoped strictly to source ("proxy" or "antigravity").
 func (p *PlainLogger) LogForSource(state *stats.GatewayState, catalog QuotaCatalog, source, modelName string, statusCode int) {
@@ -38,21 +33,6 @@ func (p *PlainLogger) LogForSource(state *stats.GatewayState, catalog QuotaCatal
 	p.mu.Lock()
 	_, _ = io.WriteString(p.w, line)
 	p.mu.Unlock()
-}
-
-// PrintPlainLog logs timestamped metrics to os.Stdout formatted for screen reader accessibility.
-func PrintPlainLog(state *stats.GatewayState, catalog QuotaCatalog, modelName string, statusCode int) {
-	FprintPlainLog(os.Stdout, state, catalog, modelName, statusCode)
-}
-
-// FprintPlainLog logs timestamped AI Studio proxy metrics to writer w formatted for screen reader accessibility.
-func FprintPlainLog(w io.Writer, state *stats.GatewayState, catalog QuotaCatalog, modelName string, statusCode int) {
-	FprintPlainLogForSource(w, state, catalog, config.SourceProxy, modelName, statusCode)
-}
-
-// FprintPlainLogForSource logs timestamped metrics to writer w scoped strictly to source.
-func FprintPlainLogForSource(w io.Writer, state *stats.GatewayState, catalog QuotaCatalog, source, modelName string, statusCode int) {
-	_, _ = io.WriteString(w, formatPlainLogLineForSource(state, catalog, source, modelName, statusCode))
 }
 
 func formatPlainLogLineForSource(state *stats.GatewayState, catalog QuotaCatalog, source, modelName string, statusCode int) string {

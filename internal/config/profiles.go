@@ -195,16 +195,6 @@ func (c *Catalog) LimitsForModel(profileName, modelName string) ModelLimits {
 	return c.resolveLimitsLocked(profileName, modelName)
 }
 
-// ProfileDescription returns the human-readable description for a profile.
-func (c *Catalog) ProfileDescription(profileName string) string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if p, ok := c.profiles[profileName]; ok && p.Description != "" {
-		return p.Description
-	}
-	return profileName
-}
-
 // ProfileAPIKey returns any API key configured specifically for this profile,
 // falling back to the top-level appConfig.APIKey when no profile-specific key is set.
 func (c *Catalog) ProfileAPIKey(profileName string) string {

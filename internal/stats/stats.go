@@ -5,6 +5,7 @@ package stats
 import (
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -144,7 +145,6 @@ type GatewayState struct {
 	HasDeprecatedModels    bool
 	DeprecatedModels       []string
 	BaselineMajorVersion   int
-	OnCompletion           func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
 	OnCompletionWithSource func(source, modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
 	OnUsageLog             func(entry UsageLogEntry)
 	OnClear                func()
@@ -484,20 +484,6 @@ func (s *GatewayState) ModelCount() int {
 	return len(s.Models)
 }
 
-// HasProxyActivity reports whether any AI Studio API proxy models have been recorded.
-func (s *GatewayState) HasProxyActivity() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return len(s.ProxyModels) > 0 || (len(s.AntigravityModels) == 0 && len(s.antigravityBuckets) == 0 && len(s.Models) > 0)
-}
-
-// HasAntigravityActivity reports whether any Antigravity transcript models or 7d buckets exist.
-func (s *GatewayState) HasAntigravityActivity() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return len(s.AntigravityModels) > 0 || len(s.antigravityBuckets) > 0
-}
-
 // ModelMetrics returns the current AI Studio proxy RPM, TPM, RPD, and active profile for modelName.
 // Falls back to legacy s.Models only when neither ProxyModels nor Antigravity telemetry is populated.
 func (s *GatewayState) ModelMetrics(modelName string) (rpm, tpm, rpd int, profile string, ok bool) {
@@ -707,7 +693,7 @@ func recordModelSampleLocked(models map[string]*ModelStats, cleanModel string, n
 	m.History5m = append(m.History5m, sample)
 	m.History10m = append(m.History10m, sample)
 
-	// Refresh live 60-second RPM/TPM/$/hr and 10m spend immediately so OnCompletion (-plain mode) never logs stale 0s.
+	// Refresh live 60-second RPM/TPM/$/hr and 10m spend immediately so OnCompletionWithSource (-plain mode) never logs stale 0s.
 	cutoff60s := now.Add(-60 * time.Second)
 	valid60 := m.WindowHistory[:0]
 	rpm, tpm := 0, 0
@@ -812,9 +798,8 @@ func isInaccessibleOrRetiredStatus(statusCode int, zeroQuota bool) bool {
 }
 
 // RecordCompletionWithSource atomically updates gateway and model metrics for a finished request
-// attributed to source (e.g. "proxy" or "antigravity") and emits OnCompletion / OnUsageLog hooks outside the mutex.
+// attributed to source (e.g. "proxy" or "antigravity") and emits OnCompletionWithSource / OnUsageLog hooks outside the mutex.
 func (s *GatewayState) RecordCompletionWithSource(source, modelName string, statusCode int, usage UsageMetadata, hasUsage bool, retryIn time.Duration, clientErr string) {
-	var onComplete func(modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
 	var onCompleteWithSource func(source, modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
 	var onUsageLog func(entry UsageLogEntry)
 
@@ -914,7 +899,6 @@ func (s *GatewayState) RecordCompletionWithSource(source, modelName string, stat
 		TotalTokens:         tokensAdded,
 	}
 
-	onComplete = s.OnCompletion
 	onCompleteWithSource = s.OnCompletionWithSource
 	onUsageLog = s.OnUsageLog
 	s.mu.Unlock()
@@ -924,9 +908,6 @@ func (s *GatewayState) RecordCompletionWithSource(source, modelName string, stat
 	}
 	if onCompleteWithSource != nil {
 		onCompleteWithSource(cleanSource, cleanModel, statusCode, usage, hasUsage)
-	}
-	if onComplete != nil {
-		onComplete(cleanModel, statusCode, usage, hasUsage)
 	}
 }
 
@@ -1283,34 +1264,11 @@ func ComputeModelRunway(mv ModelView, lim config.ModelLimits) (text string, minu
 }
 
 func formatRunwayMins(mins int, dim string) string {
-	return intToString(mins) + "m " + dim
+	return strconv.Itoa(mins) + "m " + dim
 }
 
 func formatRunwayReqs(reqs int) string {
-	return intToString(reqs) + "req RPD"
-}
-
-func intToString(v int) string {
-	if v == 0 {
-		return "0"
-	}
-	neg := false
-	if v < 0 {
-		neg = true
-		v = -v
-	}
-	var buf [20]byte
-	i := len(buf)
-	for v > 0 {
-		i--
-		buf[i] = byte('0' + v%10)
-		v /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
+	return strconv.Itoa(reqs) + "req RPD"
 }
 
 // DashboardView returns a thread-safe, deep-copied immutable snapshot of GatewayState

@@ -1,7 +1,6 @@
 package config
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -33,26 +32,6 @@ func InitDefaultConfig(path string) (string, error) {
 		return filePath, fmt.Errorf("failed to initialize config at %s: %w", filePath, err)
 	}
 	return filePath, nil
-}
-
-// SaveAppConfig serializes cfg into formatted JSON and writes it atomically to path
-// (or DefaultConfigPath() when path is empty) with secure POSIX permissions 0600.
-func SaveAppConfig(cfg AppConfig, path string) error {
-	filePath := DefaultConfigPath()
-	if strings.TrimSpace(path) != "" {
-		filePath = ExpandHome(path)
-	}
-
-	// #nosec G117 -- SaveAppConfig intentionally persists local ~/.gemtop.json with strict 0600 owner-only permissions.
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf("failed to serialize app config: %w", err)
-	}
-
-	if err := fsutil.WriteFileAtomic0600(filePath, data); err != nil {
-		return fmt.Errorf("failed to persist app config: %w", err)
-	}
-	return nil
 }
 
 // EnsureSecureConfigPermissions verifies and secures POSIX permissions on path

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"gemtop/internal/fsutil"
 )
 
 func TestProfileOverrides(t *testing.T) {
@@ -252,8 +254,12 @@ func TestSaveAppConfigAtomicWrite(t *testing.T) {
 		},
 	}
 
-	if err := SaveAppConfig(cfg, configPath); err != nil {
-		t.Fatalf("SaveAppConfig failed: %v", err)
+	encoded, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal config failed: %v", err)
+	}
+	if err := fsutil.WriteFileAtomic0600(configPath, encoded); err != nil {
+		t.Fatalf("WriteFileAtomic0600 failed: %v", err)
 	}
 
 	// Verify file permissions (0600)
@@ -331,8 +337,12 @@ func TestSaveAppConfigNonDestructiveDrift(t *testing.T) {
 		},
 	}
 
-	if err := SaveAppConfig(cfg, configPath); err != nil {
-		t.Fatalf("SaveAppConfig failed: %v", err)
+	encoded, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal config failed: %v", err)
+	}
+	if err := fsutil.WriteFileAtomic0600(configPath, encoded); err != nil {
+		t.Fatalf("WriteFileAtomic0600 failed: %v", err)
 	}
 
 	// Verify embedded baseline defaults remain intact

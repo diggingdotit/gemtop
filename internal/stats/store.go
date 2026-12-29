@@ -415,30 +415,3 @@ func (st *StateStore) CheckMidnightRollover(state *GatewayState, lastDate *strin
 	}
 	*lastDate = currentDate
 }
-
-// SaveDiskState writes gateway metrics to disk atomically with permissions 0600.
-func SaveDiskState(state *GatewayState, stateFile string, loc *time.Location) error {
-	st := NewStateStore(stateFile, loc)
-	if state != nil && state.nowFn != nil {
-		st.SetClock(state.nowFn)
-	}
-	return st.Save(state)
-}
-
-// LoadDiskState loads bounded, validated same-day session statistics from stateFile.
-func LoadDiskState(state *GatewayState, stateFile string, loc *time.Location) {
-	st := NewStateStore(stateFile, loc)
-	if state != nil && state.nowFn != nil {
-		st.SetClock(state.nowFn)
-	}
-	st.Load(state)
-}
-
-// CheckPacificMidnightRollover resets daily RPD counters when Pacific date changes.
-func CheckPacificMidnightRollover(state *GatewayState, lastDate *string, loc *time.Location, stateFile string) {
-	st := NewStateStore(stateFile, loc)
-	if state != nil && state.nowFn != nil {
-		st.SetClock(state.nowFn)
-	}
-	st.CheckMidnightRollover(state, lastDate)
-}

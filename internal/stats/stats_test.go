@@ -110,8 +110,9 @@ func TestAtomicDiskSaveAndLoad(t *testing.T) {
 		TotalTokens: 100000,
 	}
 
-	if err := SaveDiskState(state, stateFile, loc); err != nil {
-		t.Fatalf("SaveDiskState failed: %v", err)
+	store := NewStateStore(stateFile, loc)
+	if err := store.Save(state); err != nil {
+		t.Fatalf("StateStore.Save failed: %v", err)
 	}
 
 	// Verify file exists and has 0600 permissions
@@ -127,7 +128,7 @@ func TestAtomicDiskSaveAndLoad(t *testing.T) {
 	loadedState := &GatewayState{
 		Models: make(map[string]*ModelStats),
 	}
-	LoadDiskState(loadedState, stateFile, loc)
+	store.Load(loadedState)
 
 	if loadedState.Total2xx != 42 {
 		t.Errorf("expected Total2xx 42, got %d", loadedState.Total2xx)
@@ -158,7 +159,7 @@ func TestPacificMidnightRollover(t *testing.T) {
 	}
 
 	lastDate := "2026-10-08" // Old date
-	CheckPacificMidnightRollover(state, &lastDate, loc, stateFile)
+	NewStateStore(stateFile, loc).CheckMidnightRollover(state, &lastDate)
 
 	state.mu.RLock()
 	if state.Models["gemini-3.8-flash"].RPD != 0 {
@@ -176,8 +177,8 @@ func TestStorageDurabilityWithSync(t *testing.T) {
 		Total2xx: 42,
 		Models:   make(map[string]*ModelStats),
 	}
-	if err := SaveDiskState(gState, stateFilePath, loc); err != nil {
-		t.Fatalf("SaveDiskState failed: %v", err)
+	if err := NewStateStore(stateFilePath, loc).Save(gState); err != nil {
+		t.Fatalf("StateStore.Save failed: %v", err)
 	}
 
 	stateData, err := os.ReadFile(stateFilePath)
@@ -216,7 +217,7 @@ func TestLoadDiskStatePrunesPreviousDayModels(t *testing.T) {
 	}
 
 	loaded := &GatewayState{Models: make(map[string]*ModelStats)}
-	LoadDiskState(loaded, stateFile, loc)
+	NewStateStore(stateFile, loc).Load(loaded)
 
 	if len(loaded.Models) != 0 {
 		t.Errorf("expected 0 models loaded from previous day's state, got %d (%v)", len(loaded.Models), loaded.Models)
@@ -257,7 +258,7 @@ func TestLoadDiskStateSkipsZeroRPDModelsSameDay(t *testing.T) {
 	}
 
 	loaded := &GatewayState{Models: make(map[string]*ModelStats)}
-	LoadDiskState(loaded, stateFile, loc)
+	NewStateStore(stateFile, loc).Load(loaded)
 
 	if _, exists := loaded.Models["gemini-2.0-flash"]; exists {
 		t.Errorf("expected zero-RPD ghost model gemini-2.0-flash to be skipped")
@@ -290,7 +291,7 @@ func TestGatewayStateReset(t *testing.T) {
 	}
 	state.OnClear = func() {
 		clearedCallbackFired = true
-		_ = SaveDiskState(state, stateFile, loc)
+		_ = NewStateStore(stateFile, loc).Save(state)
 	}
 
 	state.Reset()
@@ -483,7 +484,7 @@ func TestLoadDiskStateBoundsNormalizationAndSanitization(t *testing.T) {
 		t.Fatalf("failed to write huge state file: %v", err)
 	}
 	hugeState := NewGatewayState("paid", false, nil, 4)
-	LoadDiskState(hugeState, hugeFile, loc)
+	NewStateStore(hugeFile, loc).Load(hugeState)
 	if len(hugeState.Models) != 0 {
 		t.Errorf("expected oversized state file to be ignored, got %d models", len(hugeState.Models))
 	}
@@ -522,7 +523,7 @@ func TestLoadDiskStateBoundsNormalizationAndSanitization(t *testing.T) {
 	}
 
 	loaded := NewGatewayState("paid", false, nil, 4)
-	LoadDiskState(loaded, normFile, loc)
+	NewStateStore(normFile, loc).Load(loaded)
 
 	if len(loaded.Models) != maxTrackedModels {
 		t.Errorf("expected loaded models capped to %d, got %d", maxTrackedModels, len(loaded.Models))
