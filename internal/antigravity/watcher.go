@@ -432,9 +432,13 @@ func parseTranscriptLine(line []byte, lastModel string) (model string, usage sta
 		return lastModel, u, true, ""
 
 	default:
-		// Some transcripts embed <USER_SETTINGS_CHANGE> notices inside system/user events.
-		if strings.Contains(ev.Content, "Model Selection") {
-			if m := extractSettingsModel(ev.Content); m != "" {
+		// Only honour embedded <USER_SETTINGS_CHANGE> notices, ignoring arbitrary prose/tool output.
+		if start := strings.Index(ev.Content, "<USER_SETTINGS_CHANGE>"); start >= 0 {
+			segment := ev.Content[start+len("<USER_SETTINGS_CHANGE>"):]
+			if end := strings.Index(segment, "</USER_SETTINGS_CHANGE>"); end >= 0 {
+				segment = segment[:end]
+			}
+			if m := extractSettingsModel(segment); m != "" {
 				return "", stats.UsageMetadata{}, false, m
 			}
 		}
@@ -491,7 +495,7 @@ func normalizeTranscriptModel(raw string) string {
 	// If already a canonical hyphenated model ID (no spaces or parens), delegate directly.
 	if !strings.ContainsAny(clean, " \t()") {
 		norm := config.NormalizeModelID(clean)
-		if len(norm) > config.MaxModelIDLen {
+		if !config.IsValidModelID(norm) {
 			return ""
 		}
 		return norm
@@ -503,8 +507,9 @@ func normalizeTranscriptModel(raw string) string {
 	lower = nonModelCharRegex.ReplaceAllString(lower, "-")
 	lower = multiDashRegex.ReplaceAllString(lower, "-")
 	lower = strings.Trim(lower, "-.")
-	if lower == "" || len(lower) > config.MaxModelIDLen {
+	norm := config.NormalizeModelID(lower)
+	if !config.IsValidModelID(norm) {
 		return ""
 	}
-	return config.NormalizeModelID(lower)
+	return norm
 }

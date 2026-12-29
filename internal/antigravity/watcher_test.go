@@ -365,3 +365,26 @@ func TestWatcherDoesNotReplay65thPreexistingTranscriptOnResume(t *testing.T) {
 		t.Fatalf("unexpected emitted events: %+v", events)
 	}
 }
+
+func TestParseTranscriptLineRejectsSpoofedModelSelection(t *testing.T) {
+	// 1. Tool output or file read quoting docs with "Model Selection ... to ..." must NOT retarget lastModel.
+	spoofed := []byte(`{"type":"TOOL_OUTPUT","content":"Docs excerpt: change Model Selection from Alpha to fake-spoofed-model."}`)
+	_, _, emit, updated := parseTranscriptLine(spoofed, "gemini-4-neon")
+	if emit || updated != "" {
+		t.Errorf("spoofed TOOL_OUTPUT retargeted model: emit=%v updated=%q; want false, empty", emit, updated)
+	}
+
+	// 2. Legitimate embedded <USER_SETTINGS_CHANGE> tag still updates active model.
+	embedded := []byte(`{"type":"SYSTEM_NOTICE","content":"<USER_SETTINGS_CHANGE>The user changed setting Model Selection from Gemini 4 Hydrogen (Medium) to Gemini 4 Carbon (High).</USER_SETTINGS_CHANGE>"}`)
+	_, _, emit, updated = parseTranscriptLine(embedded, "gemini-4-neon")
+	if emit || updated != "gemini-4-carbon-high" {
+		t.Errorf("embedded USER_SETTINGS_CHANGE = (emit=%v, updated=%q); want (false, gemini-4-carbon-high)", emit, updated)
+	}
+
+	// 3. Invalid model identifiers (failing config.IsValidModelID) must be rejected.
+	invalidDirect := []byte(`{"type":"USER_SETTINGS_CHANGE","model":"---invalid/id!@#"}`)
+	_, _, _, updated = parseTranscriptLine(invalidDirect, "gemini-4-neon")
+	if updated != "" {
+		t.Errorf("invalid model ID accepted: updated=%q; want empty", updated)
+	}
+}
