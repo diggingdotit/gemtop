@@ -4,8 +4,10 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -103,15 +105,25 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, telemetry
 				MinVersion: tls.VersionTLS12,
 			},
 		},
-		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, _ error) {
-			sanitizedURL := terminal.SanitizeTerminalString(SanitizeURL(req.URL.String()))
-			if telemetry != nil {
-				telemetry.RecordUpstreamError(fmt.Sprintf("502 Bad Gateway (Upstream error for %s)", sanitizedURL))
+		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, err error) {
+			if errors.Is(err, context.Canceled) {
+				return
 			}
-
+			sanitizedURL := terminal.SanitizeTerminalString(SanitizeURL(req.URL.String()))
 			if origin, originOK := validateOriginHeaders(req.Header, allowedHosts...); originOK && origin != "" && !isCrossSiteRequest(req.Header) {
 				rw.Header().Set("Access-Control-Allow-Origin", origin)
 				addVaryHeader(rw.Header(), "Origin")
+			}
+			var netErr net.Error
+			if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+				if telemetry != nil {
+					telemetry.RecordUpstreamError(fmt.Sprintf("504 Gateway Timeout (Upstream timeout for %s)", sanitizedURL))
+				}
+				http.Error(rw, "Gateway Timeout: Upstream response timed out", http.StatusGatewayTimeout)
+				return
+			}
+			if telemetry != nil {
+				telemetry.RecordUpstreamError(fmt.Sprintf("502 Bad Gateway (Upstream error for %s)", sanitizedURL))
 			}
 			http.Error(rw, "Bad Gateway: Upstream connection error", http.StatusBadGateway)
 		},

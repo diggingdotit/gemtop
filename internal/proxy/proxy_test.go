@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"net"
 	"net/http"
@@ -815,5 +816,65 @@ func TestNewGatewayHandlerCustomAllowedHostsOrigin(t *testing.T) {
 	gw.ServeHTTP(rec, evilReq)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("unlisted Origin status = %d; want 403", rec.Code)
+	}
+}
+
+func TestNewGatewayReverseProxyErrorHandlerCancelAndTimeout(t *testing.T) {
+	// 1. Client context cancel must NOT count as an upstream 5xx or set LastClientError.
+	blockCh := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-blockCh:
+		}
+	}))
+	defer func() {
+		close(blockCh)
+		upstream.Close()
+	}()
+
+	targetURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse upstream url: %v", err)
+	}
+
+	state := stats.NewGatewayState("paid", false, nil, 4)
+	rp := NewGatewayReverseProxy(targetURL, 2*time.Second, state, nil)
+
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodPost, "http://localhost:8080/v1beta/models/gemini-4-neon:generateContent", strings.NewReader(`{}`)).WithContext(cancelCtx)
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		cancel()
+	}()
+	rec := httptest.NewRecorder()
+	rp.ServeHTTP(rec, req)
+
+	dash := state.DashboardView(time.Now())
+	if dash.Total5xx != 0 || dash.LastClientError != "" {
+		t.Errorf("client cancel polluted upstream error telemetry: Total5xx=%d LastClientError=%q", dash.Total5xx, dash.LastClientError)
+	}
+
+	// 2. Upstream ResponseHeaderTimeout must return 504 Gateway Timeout and record a 504 error.
+	timeoutState := stats.NewGatewayState("paid", false, nil, 4)
+	timeoutProxy := NewGatewayReverseProxy(targetURL, 40*time.Millisecond, timeoutState, nil)
+
+	timeoutReq := httptest.NewRequest(http.MethodPost, "http://localhost:8080/v1beta/models/gemini-4-neon:generateContent", strings.NewReader(`{}`))
+	timeoutReq.Header.Set("Origin", "http://localhost:3000")
+	timeoutRec := httptest.NewRecorder()
+	timeoutProxy.ServeHTTP(timeoutRec, timeoutReq)
+
+	if timeoutRec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("upstream timeout status = %d; want 504", timeoutRec.Code)
+	}
+	if got := timeoutRec.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:3000" {
+		t.Errorf("504 ACAO = %q; want http://localhost:3000", got)
+	}
+	tDash := timeoutState.DashboardView(time.Now())
+	if tDash.Total5xx != 1 {
+		t.Errorf("upstream timeout Total5xx = %d; want 1", tDash.Total5xx)
+	}
+	if !strings.Contains(tDash.LastClientError, "504 Gateway Timeout") {
+		t.Errorf("upstream timeout LastClientError = %q; want substring '504 Gateway Timeout'", tDash.LastClientError)
 	}
 }
