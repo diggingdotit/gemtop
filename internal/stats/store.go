@@ -366,7 +366,25 @@ func (st *StateStore) Load(state *GatewayState) {
 	}
 }
 
-// CheckMidnightRollover resets daily RPD counters and flushes state when the configured timezone date changes.
+func resetDailyModelStats(m *ModelStats) {
+	if m == nil {
+		return
+	}
+	m.RPD = 0
+	m.TotalReqs = 0
+	m.TotalTokens = 0
+	m.PromptTokens = 0
+	m.OutputTokens = 0
+	m.ThoughtsTokens = 0
+	m.ToolUsePromptTokens = 0
+	m.CachedTokens = 0
+	m.SpendUSD = 0
+	m.SavedUSD = 0
+}
+
+// CheckMidnightRollover resets daily AI Studio counters, status totals, and RPD
+// when the configured timezone date changes, while preserving Antigravity's
+// rolling 5h/7d hourly buckets.
 func (st *StateStore) CheckMidnightRollover(state *GatewayState, lastDate *string) {
 	if st == nil || state == nil || lastDate == nil {
 		return
@@ -380,14 +398,18 @@ func (st *StateStore) CheckMidnightRollover(state *GatewayState, lastDate *strin
 	if *lastDate != "" && *lastDate != currentDate {
 		state.mu.Lock()
 		for _, m := range state.Models {
-			m.RPD = 0
+			resetDailyModelStats(m)
 		}
 		for _, m := range state.ProxyModels {
-			m.RPD = 0
+			resetDailyModelStats(m)
 		}
 		for _, m := range state.AntigravityModels {
 			m.RPD = 0
 		}
+		state.Total2xx = 0
+		state.Total4xx = 0
+		state.Total429 = 0
+		state.Total5xx = 0
 		state.mu.Unlock()
 		_ = st.Save(state)
 	}

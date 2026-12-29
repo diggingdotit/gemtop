@@ -1077,3 +1077,69 @@ func TestStateStoreLoadPreservesProxyVsAntigravitySeparation(t *testing.T) {
 		t.Fatalf("expected AntigravityModels restored with 125000 tokens, got %+v", dash.AntigravityModels)
 	}
 }
+
+func TestStateStoreMidnightRolloverZerosDailyTotalsAndPreservesAntigravity(t *testing.T) {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		loc = time.FixedZone("PST", -8*3600)
+	}
+	stateFile := filepath.Join(t.TempDir(), "state.json")
+
+	clock := time.Date(2026, 12, 16, 23, 59, 50, 0, loc)
+	store := NewStateStore(stateFile, loc)
+	store.SetClock(func() time.Time { return clock })
+
+	state := NewGatewayState("paid", false, nil, 4)
+	state.SetClock(func() time.Time { return clock })
+	state.SetCatalog(config.NewDefaultCatalog())
+
+	state.RecordCompletionWithSource(config.SourceProxy, "gemini-4-neon", 200, UsageMetadata{
+		PromptTokenCount:        1_000_000,
+		CachedContentTokenCount: 200_000,
+		CandidatesTokenCount:    100_000,
+		TotalTokenCount:         1_100_000,
+	}, true, 0, "")
+	state.RecordCompletionWithSource(config.SourceProxy, "gemini-4-neon", 429, UsageMetadata{}, false, 5, "rate limited")
+	state.RecordCompletionWithSource(config.SourceAntigravity, "gemini-4-carbon", 200, UsageMetadata{
+		PromptTokenCount:     50_000,
+		CandidatesTokenCount: 10_000,
+		TotalTokenCount:      60_000,
+	}, true, 0, "")
+
+	before := state.DashboardView(clock)
+	if before.TodaySpendUSD <= 0 || before.Total2xx != 2 || before.Total429 != 1 {
+		t.Fatalf("precondition failed: TodaySpendUSD=%f Total2xx=%d Total429=%d", before.TodaySpendUSD, before.Total2xx, before.Total429)
+	}
+
+	lastDate := clock.Format("2006-01-02")
+	clock = clock.Add(20 * time.Second) // 2026-12-17 00:00:10 Pacific
+	store.CheckMidnightRollover(state, &lastDate)
+
+	after := state.DashboardView(clock)
+	if after.TodaySpendUSD != 0 {
+		t.Errorf("TodaySpendUSD after rollover = %f; want 0", after.TodaySpendUSD)
+	}
+	if after.Total2xx != 0 || after.Total4xx != 0 || after.Total429 != 0 || after.Total5xx != 0 {
+		t.Errorf("status totals after rollover = (%d,%d,%d,%d); want all 0", after.Total2xx, after.Total4xx, after.Total429, after.Total5xx)
+	}
+	if len(after.ProxyModels) != 1 {
+		t.Fatalf("expected 1 proxy model entry, got %d", len(after.ProxyModels))
+	}
+	pm := after.ProxyModels[0]
+	if pm.RPD != 0 || pm.TotalReqs != 0 || pm.TotalTokens != 0 || pm.SpendUSD != 0 || pm.SavedUSD != 0 {
+		t.Errorf("proxy daily counters not zeroed after rollover: %+v", pm)
+	}
+	if len(after.AntigravityModels) != 1 || after.AntigravityModels[0].Window5hTokens != 60_000 {
+		t.Errorf("expected Antigravity rolling 5h tokens preserved across Pacific midnight, got %+v", after.AntigravityModels)
+	}
+
+	// Reloading saved state on the new Pacific day must also show zero carried-over spend/totals.
+	reloaded := NewGatewayState("paid", false, nil, 4)
+	reloaded.SetClock(func() time.Time { return clock })
+	reloaded.SetCatalog(config.NewDefaultCatalog())
+	store.Load(reloaded)
+	rDash := reloaded.DashboardView(clock)
+	if rDash.TodaySpendUSD != 0 || rDash.Total2xx != 0 || rDash.Total429 != 0 {
+		t.Errorf("reloaded post-rollover state carried over yesterday totals: spend=%f 2xx=%d 429=%d", rDash.TodaySpendUSD, rDash.Total2xx, rDash.Total429)
+	}
+}
