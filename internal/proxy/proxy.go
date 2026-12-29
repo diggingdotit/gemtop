@@ -132,6 +132,10 @@ func NewGatewayReverseProxy(targetURL *url.URL, timeout time.Duration, telemetry
 			} else {
 				res.Header.Del("Access-Control-Allow-Origin")
 			}
+			if res.StatusCode == http.StatusSwitchingProtocols {
+				// Preserve the underlying io.ReadWriteCloser for httputil.ReverseProxy.handleUpgradeResponse.
+				return nil
+			}
 			rc := NewInspectingReadCloser(res.Body, res.StatusCode, modelName, res.Header, telemetry)
 			rc.isInteractions = isInteractions
 			res.Body = rc

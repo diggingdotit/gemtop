@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"bufio"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -647,5 +649,98 @@ func TestNewGatewayReverseProxyInteractionsAPI(t *testing.T) {
 	}
 	if m.EstimatedCostUSD <= 0 {
 		t.Errorf("expected non-zero estimated cost for gemini-helium, got %f", m.EstimatedCostUSD)
+	}
+}
+
+func TestNewGatewayReverseProxyWebSocketUpgrade(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			http.Error(rw, "missing websocket upgrade", http.StatusBadRequest)
+			return
+		}
+		hj, ok := rw.(http.Hijacker)
+		if !ok {
+			http.Error(rw, "hijack unsupported", http.StatusInternalServerError)
+			return
+		}
+		conn, bufrw, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		_, _ = bufrw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		_ = bufrw.Flush()
+
+		line, err := bufrw.ReadString('\n')
+		if err != nil {
+			return
+		}
+		if line == "ping\n" {
+			_, _ = bufrw.WriteString("pong\n")
+			_ = bufrw.Flush()
+		}
+	}))
+	defer backend.Close()
+
+	u, err := url.Parse(backend.URL)
+	if err != nil {
+		t.Fatalf("parse backend url: %v", err)
+	}
+	state := stats.NewGatewayState("paid", false, nil, 4)
+	p := NewGatewayReverseProxy(u, 10*time.Second, state, nil)
+	frontend := httptest.NewServer(p)
+	defer frontend.Close()
+
+	frontURL, err := url.Parse(frontend.URL)
+	if err != nil {
+		t.Fatalf("parse frontend url: %v", err)
+	}
+	conn, err := net.DialTimeout("tcp", frontURL.Host, 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial frontend: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+	reqRaw := "GET /ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent HTTP/1.1\r\n" +
+		"Host: " + frontURL.Host + "\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Upgrade: websocket\r\n" +
+		"Origin: http://localhost:3000\r\n" +
+		"\r\n"
+	if _, err := io.WriteString(conn, reqRaw); err != nil {
+		t.Fatalf("write upgrade request: %v", err)
+	}
+
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("read upgrade response: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected 101 Switching Protocols, got %d (%q)", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "http://localhost:3000" {
+		t.Errorf("Access-Control-Allow-Origin = %q; want http://localhost:3000", got)
+	}
+
+	if _, err := io.WriteString(conn, "ping\n"); err != nil {
+		t.Fatalf("write ping over upgraded conn: %v", err)
+	}
+	reply, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read pong over upgraded conn: %v", err)
+	}
+	if reply != "pong\n" {
+		t.Fatalf("got %q over upgraded conn; want %q", reply, "pong\n")
+	}
+
+	dash := state.DashboardView(time.Now())
+	if dash.Total5xx != 0 || dash.LastClientError != "" {
+		t.Errorf("expected zero upstream errors on 101 upgrade, got Total5xx=%d LastClientError=%q", dash.Total5xx, dash.LastClientError)
 	}
 }
