@@ -933,3 +933,57 @@ func TestRunEventLoopShutdownWarningsRestoreTerminalAndUseStderr(t *testing.T) {
 		t.Errorf("expected shutdown warning on injected stderr, got %q", errBuf.String())
 	}
 }
+
+func TestRunStartupSecuresConfigAndProfilesAndWarnsInvalidWeekStart(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgFile := filepath.Join(tmpDir, "gemtop.json")
+	profFile := filepath.Join(tmpDir, "profiles.json")
+	stateFile := filepath.Join(tmpDir, "state.json")
+
+	if err := os.WriteFile(cfgFile, []byte(`{"antigravity_week_start":"invalid-anchor"}`), 0644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	if err := os.WriteFile(profFile, []byte(`{"profiles":{"custom":{"billing_model":"payg","models":{}}}}`), 0644); err != nil {
+		t.Fatalf("write profiles: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+
+	var out, errBuf bytes.Buffer
+	err := run(ctx, []string{
+		"-plain",
+		"-auto-port",
+		"-p", "18940",
+		"-w=false",
+		"-config", cfgFile,
+		"-profiles-file", profFile,
+		"-state-file", stateFile,
+	}, strings.NewReader(""), &out, &errBuf)
+	if err != nil {
+		t.Fatalf("run() returned error: %v", err)
+	}
+
+	for _, path := range []string{cfgFile, profFile} {
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			t.Fatalf("stat %s: %v", path, statErr)
+		}
+		if info.Mode().Perm() != 0600 {
+			t.Errorf("expected %s permissions tightened to 0600, got %04o", path, info.Mode().Perm())
+		}
+	}
+
+	if !strings.Contains(errBuf.String(), "ignoring invalid antigravity_week_start") {
+		t.Errorf("expected invalid antigravity_week_start warning on stderr, got: %q", errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "Secured "+cfgFile+" permissions to 0600") {
+		t.Errorf("expected config permission notice on stderr, got: %q", errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "Secured "+profFile+" permissions to 0600") {
+		t.Errorf("expected profiles permission notice on stderr, got: %q", errBuf.String())
+	}
+}

@@ -325,16 +325,45 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 		return err
 	}
 
+	appendConfigWarning := func(msg string) {
+		if msg == "" {
+			return
+		}
+		if cfgWarning != "" {
+			cfgWarning += "; " + msg
+		} else {
+			cfgWarning = msg
+		}
+	}
+	securePath := func(path string) {
+		changed, prevPerm, secErr := config.EnsureSecureConfigPermissions(path)
+		if secErr != nil {
+			warn := terminal.SanitizeTerminalString(secErr.Error())
+			appendConfigWarning(warn)
+			if opts.plain || !isTerminal {
+				_, _ = fmt.Fprintf(stderr, "Warning: %s\n", warn)
+			}
+			return
+		}
+		if changed && (opts.plain || !isTerminal) {
+			targetPath := config.DefaultConfigPath()
+			if strings.TrimSpace(path) != "" {
+				targetPath = config.ExpandHome(path)
+			}
+			_, _ = fmt.Fprintf(stderr, "🔒 Secured %s permissions to 0600 (was %04o)\n", targetPath, prevPerm)
+		}
+	}
+
 	if profErr := catalog.LoadCustomProfiles(opts.profilesFile); profErr != nil {
 		profWarn := terminal.SanitizeTerminalString(profErr.Error())
-		if cfgWarning != "" {
-			cfgWarning += "; " + profWarn
-		} else {
-			cfgWarning = profWarn
-		}
+		appendConfigWarning(profWarn)
 		if opts.plain || !isTerminal {
 			_, _ = fmt.Fprintf(stderr, "Warning: failed to load custom profiles: %s\n", profWarn)
 		}
+	}
+	securePath(opts.configFile)
+	if strings.TrimSpace(opts.profilesFile) != "" {
+		securePath(opts.profilesFile)
 	}
 	if overrideErr := catalog.ApplyOverride(activeProfile, opts.override); overrideErr != nil {
 		return fmt.Errorf("invalid -o override: %w", overrideErr)
@@ -350,9 +379,6 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 	gatewayState := stats.NewGatewayState(activeProfile, driftDetected, driftLegacyModels, driftBaselineMajor)
 	gatewayState.SetCatalog(catalog)
 	gatewayState.SetTargetHost(targetURL.Host)
-	if cfgWarning != "" {
-		gatewayState.SetConfigWarning(cfgWarning)
-	}
 	if cfg.Spend10mWarnUSD > 0 {
 		gatewayState.SetSpend10mWarnUSD(cfg.Spend10mWarnUSD)
 	}
@@ -360,11 +386,18 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 	if cfg.AntigravityWeekStart != "" {
 		anchor, anchorErr := config.ParseAntigravityWeekStart(cfg.AntigravityWeekStart)
 		if anchorErr != nil {
-			_, _ = fmt.Fprintf(stderr, "Warning: ignoring invalid antigravity_week_start (%v); using rolling 7d window\n", anchorErr)
+			anchorWarn := terminal.SanitizeTerminalString(fmt.Sprintf("ignoring invalid antigravity_week_start (%v); using rolling 7d window", anchorErr))
+			appendConfigWarning(anchorWarn)
+			if opts.plain || !isTerminal {
+				_, _ = fmt.Fprintf(stderr, "Warning: %s\n", anchorWarn)
+			}
 		} else if anchor.Set {
 			catalog.SetWeeklyAnchor(anchor)
 			gatewayState.SetAntigravityAnchor(anchor)
 		}
+	}
+	if cfgWarning != "" {
+		gatewayState.SetConfigWarning(cfgWarning)
 	}
 
 	viewState := tui.NewViewState(sortByMetric)
@@ -634,11 +667,23 @@ func runEventLoop(ctx context.Context, p eventLoopParams) {
 			if err := p.stateStore.Save(p.gatewayState); err != nil {
 				shutdownWarnings = append(shutdownWarnings, fmt.Sprintf("failed to save state on shutdown: %v", err))
 			}
-			if err := config.EnsureSecureConfigPermissions(p.opts.configFile); err != nil {
-				shutdownWarnings = append(shutdownWarnings, fmt.Sprintf("secure config permissions check: %v", err))
-			}
 			if p.restoreTerminal != nil {
 				p.restoreTerminal()
+			}
+			for _, cfgPath := range []string{p.opts.configFile, p.opts.profilesFile} {
+				if cfgPath == p.opts.profilesFile && strings.TrimSpace(cfgPath) == "" {
+					continue
+				}
+				changed, prevPerm, err := config.EnsureSecureConfigPermissions(cfgPath)
+				if err != nil {
+					shutdownWarnings = append(shutdownWarnings, fmt.Sprintf("secure config permissions check: %v", err))
+				} else if changed {
+					targetPath := config.DefaultConfigPath()
+					if strings.TrimSpace(cfgPath) != "" {
+						targetPath = config.ExpandHome(cfgPath)
+					}
+					_, _ = fmt.Fprintf(stderr, "🔒 Secured %s permissions to 0600 (was %04o)\n", targetPath, prevPerm)
+				}
 			}
 			for _, w := range shutdownWarnings {
 				_, _ = fmt.Fprintf(stderr, "warning: %s\n", w)

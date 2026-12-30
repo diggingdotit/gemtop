@@ -382,8 +382,8 @@ func TestSaveAppConfigNonDestructiveDrift(t *testing.T) {
 func TestEnsureSecureConfigPermissions(t *testing.T) {
 	// Test missing file scenario
 	missingPath := filepath.Join(t.TempDir(), "nonexistent.json")
-	if err := EnsureSecureConfigPermissions(missingPath); err != nil {
-		t.Errorf("expected no error for nonexistent file, got: %v", err)
+	if changed, prevPerm, err := EnsureSecureConfigPermissions(missingPath); err != nil || changed || prevPerm != 0 {
+		t.Errorf("expected (false, 0, nil) for nonexistent file, got (%v, %04o, %v)", changed, prevPerm, err)
 	}
 
 	// Test file with wide permissions (0644)
@@ -400,8 +400,12 @@ func TestEnsureSecureConfigPermissions(t *testing.T) {
 	}
 
 	// Run EnsureSecureConfigPermissions
-	if err := EnsureSecureConfigPermissions(configPath); err != nil {
+	changed, prevPerm, err := EnsureSecureConfigPermissions(configPath)
+	if err != nil {
 		t.Fatalf("EnsureSecureConfigPermissions failed: %v", err)
+	}
+	if !changed || prevPerm != 0644 {
+		t.Errorf("expected (true, 0644), got (%v, %04o)", changed, prevPerm)
 	}
 
 	// Verify permissions were tightened to 0600
@@ -411,6 +415,12 @@ func TestEnsureSecureConfigPermissions(t *testing.T) {
 	}
 	if infoAfter.Mode().Perm() != 0600 {
 		t.Errorf("expected permissions to be tightened to 0600, got: %04o", infoAfter.Mode().Perm())
+	}
+
+	// Second call on already-0600 file reports changed=false.
+	changedAgain, prevAgain, err := EnsureSecureConfigPermissions(configPath)
+	if err != nil || changedAgain || prevAgain != 0600 {
+		t.Errorf("expected (false, 0600, nil) on already-secure file, got (%v, %04o, %v)", changedAgain, prevAgain, err)
 	}
 }
 

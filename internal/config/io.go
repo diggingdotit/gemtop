@@ -35,10 +35,11 @@ func InitDefaultConfig(path string) (string, error) {
 }
 
 // EnsureSecureConfigPermissions verifies and secures POSIX permissions on path
-// (or DefaultConfigPath() when path is empty) during application shutdown.
+// (or DefaultConfigPath() when path is empty).
 // If the file exists and its permissions are wider than 0600 (owner read/write only),
-// it locks down the file to 0600 via an os.OpenRoot-confined descriptor and prints a security log.
-func EnsureSecureConfigPermissions(path string) error {
+// it locks down the file to 0600 via an os.OpenRoot-confined descriptor and reports
+// changed=true along with the previous permissions so callers can log safely.
+func EnsureSecureConfigPermissions(path string) (bool, os.FileMode, error) {
 	filePath := DefaultConfigPath()
 	if strings.TrimSpace(path) != "" {
 		filePath = ExpandHome(path)
@@ -46,12 +47,9 @@ func EnsureSecureConfigPermissions(path string) error {
 
 	changed, prevPerm, err := fsutil.EnsureFilePermissions0600(filePath)
 	if err != nil {
-		return fmt.Errorf("failed to secure config permissions: %w", err)
+		return false, 0, fmt.Errorf("failed to secure config permissions: %w", err)
 	}
-	if changed {
-		fmt.Printf("🔒 Secured %s permissions to 0600 (was %04o)\n", filePath, prevPerm)
-	}
-	return nil
+	return changed, prevPerm, nil
 }
 
 // ExpandHome expands leading tilde characters to the user's home directory.
