@@ -16,7 +16,7 @@ Zero-dependency Go terminal capacity monitor and local loopback gateway for the 
 - **Layout boundaries:** Standard Go layout only (`cmd/gemtop/` for entrypoint, `internal/*` for private packages, `tests/` for black-box/e2e integration). Reject any root-level web scaffolding (`src/`, `public/`, `package.json`, Vite/React configs).
 - **100% Go stdlib:** `go.mod` must keep zero external dependencies (`CGO_ENABLED=0`, POSIX macOS/Linux).
 - **Go style:** Follow the Google Go Style Guide (exported doc comments, standard initialisms `URL`/`HTTP`/`RPM`/`ANSI`, zero-alloc `strings.Builder` assembly).
-- **TUI & input:** Preserve 76-col boxes, strict `<=24`-line compact budget (`h < 28`), WCAG text+colour badges, and full ANSI CSI/SS3 escape consumption in raw-mode key loops.
+- **TUI & input:** Preserve 76-col boxes, strict `<=24`-line compact budget (`h <= 24`), WCAG text+colour badges, and full ANSI CSI/SS3 escape consumption in raw-mode key loops.
 - **External URLs:** Centralize external service and documentation URLs (AI Studio, Cloud Console, dev docs) rather than scattering string literals; keep URLs verified and live.
 
 ## Security Boundaries

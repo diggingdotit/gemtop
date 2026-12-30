@@ -23,7 +23,7 @@ A zero-install, real-time terminal capacity monitor, local gateway, and quota go
   * `internal/stats/`: In-memory metrics engine, rolling 60s/5m/10m windows, 4-way cost split & runway calculation, atomic disk persistence with `fsync`, and Pacific midnight rollover.
   * `internal/terminal/`: POSIX terminal control, dimensions (`TIOCGWINSZ`), raw mode, restore hooks, and terminal string sanitization.
   * `internal/tui/`: 76-col ANSI text UI rendering, WCAG double-encoded status badges, pool progress bars, sparklines, screen formatters, and interactive keypress navigation.
-  * `tests/`: Multi-package integration tests (`integration_test.go`) and compiled-binary E2E tests (`e2e_test.go`).
+  * `tests/`: Multi-package integration tests (`integration_test.go`), compiled-binary E2E tests (`e2e_test.go`), and documentation/overlay parity tests (`docs_parity_test.go`).
   * *Unit test co-location:* Unit tests are strictly co-located alongside domain implementations inside `internal/<pkg>/` per standard Go compiler visibility rules (allowing white-box access to package internals), whereas multi-package integration and system-level tests are segregated under `tests/` as external black-box consumers.
 * **Style Guide Conformance:** Follows the [Google Go Style Guide](https://google.github.io/styleguide/go/) (Style Decisions & Best Practices):
   * Package-level documentation comments starting with `// Package <name> ...`.
@@ -103,9 +103,9 @@ import (
 // UsageMetadata represents trailing token usage metadata returned by the Gemini API.
 type UsageMetadata struct {
 	PromptTokenCount        int `json:"promptTokenCount"`
-	ToolUsePromptTokenCount int `json:"toolUsePromptTokenCount"`
 	CandidatesTokenCount    int `json:"candidatesTokenCount"`
-	ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
+	ThoughtsTokenCount      int `json:"thoughtsTokenCount,omitempty"`
+	ToolUsePromptTokenCount int `json:"toolUsePromptTokenCount,omitempty"`
 	TotalTokenCount         int `json:"totalTokenCount"`
 	CachedContentTokenCount int `json:"cachedContentTokenCount"`
 }
@@ -158,22 +158,45 @@ type ModelStats struct {
 	SpendUSD            float64
 	SavedUSD            float64
 
-	// Rolling 60-second window and session peaks.
-	WindowHistory  []RequestSample
+	// Rolling 10-minute sample history powering 60s RPM/TPM/$/hr, 5m sparkline/churn, and 10m spend.
+	Samples        []RequestSample
 	RPM            int
 	TPM            int
 	CostPerHourUSD float64
 	PeakRPM        int
 	PeakTPM        int
-
-	// 5-minute churn and 10-minute rolling spend tracking.
-	History5m    []RequestSample
-	History10m   []RequestSample
-	Spend10mUSD  float64
-	ChurnPercent float64
+	Spend10mUSD    float64
+	ChurnPercent   float64
 
 	// Daily requests counter (resets 00:00 Pacific Time).
 	RPD int
+}
+
+// HourlyBucket aggregates Antigravity transcript usage in 1-hour UTC buckets across the 7-day / anchored weekly window.
+type HourlyBucket struct {
+	HourUnix int64  `json:"hour_unix"`
+	Model    string `json:"model"`
+	Turns    int    `json:"turns"`
+	Tokens   int    `json:"tokens"`
+	Prompt   int    `json:"prompt"`
+	Output   int    `json:"output"`
+	Thoughts int    `json:"thoughts"`
+	Cached   int    `json:"cached"`
+}
+
+// SourceSummary aggregates per-source metrics for StatusSnapshot.SourcesBreakdown ("proxy" vs "antigravity").
+type SourceSummary struct {
+	BillingModel     string                `json:"billing_model"`
+	TotalRequests    int                   `json:"total_requests"`
+	TotalTokens      int                   `json:"total_tokens"`
+	EstimatedCostUSD float64               `json:"estimated_cost_usd"`
+	CacheSavedUSD    float64               `json:"cache_saved_usd"`
+	Spend10mUSD      float64               `json:"spend_10m_usd"`
+	Window5hTurns    int                   `json:"window_5h_turns,omitempty"`
+	Window5hTokens   int                   `json:"window_5h_tokens,omitempty"`
+	Window7dTurns    int                   `json:"window_7d_turns,omitempty"`
+	Window7dTokens   int                   `json:"window_7d_tokens,omitempty"`
+	Models           map[string]ModelStats `json:"models"`
 }
 
 // DiskState defines the JSON schema for atomic state persistence in ~/.gemtop-state*.json.
@@ -314,16 +337,16 @@ type AppConfig struct {
 
 ## Section 3: Reverse Proxy & Stream Pipeline
 
-### 3.1 Network Transport & Dual-Stack Binding
+### 3.1 Network Transport & Loopback Binding
 
 * Bind strictly to `localhost:<port>`. Binding to `0.0.0.0` or public interfaces is strictly prohibited.
-* Go's `net.Listen("tcp", "localhost:8080")` resolves dual-stack `127.0.0.1` and `::1`.
+* `bindLoopbackListener` calls Go's `net.Listen("tcp", "localhost:<port>")`, which binds the single resolved loopback address for `localhost` on the host OS (typically `127.0.0.1` or `::1` depending on `/etc/hosts` and resolver order).
 * **Automatic Port Fallback (`-auto-port`):** When enabled, automatically increments and binds to the next available loopback port (`port+1` ... `port+10`) if the initial port is occupied.
 
 ### 3.2 Gzip Prevention & Rewrite Architecture
 
 * Google Gemini API returns compressed JSON responses when clients emit `Accept-Encoding: gzip`.
-* In `Rewrite` (`ProxyRequest.Rewrite`): Strip incoming `Accept-Encoding` header (`req.Header.Del("Accept-Encoding")`), rewrite target host, and inject ambient API keys (`GEMINI_API_KEY` / `GOOGLE_API_KEY`) for verified loopback origins.
+* In `Rewrite` (`ProxyRequest.Rewrite`): Strip incoming `Accept-Encoding` header (`req.Header.Del("Accept-Encoding")`), rewrite target host, and inject ambient API keys (`GEMINI_API_KEY` / `GOOGLE_API_KEY`) only for verified loopback or explicitly configured `allowed_hosts` origins.
 * In `Transport`: Explicitly configure `DisableCompression: true`.
 
 ### 3.3 Streaming Low-Latency Forwarding
@@ -340,9 +363,9 @@ type AppConfig struct {
 
 ### 3.5 Decoupled Accounting Rule
 
-* Cumulative request count (`TotalReqs` and `RPD`) increments immediately when HTTP status is received.
-* Token count increments **only** if valid `usageMetadata` is present in the tail buffer.
-* Failed requests (4xx, 5xx) increment request counters but contribute 0 tokens.
+* HTTP `StatusCounters` (`Total2xx`, `Total4xx`, `Total429`, `Total5xx`) increment strictly for proxied HTTP traffic (`source == "proxy"`).
+* Per-model active tracking (`shouldTrackModelInActiveView`) increments `TotalReqs` and `RPD` for `2xx`, `5xx`, and genuine `429` throttles; non-`429` `4xx` responses are excluded from per-model counters, and inaccessible/retired statuses (`401`, `403`, `404`, `410`, or `429` with `limit: 0`) evict the model from the active view.
+* Token counts increment **only** if valid `usageMetadata` (or Interactions `usage`) is present in the tail buffer.
 
 ---
 
@@ -390,7 +413,7 @@ type AppConfig struct {
 ### 4.3 Passive Antigravity Watcher & `agy /usage` Poller (`internal/antigravity`)
 
 * Enabled by default (opt-out via `-w=false` / `--watch-antigravity=false` or `"watch_antigravity": false` in `~/.gemtop.json`); rendered in its own independent **ANTIGRAVITY** section on the unified single-screen dashboard with zero combined aggregation against AI Studio API limits.
-* **Official `agy usage --output-format json` Poller (`UsagePoller`):** Resolves `agy` via `exec.LookPath("agy")` without a shell, runs at `15s` default cadence (configurable via `antigravity_usage_poll_seconds` or `-U` / `--agy-usage-interval`, clamped to a `5s` safety floor when positive, or `0` to disable CLI subprocess polling), enforces a `5s` timeout, `64 KB` stdout/stderr caps, and `atomic.Bool` single-flight guard, and maps the Google/Gemini quota pool (`5h` & `weekly` remaining % + reset countdown), filtering out third-party (`Claude/GPT` / `3p-*`) pools. Missing binary, BYOK/unauthenticated sessions, timeouts, and disabled polling emit explicit non-blocking fallback reasons.
+* **Official `agy usage --output-format json` Poller (`UsagePoller`):** Resolves `agy` via `exec.LookPath("agy")` without a shell, runs at `15s` default cadence (configurable via `antigravity_usage_poll_seconds` or `-U` / `--agy-usage-interval`, clamped to a `5s` safety floor when positive, or `0` to disable CLI subprocess polling), enforces a `5s` timeout, `64 KB` stdout/stderr caps, and `atomic.Bool` single-flight guard, and maps official quota pools returned by `agy usage` (`Gemini pool` and `Claude pool`, each with `5h` & `weekly` remaining % + reset countdown). Missing binary, BYOK/unauthenticated sessions, timeouts, and disabled polling emit explicit non-blocking fallback reasons.
 * **Passive Transcript Watcher (`Watcher`):** Polls `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` read-only via `os.OpenRoot` (`internal/fsutil`) byte-offset cursors (1.5s cadence, bounded `256 KB` line reader, max 64 active files, rejecting symlinks/FIFOs, seeking to EOF on pre-existing transcripts at startup and reading newly created conversations from offset `0`), computing live `5h` burn rates and cache efficiency.
 * Ingests `PLANNER_RESPONSE` (`status == "DONE"`) and `CHECKPOINT` (`/compact`, attributed to the conversation's last seen model) using additive token accounting (`PromptTokenCount = input_tokens + cache_read_tokens`), emitting sanitized model IDs and numeric `stats.UsageMetadata` into `GatewayState.RecordCompletionWithSource("antigravity", ...)` without retaining or exposing prompt text or filesystem paths.
 
@@ -409,9 +432,9 @@ type AppConfig struct {
 
 ### 5.2 Origin, Loopback CORS & CSRF Isolation
 
-* Blocks cross-origin requests with unauthorized `Origin` headers (requiring `http`/`https` loopback hosts without userinfo/path/query/fragment) or `Sec-Fetch-Site: cross-site`.
-* Intercepts `OPTIONS` preflight requests from verified loopback origins (`localhost`, `127.0.0.1`, `::1`) locally with `204 No Content`, echoing `Access-Control-Allow-Origin` along with `Access-Control-Allow-Methods: GET, POST, OPTIONS`, `Access-Control-Allow-Headers`, and `Vary`.
-* Normalizes `Access-Control-Allow-Origin` and `Vary: Origin` on proxied and `502` responses for verified loopback origins without header duplication.
+* Blocks cross-origin requests with unauthorized `Origin` headers (requiring `http`/`https` loopback hosts or explicitly configured `allowed_hosts`, without userinfo/path/query/fragment) or `Sec-Fetch-Site: cross-site`.
+* Intercepts `OPTIONS` preflight requests from verified loopback or `allowed_hosts` origins locally with `204 No Content`, echoing `Access-Control-Allow-Origin` along with `Access-Control-Allow-Methods: GET, POST, OPTIONS`, `Access-Control-Allow-Headers`, and `Vary`.
+* Normalizes `Access-Control-Allow-Origin` and `Vary: Origin` on proxied and `502` responses for verified loopback and `allowed_hosts` origins without header duplication.
 
 ### 5.3 Internal Gateway Endpoints
 
@@ -494,7 +517,7 @@ type AppConfig struct {
 ## Section 6: ANSI Terminal Formatting & Layout Engine
 
 * **WCAG 2.1 Double-Encoding:** Color-coded status badges (`[OK]` green, `[WARN]` yellow, `[CRIT]` red) with visual text markers.
-* **Strict 76-Column Single-Screen Adaptive Layout:** Displays **AI STUDIO API** (`$ today`, `$/hr`, `Saved`, live `Burn` + `HOT+X%` flag, `Runway`, `Cache %`, `Thk %`, and `4-way` detailed token split) and **ANTIGRAVITY** (`agy /usage` 5h/weekly pool bars + local `5h burn` transcript table) on one screen with zero combined aggregation; idle sections collapse to 1 line, and visible model counts plus verbosity (`Compact` `h <= 24`, `Standard` `25..33`, `Detailed` `h >= 34`, overridable via `[v]`) dynamically fill available height (`<= h`, strict `<= 24` when `h <= 24`) with clamped per-section pagination (`tui.ActiveModelsPageSize`, `tui.ClampScrollOffset`).
+* **Strict 76-Column Single-Screen Adaptive Layout:** Displays **AI STUDIO API** (`$ today`, `$/hr`, `Saved`, live `Burn` + `HOT+X%` flag, `Runway`, `Cache %`, `Thk %`, and `4-way` detailed token split) and **ANTIGRAVITY** (`agy /usage` 5h/weekly pool bars for Gemini and Claude pools + local `5h BURN`, `5h TOK`, and `7d TOK` transcript table sorted with active `5h` models ahead of idle `7d`-only models within each provider pool) on one screen with zero combined aggregation; idle sections collapse to 1 line, and visible model counts plus verbosity (`Compact` `h <= 24`, `Standard` `25..33`, `Detailed` `h >= 34`, overridable via `[v]`) dynamically fill available height (`<= h`, strict `<= 24` when `h <= 24`) with clamped per-section pagination (`tui.ResolveSectionScrollBounds`, `tui.ClampScrollOffset`).
 * **Visible Width Calculation (`tui.VisibleWidth`, `tui.TruncateVisible`):** ANSI sequences and zero-width runes are handled consistently for exact column measurements and truncation.
 * **Screen Anti-Ghosting (`tui.FormatScreen`):** Emits `\033[K` on every line and `\033[J` on the screen base.
 
@@ -508,7 +531,7 @@ type AppConfig struct {
 * `[p]`: Cycle active quota profile (`paid` ➔ `free` ➔ `custom`).
 * `[s]`: Cycle model ranking metric (`tokens` ➔ `requests` ➔ `cost`) and reset viewport scroll offset.
 * `[v]`: Cycle layout density (`Auto` ➔ `Compact` ➔ `Detailed`).
-* `[↑/↓]` / `[j/k]`: Scroll the focused model table when more active models exist than fit on screen (clamped safely on `SIGWINCH` resize and model count changes; `tui.HandleKeypressesFromReader` consumes full ANSI CSI/SS3 sequences cleanly).
+* `[↑/↓]` / `[j/k]`: Scroll the focused model table when more active models exist than fit on screen (clamped safely on `SIGWINCH` resize and model count changes; `tui.HandleKeypressesFromReaderWithHeight` consumes full ANSI CSI/SS3 sequences cleanly).
 * `[Tab]`: Switch `[↑/↓]` / `[j/k]` scroll focus between the AI Studio API and Antigravity tables when both overflow.
 * `Ctrl+L`: Trigger immediate full-screen redraw.
 * `[c]`: Clear active models, rolling counters, and status totals, flushing the clean state to disk immediately.

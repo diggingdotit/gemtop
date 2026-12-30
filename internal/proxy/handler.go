@@ -51,9 +51,10 @@ func requireReadMethod(rw http.ResponseWriter, req *http.Request, origin string)
 }
 
 // NewGatewayHandler wraps proxyHandler with gemtop's loopback security guards
-// (Host DNS-rebinding guard, Origin CSRF guard, Sec-Fetch-Site check), local
-// OPTIONS CORS preflight handling for verified loopback browser origins, and
-// internal /__gemtop/health and /__gemtop/status JSON endpoints.
+// (Host DNS-rebinding guard, Origin CSRF guard honoring loopback + allowed_hosts,
+// Sec-Fetch-Site check), local OPTIONS CORS preflight handling for verified loopback
+// and allowed_hosts browser origins, and internal /__gemtop/health and /__gemtop/status
+// JSON endpoints.
 func NewGatewayHandler(proxyHandler http.Handler, allowedHosts []string, telemetry Telemetry, port int) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		// Section 5.1: Host header validation (DNS rebinding guard).

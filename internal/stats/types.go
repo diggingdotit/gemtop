@@ -46,8 +46,8 @@ type AntigravityPoolLimit struct {
 	ResetTime        time.Time `json:"reset_time,omitempty"`
 }
 
-// AntigravityQuotaGroup captures 5-hour and weekly quota pool headroom for a Google/Gemini model group
-// (e.g., "Gemini Models").
+// AntigravityQuotaGroup captures 5-hour and weekly quota pool headroom for an official
+// `agy /usage` model group (e.g., "Gemini Models" or "Claude and GPT models").
 type AntigravityQuotaGroup struct {
 	GroupName string               `json:"group_name"`
 	FiveHour  AntigravityPoolLimit `json:"five_hour_limit"`

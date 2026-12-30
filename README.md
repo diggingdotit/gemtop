@@ -372,7 +372,7 @@ Inside `gemtop`, simply press `[l]` at any time to view the quota explainer and 
 ## 🛡️ Security, Privacy & Zero-Trust Guarantees
 
 * **Loopback Binding Only:** Binds strictly to `localhost:<port>` (`127.0.0.1` / `::1`). Never opens external listening sockets (`0.0.0.0`).
-* **Anti-CSRF & Loopback CORS:** Rejects unauthorized cross-origin requests bearing non-loopback `Origin` or `Sec-Fetch-Site: cross-site` headers, while handling `OPTIONS` preflights (`204 No Content`) and echoing `Access-Control-Allow-Origin` for verified local loopback dev servers (`localhost`, `127.0.0.1`, `::1`).
+* **Anti-CSRF & Loopback CORS:** Rejects unauthorized cross-origin requests bearing non-loopback `Origin` (outside loopback and explicitly configured `allowed_hosts`) or `Sec-Fetch-Site: cross-site` headers, while handling `OPTIONS` preflights (`204 No Content`), echoing `Access-Control-Allow-Origin`, and allowing ambient API key injection only for verified loopback and `allowed_hosts` origins.
 * **Local Telemetry Endpoints:** Exposes `/__gemtop/health` and `/__gemtop/status` behind the same loopback security guards for scripts, `tmux`, SketchyBar, and editor status bars without proxying upstream or mutating usage counters.
 * **Credential Masking:** Query string API keys (`?key=...`) are sanitized in logs, error outputs, and TUI metrics (`key=[REDACTED]`).
 * **Terminal Injection Shield:** Strips control characters (C0/C1), Unicode Bidi Overrides, and unsafe line breaks from model output streams.
