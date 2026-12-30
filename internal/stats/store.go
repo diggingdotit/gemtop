@@ -366,12 +366,24 @@ func (st *StateStore) CheckMidnightRollover(state *GatewayState, lastDate *strin
 	currentDate := st.now().In(loc).Format("2006-01-02")
 
 	if *lastDate != "" && *lastDate != currentDate {
+		now := st.now()
+		cutoff7d := now.Add(-7 * 24 * time.Hour)
 		state.mu.Lock()
-		for _, m := range state.ProxyModels {
-			resetDailyModelStats(m)
+		for name, m := range state.ProxyModels {
+			refreshModelWindows(m, now)
+			if len(m.Samples) == 0 {
+				delete(state.ProxyModels, name)
+			} else {
+				resetDailyModelStats(m)
+			}
 		}
-		for _, m := range state.AntigravityModels {
-			m.RPD = 0
+		for name, m := range state.AntigravityModels {
+			refreshModelWindows(m, now)
+			if len(m.Samples) == 0 && !m.LastSeen.IsZero() && m.LastSeen.Before(cutoff7d) {
+				delete(state.AntigravityModels, name)
+			} else {
+				m.RPD = 0
+			}
 		}
 		state.Total2xx = 0
 		state.Total4xx = 0

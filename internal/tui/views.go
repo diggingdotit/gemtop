@@ -325,14 +325,8 @@ func (r *Renderer) renderAntigravitySection(buf *strings.Builder, snap stats.Das
 		tok5h += m.Window5hTokens
 		prompt5h += m.Window5hPrompt
 		cached5h += m.Window5hCached
-		liveTPM += m.TPM
-	}
-	if tok5h == 0 {
-		for _, o := range ordered {
-			turns5h += o.m.Window7dTurns
-			tok5h += o.m.Window7dTokens
-			prompt5h += o.m.Window7dPrompt
-			cached5h += o.m.Window7dCached
+		if m.Window5hTokens > 0 || m.Window5hTurns > 0 {
+			liveTPM += m.TPM
 		}
 	}
 	avgBurn := liveTPM
@@ -383,35 +377,40 @@ func (r *Renderer) renderAntigravitySection(buf *strings.Builder, snap stats.Das
 		return
 	}
 
-	writeLine(buf, " MODEL                     5h BURN  5h TOK  UNCACHED  CACHED OUT/THK CACHE")
+	writeLine(buf, " MODEL                  5h BURN 5h TOK 7d TOK UNCACHED CACHED OUT/THK CACHE")
 
 	for i := offset; i < end; i++ {
 		m := ordered[i].m
-		mTok := m.Window5hTokens
-		mPrompt := m.Window5hPrompt
-		mCached := m.Window5hCached
-		mOut := m.Window5hOutput
-		if mTok == 0 {
-			mTok = m.Window7dTokens
-			mPrompt = m.Window7dPrompt
-			mCached = m.Window7dCached
-			mOut = m.Window7dOutput
+		mTok5h := m.Window5hTokens
+		mBurn := 0
+		if mTok5h > 0 || m.Window5hTurns > 0 {
+			mBurn = m.TPM
+			if mBurn == 0 && mTok5h > 0 {
+				mBurn = max(1, mTok5h/300)
+			}
+		}
+		mTok7d := m.Window7dTokens
+		mPrompt := m.Window7dPrompt
+		mCached := m.Window7dCached
+		mOut := m.Window7dOutput
+		if mTok7d == 0 && mTok5h > 0 {
+			mTok7d = mTok5h
+			mPrompt = m.Window5hPrompt
+			mCached = m.Window5hCached
+			mOut = m.Window5hOutput
 		}
 		mUncached := max(0, mPrompt-mCached)
 		mCache := 0
 		if mPrompt > 0 && mCached > 0 {
 			mCache = min(100, int(float64(mCached)/float64(mPrompt)*100))
 		}
-		mBurn := m.TPM
-		if mBurn == 0 && mTok > 0 {
-			mBurn = max(1, mTok/300)
-		}
 
-		modelCell := r.formatModelCell(m.Name, 24, catalog)
-		row := fmt.Sprintf(" %s %8s %7s  %8s %7s %7s  %3d%%",
+		modelCell := r.formatModelCell(m.Name, 22, catalog)
+		row := fmt.Sprintf(" %s %7s %6s %6s %8s %6s %7s %4d%%",
 			modelCell,
 			FormatCount(mBurn)+"/m",
-			FormatCount(mTok),
+			FormatCount(mTok5h),
+			FormatCount(mTok7d),
 			FormatCount(mUncached),
 			FormatCount(mCached),
 			FormatCount(mOut),

@@ -12,9 +12,10 @@ import (
 
 // modelOrder pairs an immutable model view record with its sorting score.
 type modelOrder struct {
-	m     stats.ModelView
-	score float64
-	rank  int
+	m      stats.ModelView
+	score  float64
+	rank   int
+	active bool
 }
 
 // antigravityPoolRank groups Antigravity models to mirror the quota pool rows:
@@ -275,12 +276,11 @@ func sortModelViews(models []stats.ModelView, sortBy string) []modelOrder {
 func sortAntigravityViews(models []stats.ModelView, sortBy string) []modelOrder {
 	ordered := make([]modelOrder, 0, len(models))
 	for _, m := range models {
+		isActive := m.Window5hTokens > 0 || m.Window5hTurns > 0
 		toks := m.Window5hTokens
-		if toks == 0 {
-			toks = m.Window7dTokens
-		}
 		turns := m.Window5hTurns
-		if turns == 0 {
+		if !isActive {
+			toks = m.Window7dTokens
 			turns = m.Window7dTurns
 		}
 		score := float64(toks)
@@ -290,17 +290,25 @@ func sortAntigravityViews(models []stats.ModelView, sortBy string) []modelOrder 
 		case config.SortByCost:
 			score = m.SpendUSD
 		}
-		ordered = append(ordered, modelOrder{m: m, score: score, rank: antigravityPoolRank(m.Name)})
+		ordered = append(ordered, modelOrder{
+			m:      m,
+			score:  score,
+			rank:   antigravityPoolRank(m.Name),
+			active: isActive,
+		})
 	}
 	sort.Slice(ordered, func(i, j int) bool {
 		if ordered[i].rank != ordered[j].rank {
 			return ordered[i].rank < ordered[j].rank
 		}
+		if ordered[i].active != ordered[j].active {
+			return ordered[i].active
+		}
 		if ordered[i].score != ordered[j].score {
 			return ordered[i].score > ordered[j].score
 		}
-		if ordered[i].m.Window5hTokens != ordered[j].m.Window5hTokens {
-			return ordered[i].m.Window5hTokens > ordered[j].m.Window5hTokens
+		if ordered[i].m.Window7dTokens != ordered[j].m.Window7dTokens {
+			return ordered[i].m.Window7dTokens > ordered[j].m.Window7dTokens
 		}
 		return ordered[i].m.Name < ordered[j].m.Name
 	})

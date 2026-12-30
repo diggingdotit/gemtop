@@ -1586,3 +1586,77 @@ func TestResolveSectionScrollBoundsMatchesRenderWithConfigAndSpendWarnings(t *te
 		t.Errorf("Spend10mWarn scroll pageSize = %d; want %d (spendBasePage-1)", spendWarnPage, spendBasePage-1)
 	}
 }
+
+func TestAntigravityHonest5hAnd7dColumns(t *testing.T) {
+	t0 := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	cat := testCatalog()
+	r := NewRenderer(false)
+	view := NewViewState(config.SortByTokens).Snapshot()
+
+	// Mixed state: older heavy model (4 days ago, 300k 7d, 0 5h) + active model (10m ago, 30k 5h, 90k 7d).
+	state := stats.NewGatewayState("paid", false, nil, 4)
+	state.SetCatalog(cat)
+	state.SetSources([]string{"Proxy", "Antigravity"})
+
+	state.SetClock(func() time.Time { return t0.Add(-4 * 24 * time.Hour) })
+	state.RecordCompletionWithSource(config.SourceAntigravity, "gemini-older-model", 200, stats.UsageMetadata{
+		PromptTokenCount:        250_000,
+		CachedContentTokenCount: 200_000,
+		CandidatesTokenCount:    50_000,
+		TotalTokenCount:         300_000,
+	}, true, 0, "")
+	state.RecordCompletionWithSource(config.SourceAntigravity, "gemini-active-model", 200, stats.UsageMetadata{
+		PromptTokenCount:        50_000,
+		CachedContentTokenCount: 40_000,
+		CandidatesTokenCount:    10_000,
+		TotalTokenCount:         60_000,
+	}, true, 0, "")
+
+	state.SetClock(func() time.Time { return t0.Add(-10 * time.Minute) })
+	state.RecordCompletionWithSource(config.SourceAntigravity, "gemini-active-model", 200, stats.UsageMetadata{
+		PromptTokenCount:        25_000,
+		CachedContentTokenCount: 20_000,
+		CandidatesTokenCount:    5_000,
+		TotalTokenCount:         30_000,
+	}, true, 0, "")
+
+	snap := state.DashboardView(t0)
+	out := r.RenderActiveDashboard(snap, view, cat, 80, 24, t0)
+	assertGeometry(t, "antigravity_mixed_5h_7d", out, 24)
+
+	if !strings.Contains(out, "5h BURN 5h TOK 7d TOK UNCACHED CACHED OUT/THK CACHE") {
+		t.Errorf("expected explicit 7d TOK column header, got:\n%s", out)
+	}
+	activeIdx := strings.Index(out, "gemini-active-model")
+	olderIdx := strings.Index(out, "gemini-older-model")
+	if activeIdx < 0 || olderIdx < 0 || activeIdx > olderIdx {
+		t.Errorf("expected gemini-active-model (idx=%d) sorted above gemini-older-model (idx=%d):\n%s", activeIdx, olderIdx, out)
+	}
+
+	// Find the older model row and verify 5h BURN = 0/m, 5h TOK = 0, 7d TOK = 300k.
+	var olderRow string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "gemini-older-model") {
+			olderRow = line
+			break
+		}
+	}
+	if !strings.Contains(olderRow, "0/m") || !strings.Contains(olderRow, " 0 ") || !strings.Contains(olderRow, "300k") {
+		t.Errorf("expected older row to show 0/m, 0 (5h TOK), 300k (7d TOK), got: %q", olderRow)
+	}
+
+	// Idle-only Antigravity state (>5h ago) must render 5h burn: 0/m (0t) in section header.
+	idleState := stats.NewGatewayState("paid", false, nil, 4)
+	idleState.SetCatalog(cat)
+	idleState.SetSources([]string{"Proxy", "Antigravity"})
+	idleState.SetClock(func() time.Time { return t0.Add(-4 * 24 * time.Hour) })
+	idleState.RecordCompletionWithSource(config.SourceAntigravity, "gemini-older-model", 200, stats.UsageMetadata{
+		PromptTokenCount: 250_000, CandidatesTokenCount: 50_000, TotalTokenCount: 300_000,
+	}, true, 0, "")
+
+	idleOut := r.RenderActiveDashboard(idleState.DashboardView(t0), view, cat, 80, 24, t0)
+	assertGeometry(t, "antigravity_idle_7d_only", idleOut, 24)
+	if !strings.Contains(idleOut, "5h burn: 0/m (0t)") {
+		t.Errorf("expected idle >5h Antigravity header to show '5h burn: 0/m (0t)', got:\n%s", idleOut)
+	}
+}

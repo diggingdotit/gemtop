@@ -8,13 +8,16 @@ import (
 )
 
 func (s *GatewayState) pruneAntigravityBucketsLocked(now time.Time) {
-	if len(s.antigravityBuckets) == 0 {
-		return
-	}
 	cutoff7d := now.Add(-7 * 24 * time.Hour)
 	for k, b := range s.antigravityBuckets {
 		if time.Unix(b.HourUnix, 0).Add(time.Hour).Before(cutoff7d) {
 			delete(s.antigravityBuckets, k)
+		}
+	}
+	for name, m := range s.AntigravityModels {
+		refreshModelWindows(m, now)
+		if len(m.Samples) == 0 && !m.LastSeen.IsZero() && m.LastSeen.Before(cutoff7d) {
+			delete(s.AntigravityModels, name)
 		}
 	}
 }
@@ -121,13 +124,12 @@ func (s *GatewayState) AntigravityModelSummary(modelName string, now time.Time) 
 		if mv.Name == normModel || mv.Name == modelName {
 			tok := mv.Window5hTokens
 			turns := mv.Window5hTurns
-			if tok == 0 && turns == 0 {
-				tok = mv.Window7dTokens
-				turns = mv.Window7dTurns
-			}
-			burn := mv.TPM
-			if burn == 0 && tok > 0 {
-				burn = max(1, tok/300)
+			burn := 0
+			if tok > 0 || turns > 0 {
+				burn = mv.TPM
+				if burn == 0 && tok > 0 {
+					burn = max(1, tok/300)
+				}
 			}
 			return turns, tok, burn, true
 		}
@@ -216,6 +218,13 @@ func (s *GatewayState) buildAntigravityModelViewsLocked(now time.Time) ([]ModelV
 			mv.Window7dOutput = mv.OutputTokens
 			mv.Window7dThoughts = mv.ThoughtsTokens
 			mv.Window7dCached = mv.CachedTokens
+		}
+		// Omit expired >7d / prior-week ghost rows that have zero activity in the current window.
+		if len(s.antigravityBuckets) > 0 &&
+			mv.Window7dTurns == 0 && mv.Window7dTokens == 0 &&
+			mv.Window5hTurns == 0 && mv.Window5hTokens == 0 &&
+			mv.RPM == 0 && mv.TPM == 0 {
+			continue
 		}
 		out = append(out, *mv)
 	}

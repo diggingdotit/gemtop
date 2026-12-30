@@ -163,8 +163,8 @@ func TestPacificMidnightRollover(t *testing.T) {
 	NewStateStore(stateFile, loc).CheckMidnightRollover(state, &lastDate)
 
 	state.mu.RLock()
-	if state.ProxyModels["gemini-3.8-flash"].RPD != 0 {
-		t.Errorf("expected RPD reset to 0 after rollover, got %d", state.ProxyModels["gemini-3.8-flash"].RPD)
+	if _, exists := state.ProxyModels["gemini-3.8-flash"]; exists {
+		t.Errorf("expected idle yesterday proxy model to be pruned after rollover, still present: %+v", state.ProxyModels["gemini-3.8-flash"])
 	}
 	state.mu.RUnlock()
 }
@@ -898,8 +898,28 @@ func TestGatewayStateAntigravityWeeklyAnchor(t *testing.T) {
 	if !rolledView.AntigravityNextReset.Equal(wantNextAfter) {
 		t.Fatalf("after rollover: nextReset=%s, want %s", rolledView.AntigravityNextReset, wantNextAfter)
 	}
-	if rolledView.AntigravityModels[0].Window7dTurns != 0 || rolledView.AntigravityModels[0].Window7dTokens != 0 {
-		t.Fatalf("expected 0 weekly turns/tokens after rollover, got %+v", rolledView.AntigravityModels[0])
+	if len(rolledView.AntigravityModels) != 0 {
+		t.Fatalf("expected expired prior-week Antigravity ghost rows omitted after rollover, got %+v", rolledView.AntigravityModels)
+	}
+}
+
+func TestAntigravityModelSummaryZeroWhenIdlePast5h(t *testing.T) {
+	t0 := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	state := NewGatewayState("paid", false, nil, 4)
+	state.SetClock(func() time.Time { return t0.Add(-4 * 24 * time.Hour) })
+	state.RecordCompletionWithSource(config.SourceAntigravity, "gemini-older-model", 200, UsageMetadata{
+		PromptTokenCount:     200_000,
+		CachedContentTokenCount: 150_000,
+		CandidatesTokenCount: 100_000,
+		TotalTokenCount:      300_000,
+	}, true, 0, "")
+
+	turns5h, tokens5h, burnPerMin, ok := state.AntigravityModelSummary("gemini-older-model", t0)
+	if !ok {
+		t.Fatalf("expected AntigravityModelSummary ok=true for active 7d model")
+	}
+	if turns5h != 0 || tokens5h != 0 || burnPerMin != 0 {
+		t.Errorf("AntigravityModelSummary(idle >5h) = (%d, %d, %d); want (0, 0, 0)", turns5h, tokens5h, burnPerMin)
 	}
 }
 
