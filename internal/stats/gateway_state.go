@@ -353,23 +353,25 @@ func (s *GatewayState) RecordCompletionWithSource(source, modelName string, stat
 	now := s.nowLocked()
 	zeroQuota := isZeroQuotaClientErr(statusCode, clientErr)
 
-	switch {
-	case statusCode >= 200 && statusCode < 300:
-		s.Total2xx++
-	case statusCode == 429 && !zeroQuota: // http.StatusTooManyRequests (genuine throttle)
-		s.Total429++
-		s.Total4xx++
-		s.Last429Time = now
-		s.Last429RetryIn = retryIn
-	case statusCode >= 400 && statusCode < 500:
-		s.Total4xx++
-	case statusCode >= 500:
-		s.Total5xx++
-	}
+	if cleanSource == config.SourceProxy {
+		switch {
+		case statusCode >= 200 && statusCode < 300:
+			s.Total2xx++
+		case statusCode == 429 && !zeroQuota: // http.StatusTooManyRequests (genuine throttle)
+			s.Total429++
+			s.Total4xx++
+			s.Last429Time = now
+			s.Last429RetryIn = retryIn
+		case statusCode >= 400 && statusCode < 500:
+			s.Total4xx++
+		case statusCode >= 500:
+			s.Total5xx++
+		}
 
-	if statusCode >= 400 && clientErr != "" {
-		s.LastClientError = SanitizeClientError(clientErr, maxClientErrorRunes)
-		s.LastClientTime = now
+		if statusCode >= 400 && clientErr != "" {
+			s.LastClientError = SanitizeClientError(clientErr, maxClientErrorRunes)
+			s.LastClientTime = now
+		}
 	}
 
 	var prompt, output, thoughts, toolUsePrompt, cached, tokensAdded int

@@ -1109,7 +1109,7 @@ func TestStateStoreMidnightRolloverZerosDailyTotalsAndPreservesAntigravity(t *te
 	}, true, 0, "")
 
 	before := state.DashboardView(clock)
-	if before.TodaySpendUSD <= 0 || before.Total2xx != 2 || before.Total429 != 1 {
+	if before.TodaySpendUSD <= 0 || before.Total2xx != 1 || before.Total429 != 1 {
 		t.Fatalf("precondition failed: TodaySpendUSD=%f Total2xx=%d Total429=%d", before.TodaySpendUSD, before.Total2xx, before.Total429)
 	}
 
@@ -1192,5 +1192,41 @@ func TestRefreshModelWindowsSingleSlice(t *testing.T) {
 	// ModelView.History5m excludes -7m and -11m, keeping only -2m and -30s.
 	if len(mv.History5m) != 2 {
 		t.Errorf("len(mv.History5m) = %d; want 2", len(mv.History5m))
+	}
+}
+
+func TestAntigravityCompletionsDoNotPolluteHTTPStatusCounters(t *testing.T) {
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	state := NewGatewayState("paid", false, nil, 4)
+	state.SetClock(func() time.Time { return now })
+	state.SetCatalog(config.NewDefaultCatalog())
+
+	// Record Antigravity completions with 200, 429, and 500 status codes.
+	state.RecordCompletionWithSource(config.SourceAntigravity, "gemini-4-carbon", 200, UsageMetadata{
+		PromptTokenCount: 1000, CandidatesTokenCount: 200, TotalTokenCount: 1200,
+	}, true, 0, "")
+	state.RecordCompletionWithSource(config.SourceAntigravity, "gemini-4-carbon", 429, UsageMetadata{}, false, 15*time.Second, "synthetic 429")
+	state.RecordCompletionWithSource(config.SourceAntigravity, "gemini-4-carbon", 500, UsageMetadata{}, false, 0, "synthetic 500")
+
+	snap := state.Snapshot(now, config.AppVersion, 8080)
+	if snap.TotalRequests != 0 {
+		t.Errorf("TotalRequests = %d; want 0", snap.TotalRequests)
+	}
+	if snap.StatusCounts.Total2xx != 0 || snap.StatusCounts.Total4xx != 0 || snap.StatusCounts.Total429 != 0 || snap.StatusCounts.Total5xx != 0 {
+		t.Errorf("Antigravity completions polluted HTTP StatusCounts: %+v", snap.StatusCounts)
+	}
+
+	dash := state.DashboardView(now)
+	if dash.LastClientError != "" || !dash.Last429Time.IsZero() {
+		t.Errorf("Antigravity completions polluted proxy error/429 state: err=%q last429=%v", dash.LastClientError, dash.Last429Time)
+	}
+
+	// Recording a single proxy 200 must yield TotalRequests == Total2xx == 1.
+	state.RecordCompletionWithSource(config.SourceProxy, "gemini-4-neon", 200, UsageMetadata{
+		PromptTokenCount: 100, CandidatesTokenCount: 50, TotalTokenCount: 150,
+	}, true, 0, "")
+	snapAfter := state.Snapshot(now, config.AppVersion, 8080)
+	if snapAfter.TotalRequests != 1 || snapAfter.StatusCounts.Total2xx != 1 {
+		t.Errorf("after 1 proxy 200: TotalRequests=%d Total2xx=%d; want 1, 1", snapAfter.TotalRequests, snapAfter.StatusCounts.Total2xx)
 	}
 }
