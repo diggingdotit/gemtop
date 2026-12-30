@@ -168,19 +168,18 @@ func TestBoxAlignmentAndWidths(t *testing.T) {
 	}
 
 	state.Models["gemini-3.8-flash"] = &stats.ModelStats{
-		Name:          "gemini-3.8-flash",
-		LastSeen:      now,
-		TotalReqs:     42,
-		TotalTokens:   125000,
-		PromptTokens:  100000,
-		OutputTokens:  25000,
-		CachedTokens:  5000,
-		RPM:           12,
-		TPM:           85000,
-		RPD:           150,
-		ChurnPercent:  12.0,
-		WindowHistory: []stats.RequestSample{{Timestamp: now, Tokens: 85000}},
-		History5m:     []stats.RequestSample{{Timestamp: now, Tokens: 85000}},
+		Name:         "gemini-3.8-flash",
+		LastSeen:     now,
+		TotalReqs:    42,
+		TotalTokens:  125000,
+		PromptTokens: 100000,
+		OutputTokens: 25000,
+		CachedTokens: 5000,
+		RPM:          12,
+		TPM:          85000,
+		RPD:          150,
+		ChurnPercent: 12.0,
+		Samples:      []stats.RequestSample{{Timestamp: now, Tokens: 85000}},
 	}
 	snap := state.DashboardView(now)
 	view := NewViewState("tokens").Snapshot()

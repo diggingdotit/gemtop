@@ -457,19 +457,18 @@ func TestLayoutRendersWithoutCrash(t *testing.T) {
 
 	// Active state with models
 	state.Models["gemini-3.8-flash"] = &stats.ModelStats{
-		Name:          "gemini-3.8-flash",
-		LastSeen:      now,
-		TotalReqs:     1420,
-		TotalTokens:   1100000,
-		PromptTokens:  800000,
-		OutputTokens:  300000,
-		CachedTokens:  200000,
-		RPM:           12,
-		TPM:           550000,
-		RPD:           1120,
-		ChurnPercent:  18.0,
-		WindowHistory: []stats.RequestSample{{Timestamp: now, Tokens: 1000}},
-		History5m:     []stats.RequestSample{{Timestamp: now, Tokens: 1000}},
+		Name:         "gemini-3.8-flash",
+		LastSeen:     now,
+		TotalReqs:    1420,
+		TotalTokens:  1100000,
+		PromptTokens: 800000,
+		OutputTokens: 300000,
+		CachedTokens: 200000,
+		RPM:          12,
+		TPM:          550000,
+		RPD:          1120,
+		ChurnPercent: 18.0,
+		Samples:      []stats.RequestSample{{Timestamp: now, Tokens: 1000}},
 	}
 
 	active := tui.RenderActiveDashboard(state.DashboardView(now), view, cat, 8080, 24, now)

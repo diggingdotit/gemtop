@@ -104,19 +104,15 @@ type ModelStats struct {
 	SpendUSD            float64
 	SavedUSD            float64
 
-	// Rolling 60-second window and session peaks.
-	WindowHistory  []RequestSample
+	// Rolling 10-minute sample history powering 60s RPM/TPM/$/hr, 5m sparkline/churn, and 10m spend.
+	Samples        []RequestSample
 	RPM            int
 	TPM            int
 	CostPerHourUSD float64
 	PeakRPM        int
 	PeakTPM        int
-
-	// 5-minute churn and 10-minute rolling spend tracking.
-	History5m    []RequestSample
-	History10m   []RequestSample
-	Spend10mUSD  float64
-	ChurnPercent float64
+	Spend10mUSD    float64
+	ChurnPercent   float64
 
 	// Daily requests counter (resets 00:00 Pacific Time).
 	RPD int
@@ -655,10 +651,8 @@ func recordModelSampleLocked(models map[string]*ModelStats, cleanModel string, n
 		}
 
 		m = &ModelStats{
-			Name:          cleanModel,
-			WindowHistory: make([]RequestSample, 0),
-			History5m:     make([]RequestSample, 0),
-			History10m:    make([]RequestSample, 0),
+			Name:    cleanModel,
+			Samples: make([]RequestSample, 0),
 		}
 		models[cleanModel] = m
 	}
@@ -689,45 +683,10 @@ func recordModelSampleLocked(models map[string]*ModelStats, cleanModel string, n
 		SpendUSD:       spendUSD,
 		SavedUSD:       savedUSD,
 	}
-	m.WindowHistory = append(m.WindowHistory, sample)
-	m.History5m = append(m.History5m, sample)
-	m.History10m = append(m.History10m, sample)
+	m.Samples = append(m.Samples, sample)
 
-	// Refresh live 60-second RPM/TPM/$/hr and 10m spend immediately so OnCompletionWithSource (-plain mode) never logs stale 0s.
-	cutoff60s := now.Add(-60 * time.Second)
-	valid60 := m.WindowHistory[:0]
-	rpm, tpm := 0, 0
-	var spend1m float64
-	for _, samp := range m.WindowHistory {
-		if samp.Timestamp.After(cutoff60s) {
-			valid60 = append(valid60, samp)
-			rpm++
-			tpm += samp.Tokens
-			spend1m += samp.SpendUSD
-		}
-	}
-	m.WindowHistory = valid60
-	m.RPM = rpm
-	m.TPM = tpm
-	m.CostPerHourUSD = spend1m * 60.0
-	if rpm > m.PeakRPM {
-		m.PeakRPM = rpm
-	}
-	if tpm > m.PeakTPM {
-		m.PeakTPM = tpm
-	}
-
-	cutoff10m := now.Add(-10 * time.Minute)
-	valid10m := m.History10m[:0]
-	var spend10m float64
-	for _, samp := range m.History10m {
-		if samp.Timestamp.After(cutoff10m) {
-			valid10m = append(valid10m, samp)
-			spend10m += samp.SpendUSD
-		}
-	}
-	m.History10m = valid10m
-	m.Spend10mUSD = spend10m
+	// Refresh live 60-second RPM/TPM/$/hr, 5m churn, and 10m spend immediately so OnCompletionWithSource (-plain mode) never logs stale 0s.
+	refreshModelWindows(m, now)
 }
 
 func (s *GatewayState) pruneAntigravityBucketsLocked(now time.Time) {
@@ -918,71 +877,62 @@ func (s *GatewayState) RecalculateWindows(now time.Time) {
 	s.recalculateWindowsLocked(now)
 }
 
-func recalculateModelMap(models map[string]*ModelStats, now time.Time) {
+func refreshModelWindows(m *ModelStats, now time.Time) {
 	cutoff60s := now.Add(-60 * time.Second)
-	cutoff5m := now.Add(-5 * time.Minute)
 	cutoff10m := now.Add(-10 * time.Minute)
 	// 3-minute baseline window [now-4m, now-1m] compared against the most recent 1m for churn %.
 	cutoffPrior3m := now.Add(-4 * time.Minute)
 
+	valid10m := m.Samples[:0]
+	rpm := 0
+	tpm := 0
+	recent1mTokens := 0
+	prior3mTokens := 0
+	var spend1m float64
+	var spend10m float64
+
+	for _, samp := range m.Samples {
+		if !samp.Timestamp.After(cutoff10m) {
+			continue
+		}
+		valid10m = append(valid10m, samp)
+		spend10m += samp.SpendUSD
+
+		if samp.Timestamp.After(cutoff60s) {
+			rpm++
+			tpm += samp.Tokens
+			spend1m += samp.SpendUSD
+			recent1mTokens += samp.Tokens
+		} else if samp.Timestamp.After(cutoffPrior3m) {
+			prior3mTokens += samp.Tokens
+		}
+	}
+
+	m.Samples = valid10m
+	m.RPM = rpm
+	m.TPM = tpm
+	m.CostPerHourUSD = spend1m * 60.0
+	m.Spend10mUSD = spend10m
+	if rpm > m.PeakRPM {
+		m.PeakRPM = rpm
+	}
+	if tpm > m.PeakTPM {
+		m.PeakTPM = tpm
+	}
+
+	priorAvgPerMin := float64(prior3mTokens) / 3.0
+	if priorAvgPerMin > 0 {
+		m.ChurnPercent = ((float64(recent1mTokens) - priorAvgPerMin) / priorAvgPerMin) * 100.0
+	} else if recent1mTokens > 0 {
+		m.ChurnPercent = 100.0
+	} else {
+		m.ChurnPercent = 0.0
+	}
+}
+
+func recalculateModelMap(models map[string]*ModelStats, now time.Time) {
 	for _, m := range models {
-		valid60 := m.WindowHistory[:0]
-		rpm := 0
-		tpm := 0
-		var spend1m float64
-		for _, samp := range m.WindowHistory {
-			if samp.Timestamp.After(cutoff60s) {
-				valid60 = append(valid60, samp)
-				rpm++
-				tpm += samp.Tokens
-				spend1m += samp.SpendUSD
-			}
-		}
-		m.WindowHistory = valid60
-		m.RPM = rpm
-		m.TPM = tpm
-		m.CostPerHourUSD = spend1m * 60.0
-		if rpm > m.PeakRPM {
-			m.PeakRPM = rpm
-		}
-		if tpm > m.PeakTPM {
-			m.PeakTPM = tpm
-		}
-
-		valid5m := m.History5m[:0]
-		recent1mTokens := 0
-		prior3mTokens := 0
-		for _, samp := range m.History5m {
-			if samp.Timestamp.After(cutoff5m) {
-				valid5m = append(valid5m, samp)
-				if samp.Timestamp.After(cutoff60s) {
-					recent1mTokens += samp.Tokens
-				} else if samp.Timestamp.After(cutoffPrior3m) {
-					prior3mTokens += samp.Tokens
-				}
-			}
-		}
-		m.History5m = valid5m
-
-		valid10m := m.History10m[:0]
-		var spend10m float64
-		for _, samp := range m.History10m {
-			if samp.Timestamp.After(cutoff10m) {
-				valid10m = append(valid10m, samp)
-				spend10m += samp.SpendUSD
-			}
-		}
-		m.History10m = valid10m
-		m.Spend10mUSD = spend10m
-
-		priorAvgPerMin := float64(prior3mTokens) / 3.0
-		if priorAvgPerMin > 0 {
-			m.ChurnPercent = ((float64(recent1mTokens) - priorAvgPerMin) / priorAvgPerMin) * 100.0
-		} else if recent1mTokens > 0 {
-			m.ChurnPercent = 100.0
-		} else {
-			m.ChurnPercent = 0.0
-		}
+		refreshModelWindows(m, now)
 	}
 }
 
@@ -992,19 +942,22 @@ func (s *GatewayState) recalculateWindowsLocked(now time.Time) {
 	recalculateModelMap(s.AntigravityModels, now)
 }
 
-func cloneModelViews(src map[string]*ModelStats, activeProfile string, cat PricingAndDeprecationCatalog) []ModelView {
+func cloneModelViews(src map[string]*ModelStats, activeProfile string, cat PricingAndDeprecationCatalog, now time.Time) []ModelView {
 	if len(src) == 0 {
 		return nil
 	}
 	if cat == nil {
 		cat = config.NewDefaultCatalog()
 	}
+	cutoff5m := now.Add(-5 * time.Minute)
 	isFree := strings.EqualFold(strings.TrimSpace(activeProfile), "free")
 	out := make([]ModelView, 0, len(src))
 	for _, m := range src {
 		var histCopy []RequestSample
-		if len(m.History5m) > 0 {
-			histCopy = append([]RequestSample(nil), m.History5m...)
+		for _, samp := range m.Samples {
+			if samp.Timestamp.After(cutoff5m) {
+				histCopy = append(histCopy, samp)
+			}
 		}
 		spendUSD := m.SpendUSD
 		savedUSD := m.SavedUSD
@@ -1120,7 +1073,7 @@ func (s *GatewayState) buildAntigravityModelViewsLocked(now time.Time) ([]ModelV
 	}
 
 	byModel := make(map[string]*ModelView, len(s.AntigravityModels))
-	for _, mv := range cloneModelViews(s.AntigravityModels, s.CurrentProfile, s.catalogLocked()) {
+	for _, mv := range cloneModelViews(s.AntigravityModels, s.CurrentProfile, s.catalogLocked(), now) {
 		mvCopy := mv
 		byModel[mv.Name] = &mvCopy
 	}
@@ -1287,11 +1240,11 @@ func (s *GatewayState) DashboardView(now time.Time) DashboardSnapshot {
 	}
 
 	cat := s.catalogLocked()
-	allModels := cloneModelViews(s.Models, s.CurrentProfile, cat)
-	proxyModels := cloneModelViews(s.ProxyModels, s.CurrentProfile, cat)
+	allModels := cloneModelViews(s.Models, s.CurrentProfile, cat, now)
+	proxyModels := cloneModelViews(s.ProxyModels, s.CurrentProfile, cat, now)
 	agyModels, anchored, nextReset, rolloff5h := s.buildAntigravityModelViewsLocked(now)
 	if len(proxyModels) == 0 && len(agyModels) == 0 && len(allModels) > 0 {
-		proxyModels = cloneModelViews(s.Models, s.CurrentProfile, cat)
+		proxyModels = cloneModelViews(s.Models, s.CurrentProfile, cat, now)
 	}
 
 	var todaySpend, spend10m, cacheSaved, costPerHr float64
@@ -1351,11 +1304,11 @@ func (s *GatewayState) SetSpend10mWarnUSD(usd float64) {
 	s.spend10mWarnUSD = usd
 }
 
-func buildSourceSummary(models map[string]*ModelStats, activeProfile string, cat PricingAndDeprecationCatalog) SourceSummary {
+func buildSourceSummary(models map[string]*ModelStats, activeProfile string, cat PricingAndDeprecationCatalog, now time.Time) SourceSummary {
 	summary := SourceSummary{
 		Models: make(map[string]ModelSnapshot, len(models)),
 	}
-	for _, mv := range cloneModelViews(models, activeProfile, cat) {
+	for _, mv := range cloneModelViews(models, activeProfile, cat, now) {
 		summary.TotalRequests += mv.TotalReqs
 		summary.TotalTokens += mv.TotalTokens
 		summary.PromptTokens += mv.PromptTokens
@@ -1452,41 +1405,19 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 	}
 
 	cat := s.catalogLocked()
-	for _, mv := range cloneModelViews(proxySource, s.CurrentProfile, cat) {
-		snap.TotalRequests += mv.TotalReqs
-		snap.TotalTokens += mv.TotalTokens
-		snap.PromptTokens += mv.PromptTokens
-		snap.OutputTokens += mv.OutputTokens
-		snap.ThoughtsTokens += mv.ThoughtsTokens
-		snap.ToolUsePromptTokens += mv.ToolUsePromptTokens
-		snap.CachedTokens += mv.CachedTokens
-		snap.EstimatedCostUSD += mv.SpendUSD
-		snap.CacheSavedUSD += mv.SavedUSD
-		snap.Spend10mUSD += mv.Spend10mUSD
-		snap.CostPerHourUSD += mv.CostPerHourUSD
-
-		snap.Models[mv.Name] = ModelSnapshot{
-			Name:                mv.Name,
-			LastSeen:            mv.LastSeen,
-			TotalReqs:           mv.TotalReqs,
-			TotalTokens:         mv.TotalTokens,
-			PromptTokens:        mv.PromptTokens,
-			OutputTokens:        mv.OutputTokens,
-			ThoughtsTokens:      mv.ThoughtsTokens,
-			ToolUsePromptTokens: mv.ToolUsePromptTokens,
-			CachedTokens:        mv.CachedTokens,
-			EstimatedCostUSD:    mv.SpendUSD,
-			CacheSavedUSD:       mv.SavedUSD,
-			Spend10mUSD:         mv.Spend10mUSD,
-			CostPerHourUSD:      mv.CostPerHourUSD,
-			RPM:                 mv.RPM,
-			TPM:                 mv.TPM,
-			PeakRPM:             mv.PeakRPM,
-			PeakTPM:             mv.PeakTPM,
-			RPD:                 mv.RPD,
-			ChurnPercent:        mv.ChurnPercent,
-		}
-	}
+	topSummary := buildSourceSummary(proxySource, s.CurrentProfile, cat, now)
+	snap.TotalRequests = topSummary.TotalRequests
+	snap.TotalTokens = topSummary.TotalTokens
+	snap.PromptTokens = topSummary.PromptTokens
+	snap.OutputTokens = topSummary.OutputTokens
+	snap.ThoughtsTokens = topSummary.ThoughtsTokens
+	snap.ToolUsePromptTokens = topSummary.ToolUsePromptTokens
+	snap.CachedTokens = topSummary.CachedTokens
+	snap.EstimatedCostUSD = topSummary.EstimatedCostUSD
+	snap.CacheSavedUSD = topSummary.CacheSavedUSD
+	snap.Spend10mUSD = topSummary.Spend10mUSD
+	snap.CostPerHourUSD = topSummary.CostPerHourUSD
+	snap.Models = topSummary.Models
 
 	if snap.Spend10mWarnUSD > 0 && !strings.EqualFold(strings.TrimSpace(s.CurrentProfile), "free") && snap.Spend10mUSD >= snap.Spend10mWarnUSD {
 		snap.Spend10mWarnExceeded = true
@@ -1500,12 +1431,12 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 	if len(s.ProxyModels) > 0 || len(s.AntigravityModels) > 0 || len(s.antigravityBuckets) > 0 {
 		snap.SourcesBreakdown = make(map[string]SourceSummary, 2)
 		if len(s.ProxyModels) > 0 {
-			proxySummary := buildSourceSummary(s.ProxyModels, s.CurrentProfile, cat)
+			proxySummary := buildSourceSummary(s.ProxyModels, s.CurrentProfile, cat, now)
 			proxySummary.BillingModel = "api"
 			snap.SourcesBreakdown[config.SourceProxy] = proxySummary
 		}
 		if len(s.AntigravityModels) > 0 || len(s.antigravityBuckets) > 0 {
-			agySummary := buildSourceSummary(s.AntigravityModels, s.CurrentProfile, cat)
+			agySummary := buildSourceSummary(s.AntigravityModels, s.CurrentProfile, cat, now)
 			agySummary.BillingModel = "subscription"
 			agySummary.EstimatedCostUSD = 0
 			agySummary.CacheSavedUSD = 0

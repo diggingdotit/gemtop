@@ -323,11 +323,9 @@ func (st *StateStore) Load(state *GatewayState) {
 				continue
 			}
 			m = &ModelStats{
-				Name:          entry.name,
-				LastSeen:      now,
-				WindowHistory: make([]RequestSample, 0),
-				History5m:     make([]RequestSample, 0),
-				History10m:    make([]RequestSample, 0),
+				Name:     entry.name,
+				LastSeen: now,
+				Samples:  make([]RequestSample, 0),
 			}
 			state.Models[entry.name] = m
 		}
@@ -343,11 +341,9 @@ func (st *StateStore) Load(state *GatewayState) {
 		pm, pmExists := state.ProxyModels[entry.name]
 		if !pmExists && len(state.ProxyModels) < maxTrackedModels {
 			pm = &ModelStats{
-				Name:          entry.name,
-				LastSeen:      now,
-				WindowHistory: make([]RequestSample, 0),
-				History5m:     make([]RequestSample, 0),
-				History10m:    make([]RequestSample, 0),
+				Name:     entry.name,
+				LastSeen: now,
+				Samples:  make([]RequestSample, 0),
 			}
 			state.ProxyModels[entry.name] = pm
 		}

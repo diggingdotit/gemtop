@@ -25,10 +25,6 @@ linters:
         linters:
           - dupl
           - gocognit
-      # TODO(#43): remove once GatewayState.Snapshot reuses buildSourceSummary.
-      - path: internal/stats/stats\.go
-        linters:
-          - dupl
       # TODO(#40-#44): pre-existing >45 cognitive complexity sites; remove as refactored.
       - path: (cmd/gemtop/main|internal/config/catalog|internal/proxy/proxy|internal/stats/store|internal/tui/input|internal/tui/views)\.go
         linters:

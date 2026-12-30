@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1142,5 +1143,55 @@ func TestStateStoreMidnightRolloverZerosDailyTotalsAndPreservesAntigravity(t *te
 	rDash := reloaded.DashboardView(clock)
 	if rDash.TodaySpendUSD != 0 || rDash.Total2xx != 0 || rDash.Total429 != 0 {
 		t.Errorf("reloaded post-rollover state carried over yesterday totals: spend=%f 2xx=%d 429=%d", rDash.TodaySpendUSD, rDash.Total2xx, rDash.Total429)
+	}
+}
+
+func TestRefreshModelWindowsSingleSlice(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	state := NewGatewayState("paid", false, nil, 4)
+
+	// Populate a single Samples slice spanning -11m (expired), -7m (10m only), -2m (5m + churn baseline), -30s (60s + 5m + 10m).
+	m := &ModelStats{
+		Name:     "test-model",
+		LastSeen: now.Add(-30 * time.Second),
+		Samples: []RequestSample{
+			{Timestamp: now.Add(-11 * time.Minute), Tokens: 5000, SpendUSD: 1.00},
+			{Timestamp: now.Add(-7 * time.Minute), Tokens: 2000, SpendUSD: 0.40},
+			{Timestamp: now.Add(-2 * time.Minute), Tokens: 3000, SpendUSD: 0.30},
+			{Timestamp: now.Add(-30 * time.Second), Tokens: 2000, SpendUSD: 0.20},
+		},
+	}
+	state.ProxyModels["test-model"] = m
+	state.Models["test-model"] = m
+
+	state.RecalculateWindows(now)
+	view := state.DashboardView(now)
+	if len(view.ProxyModels) != 1 {
+		t.Fatalf("expected 1 proxy model, got %d", len(view.ProxyModels))
+	}
+	mv := view.ProxyModels[0]
+
+	// -11m pruned; 3 samples remain in 10m slice (-7m, -2m, -30s).
+	if len(m.Samples) != 3 {
+		t.Errorf("len(m.Samples) = %d; want 3", len(m.Samples))
+	}
+	// 60s window includes only -30s.
+	if mv.RPM != 1 || mv.TPM != 2000 {
+		t.Errorf("60s metrics = (RPM=%d, TPM=%d); want (1, 2000)", mv.RPM, mv.TPM)
+	}
+	if math.Abs(mv.CostPerHourUSD-12.0) > 1e-6 {
+		t.Errorf("CostPerHourUSD = %f; want 12.0", mv.CostPerHourUSD)
+	}
+	// 10m spend = 0.40 + 0.30 + 0.20 = 0.90 (excludes -11m).
+	if math.Abs(mv.Spend10mUSD-0.90) > 1e-6 {
+		t.Errorf("Spend10mUSD = %f; want 0.90", mv.Spend10mUSD)
+	}
+	// Churn: recent1m=2000, prior3m=3000 -> priorAvg=1000/m -> +100%.
+	if math.Abs(mv.ChurnPercent-100.0) > 1e-6 {
+		t.Errorf("ChurnPercent = %f; want 100.0", mv.ChurnPercent)
+	}
+	// ModelView.History5m excludes -7m and -11m, keeping only -2m and -30s.
+	if len(mv.History5m) != 2 {
+		t.Errorf("len(mv.History5m) = %d; want 2", len(mv.History5m))
 	}
 }
