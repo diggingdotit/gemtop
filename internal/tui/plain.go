@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"sync"
 	"time"
@@ -69,11 +70,20 @@ func formatPlainLogLineForSource(state *stats.GatewayState, catalog QuotaCatalog
 	if limits.TPM > 0 {
 		tpmPct = int(float64(tpm) / float64(limits.TPM) * 100)
 	}
+	rpdPct := 0
+	if limits.RPD > 0 {
+		rpdPct = int(float64(rpd) / float64(limits.RPD) * 100)
+	}
 
 	status := "OK"
-	if rpmPct >= 90 || tpmPct >= 90 {
+	switch {
+	case statusCode == http.StatusTooManyRequests:
+		status = "THROTTLED"
+	case statusCode >= 400:
+		status = "ERROR"
+	case rpmPct >= 90 || tpmPct >= 90 || rpdPct >= 90:
 		status = "CRIT ! NEAR LIMIT"
-	} else if rpmPct >= 80 || tpmPct >= 80 {
+	case rpmPct >= 80 || tpmPct >= 80 || rpdPct >= 80:
 		status = "WARN"
 	}
 

@@ -1365,6 +1365,68 @@ func TestPlainLoggerSourceSeparation(t *testing.T) {
 	}
 }
 
+func TestPlainLoggerStatusParity(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	cat := testCatalog()
+	// Use free profile on gemini-3.8-flash (RPD limit is finite) to test RPD WARN/CRIT parity.
+	limits := cat.LimitsForModel("free", "gemini-3.8-flash")
+	if limits.RPD <= 0 {
+		t.Fatalf("expected finite free-tier RPD for gemini-3.8-flash, got %+v", limits)
+	}
+
+	t.Run("non_2xx_overrides_ok", func(t *testing.T) {
+		state := stats.NewGatewayState("free", false, nil, 4)
+		state.SetClock(func() time.Time { return now })
+		state.RecordCompletionWithSource(config.SourceProxy, "gemini-3.8-flash", 429, stats.UsageMetadata{}, false, 0, "throttled")
+
+		var buf429 bytes.Buffer
+		NewPlainLogger(&buf429).LogForSource(state, cat, config.SourceProxy, "gemini-3.8-flash", 429)
+		if !strings.Contains(buf429.String(), "Status: THROTTLED. (HTTP 429)") {
+			t.Errorf("expected THROTTLED for HTTP 429, got: %q", buf429.String())
+		}
+
+		var buf403 bytes.Buffer
+		NewPlainLogger(&buf403).LogForSource(state, cat, config.SourceProxy, "gemini-3.8-flash", 403)
+		if !strings.Contains(buf403.String(), "Status: ERROR. (HTTP 403)") {
+			t.Errorf("expected ERROR for HTTP 403, got: %q", buf403.String())
+		}
+
+		var buf500 bytes.Buffer
+		NewPlainLogger(&buf500).LogForSource(state, cat, config.SourceProxy, "gemini-3.8-flash", 500)
+		if !strings.Contains(buf500.String(), "Status: ERROR. (HTTP 500)") {
+			t.Errorf("expected ERROR for HTTP 500, got: %q", buf500.String())
+		}
+	})
+
+	t.Run("rpd_warn_and_crit", func(t *testing.T) {
+		state := stats.NewGatewayState("free", false, nil, 4)
+		state.SetClock(func() time.Time { return now })
+		warnRPD := (limits.RPD * 80) / 100
+		if warnRPD == 0 {
+			warnRPD = 1
+		}
+		state.ProxyModels["gemini-3.8-flash"] = &stats.ModelStats{RPD: warnRPD}
+
+		var warnBuf bytes.Buffer
+		NewPlainLogger(&warnBuf).LogForSource(state, cat, config.SourceProxy, "gemini-3.8-flash", 200)
+		if !strings.Contains(warnBuf.String(), "Status: WARN. (HTTP 200)") {
+			t.Errorf("expected WARN at 80%% RPD (%d/%d), got: %q", warnRPD, limits.RPD, warnBuf.String())
+		}
+
+		critRPD := (limits.RPD * 95) / 100
+		if critRPD <= warnRPD {
+			critRPD = limits.RPD
+		}
+		state.ProxyModels["gemini-3.8-flash"].RPD = critRPD
+
+		var critBuf bytes.Buffer
+		NewPlainLogger(&critBuf).LogForSource(state, cat, config.SourceProxy, "gemini-3.8-flash", 200)
+		if !strings.Contains(critBuf.String(), "Status: CRIT ! NEAR LIMIT. (HTTP 200)") {
+			t.Errorf("expected CRIT ! NEAR LIMIT at 95%% RPD (%d/%d), got: %q", critRPD, limits.RPD, critBuf.String())
+		}
+	})
+}
+
 func TestSortAntigravityViewsGroupsNonGeminiAfterGemini(t *testing.T) {
 	// Synthetic IDs: the rule is "Gemini family first, any other provider grouped after",
 	// independent of today's real model catalog.
