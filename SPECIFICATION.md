@@ -47,14 +47,14 @@ The codebase must pass `go vet ./...`, `staticcheck ./...`, and `gopls` with **z
 Local reverse proxies binding to loopback addresses (`localhost`) face distinct attack surfaces from browser sandboxes, local scripts, and terminal emulators:
 
 1. **Drive-By CSRF & Origin Isolation:** Untrusted web applications loaded in a user's browser can issue cross-origin requests to `http://localhost:<port>`. Enforces origin validation and blocks any request with an external `Origin` or `Sec-Fetch-Site: cross-site`.
-2. **Safe Ambient Credential Guard:** Ambient environment keys (`GEMINI_API_KEY`, `GOOGLE_API_KEY`) must **never** be injected on behalf of external browser origins. Injection is strictly restricted to verified loopback consumers.
+2. **Safe Ambient Credential Guard:** Ambient environment keys (`GEMINI_API_KEY`, `GOOGLE_API_KEY`) must **never** be injected on behalf of external browser origins. Injection is strictly restricted to verified loopback and explicitly configured `allowed_hosts` consumers.
 3. **Zero-Leak Error Handling:** `httputil.ReverseProxy` must install a dedicated `ErrorHandler` that uses regex credential redaction (`proxy.SanitizeURL`) to prevent API keys in request paths from leaking to logs, error output, or terminal screens.
 4. **ANSI/C1 & Unicode Terminal Injection Shield:** Upstream error messages or dynamic model identifiers could deliver malicious escape sequences. Sanitizes all terminal strings against C0 controls, 8-bit C1 controls (`0x80`–`0x9F`), Unicode Bidirectional Overrides (`\u202A`–`\u202E`), and line delimiters.
 5. **Hybrid Configuration System:** Combines an embedded `const DefaultConfigJSON` raw string literal with an optional user settings overlay (`~/.gemtop.json`), while persisting daily session statistics separately in `~/.gemtop-state.json`.
 6. **Active Models Only:** Defaults to current active Gemini 4, Gemini Helium, and active Gemini 3.x / 2.5 Flash-Lite models (`gemini-4-carbon`, `gemini-4-neon`, `gemini-helium`, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-2.5-flash-lite`), omitting paid-only models (`gemini-4-carbon`, `gemini-4-neon`) from the `free` profile and omitting retired/deprecated endpoints (`gemini-4-argon`, `gemini-2.5-pro`, `gemini-2.5-flash`, Gemini 1.x/2.0) from embedded defaults.
 
 ```text
-[Local App / Browser Dev Server / IDE / CLI] ──(HTTP)──> [localhost:8080 (Dual-Stack IPv4 + IPv6)]
+[Local App / Browser Dev Server / IDE / CLI] ──(HTTP)──> [localhost:8080 (Loopback Only)]
                                                                  │
                                                                  ▼
                                                       [Origin / Host / CSRF Guard]
@@ -73,8 +73,8 @@ Local reverse proxies binding to loopback addresses (`localhost`) face distinct 
                                                                                [generativelanguage.googleapis.com]
                                                                                           │
                                                                                           ▼
-                                                                               [Streaming SSE Chunk Tap]   [Passive Antigravity Watcher]
-                                                                               (Bounded 64 KB Tail Buffer) (-watch-antigravity JSONL)
+                                                                               [Streaming SSE Chunk Tap]   [Antigravity Telemetry]
+                                                                               (Bounded 64 KB Tail Buffer) (-w JSONL + -U agy /usage)
                                                                                           │                              │
                                                                                           └──────────────┬───────────────┘
                                                                                                          ▼
