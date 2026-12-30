@@ -184,6 +184,20 @@ func TestExtractErrorMessage(t *testing.T) {
 	if !utf8.ValidString(cleanMsg) || strings.ContainsRune(cleanMsg, utf8.RuneError) {
 		t.Errorf("expected UTF-8 rune-safe truncation without corrupted runes, got: %q", cleanMsg)
 	}
+
+	// :streamGenerateContent JSON-array wrapped error payload.
+	arrayErrBody := []byte(`[{"error": {"code": 403, "message": "API key not valid for streaming.", "status": "PERMISSION_DENIED"}}]`)
+	arrayMsg := ExtractErrorMessage(arrayErrBody, 403)
+	if !strings.Contains(arrayMsg, "API key not valid for streaming.") {
+		t.Errorf("expected JSON-array streaming error message, got: %q", arrayMsg)
+	}
+
+	// SSE-framed error payload.
+	sseErrBody := []byte("data: {\"error\": {\"code\": 503, \"message\": \"The model is overloaded. Please try again later.\", \"status\": \"UNAVAILABLE\"}}\n\n")
+	sseMsg := ExtractErrorMessage(sseErrBody, 503)
+	if !strings.Contains(sseMsg, "The model is overloaded.") {
+		t.Errorf("expected SSE error message, got: %q", sseMsg)
+	}
 }
 
 func TestIsAllowedHost(t *testing.T) {
@@ -516,6 +530,23 @@ func TestExtractErrorMessageZeroQuota429(t *testing.T) {
 	}
 	if got := ExtractErrorMessage(realThrottleBody, http.StatusTooManyRequests); !strings.HasPrefix(got, "429 Too Many Requests") {
 		t.Errorf("ExtractErrorMessage(realThrottle) = %q", got)
+	}
+
+	// JSON-array and SSE-framed 429 payloads (:streamGenerateContent).
+	arrayZeroQuota := []byte(`[{"error":{"code":429,"message":"Quota exceeded, limit: 0, model: gemini-4-neon","status":"RESOURCE_EXHAUSTED"}}]`)
+	if !IsZeroQuota429(arrayZeroQuota, http.StatusTooManyRequests) {
+		t.Errorf("expected IsZeroQuota429=true for JSON-array limit: 0 payload")
+	}
+	if got := ExtractErrorMessage(arrayZeroQuota, http.StatusTooManyRequests); got != "429 No Access (limit: 0 on current tier)" {
+		t.Errorf("ExtractErrorMessage(arrayZeroQuota) = %q", got)
+	}
+
+	sseThrottle := []byte("data: {\"error\":{\"code\":429,\"message\":\"Quota exceeded, limit: 15, retry in 10s\",\"status\":\"RESOURCE_EXHAUSTED\"}}\n\n")
+	if IsZeroQuota429(sseThrottle, http.StatusTooManyRequests) {
+		t.Errorf("expected IsZeroQuota429=false for SSE limit: 15 throttle")
+	}
+	if got := ExtractErrorMessage(sseThrottle, http.StatusTooManyRequests); !strings.Contains(got, "Quota exceeded, limit: 15") {
+		t.Errorf("ExtractErrorMessage(sseThrottle) = %q", got)
 	}
 }
 

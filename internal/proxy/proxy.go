@@ -471,20 +471,32 @@ func ExtractInteractionsModel(data []byte) (string, bool) {
 	return result, ok
 }
 
+// extractUpstreamErrorMessage locates and unmarshals the last `"error": {...}` JSON object
+// from REST error objects, :streamGenerateContent JSON arrays, or SSE error frames.
+func extractUpstreamErrorMessage(data []byte) (string, bool) {
+	type upstreamError struct {
+		Message string `json:"message"`
+	}
+	var message string
+	found := scanLastJSONObject(data, []byte(`"error"`), func(obj []byte) bool {
+		var e upstreamError
+		if err := json.Unmarshal(obj, &e); err == nil && e.Message != "" {
+			message = e.Message
+			return true
+		}
+		return false
+	})
+	return message, found
+}
+
 // IsZeroQuota429 reports whether an HTTP 429 payload indicates zero allocated quota ("limit: 0"),
 // which Google Gemini API returns when a model is unavailable on the caller's current tier.
 func IsZeroQuota429(data []byte, statusCode int) bool {
 	if statusCode != http.StatusTooManyRequests || len(data) == 0 {
 		return false
 	}
-	type ErrorResponse struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	var errResp ErrorResponse
-	if err := json.Unmarshal(data, &errResp); err == nil && errResp.Error.Message != "" {
-		lower := strings.ToLower(errResp.Error.Message)
+	if msg, ok := extractUpstreamErrorMessage(data); ok {
+		lower := strings.ToLower(msg)
 		if strings.Contains(lower, "limit: 0") || strings.Contains(lower, "limit:0") {
 			return true
 		}
@@ -498,16 +510,9 @@ func ExtractErrorMessage(data []byte, statusCode int) string {
 	if IsZeroQuota429(data, statusCode) {
 		return "429 No Access (limit: 0 on current tier)"
 	}
-	type ErrorResponse struct {
-		Error struct {
-			Message string `json:"message"`
-			Status  string `json:"status"`
-		} `json:"error"`
-	}
-	var errResp ErrorResponse
-	if err := json.Unmarshal(data, &errResp); err == nil && errResp.Error.Message != "" {
-		msg := stats.SanitizeClientError(SanitizeURL(errResp.Error.Message), 55)
-		return fmt.Sprintf("%d %s (%s)", statusCode, http.StatusText(statusCode), msg)
+	if msg, ok := extractUpstreamErrorMessage(data); ok {
+		clean := stats.SanitizeClientError(SanitizeURL(msg), 55)
+		return fmt.Sprintf("%d %s (%s)", statusCode, http.StatusText(statusCode), clean)
 	}
 	return fmt.Sprintf("%d %s", statusCode, http.StatusText(statusCode))
 }
