@@ -27,19 +27,6 @@ func HandleKeypresses(state *stats.GatewayState, view *ViewState, catalog QuotaC
 	})
 }
 
-// HandleKeypressesFromReader processes interactive keypresses and ANSI arrow escape sequences from r
-// using an explicit pageSizeFn override (primarily for tests).
-func HandleKeypressesFromReader(r io.Reader, state *stats.GatewayState, view *ViewState, catalog QuotaCatalog, cancel context.CancelFunc, triggerRender chan struct{}, pageSizeFn func() int) {
-	if pageSizeFn == nil {
-		pageSizeFn = func() int { return 2 }
-	}
-	handleKeypresses(r, state, view, catalog, cancel, triggerRender, func(vs ViewSnapshot) (int, int) {
-		now := time.Now()
-		total, _ := ResolveSectionScrollBounds(state.DashboardView(now), vs, MinTermRows, now)
-		return total, max(1, pageSizeFn())
-	})
-}
-
 // HandleKeypressesFromReaderWithHeight processes interactive keypresses from r using the dynamic
 // per-section layout budget for the terminal height returned by heightFn.
 func HandleKeypressesFromReaderWithHeight(r io.Reader, state *stats.GatewayState, view *ViewState, catalog QuotaCatalog, cancel context.CancelFunc, triggerRender chan struct{}, heightFn func() int) {

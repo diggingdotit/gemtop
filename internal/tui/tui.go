@@ -8,11 +8,10 @@ import (
 
 // Fixed TUI layout dimensions and minimum terminal size budgets.
 const (
-	BoxOuterWidth          = 76
-	BoxInnerWidth          = 72 // 1 ("│") + 1 (" ") + 72 + 1 (" ") + 1 ("│") = 76 columns total.
-	CompactHeightThreshold = 28
-	MinTermCols            = 80
-	MinTermRows            = 24
+	BoxOuterWidth = 76
+	BoxInnerWidth = 72 // 1 ("│") + 1 (" ") + 72 + 1 (" ") + 1 ("│") = 76 columns total.
+	MinTermCols   = 80
+	MinTermRows   = 24
 )
 
 // QuotaCatalog supplies model quota limits, profile names, and deprecation metadata to the TUI.
@@ -56,9 +55,4 @@ func (r *Renderer) RenderStatusBadge(percent int) string {
 		return r.ansi("\033[1;33m") + "[WARN]" + r.ansi("\033[0m")
 	}
 	return r.ansi("\033[32m") + "[OK]" + r.ansi("\033[0m")
-}
-
-// RenderStatusBadge provides WCAG 2.1 accessible double-encoded status indicators with color enabled.
-func RenderStatusBadge(percent int) string {
-	return NewRenderer(true).RenderStatusBadge(percent)
 }

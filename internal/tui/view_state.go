@@ -61,7 +61,6 @@ type ViewSnapshot struct {
 	FocusSection      ScrollSection
 	AIStudioScroll    int
 	AntigravityScroll int
-	ScrollOffset      int
 }
 
 // ViewState encapsulates mutable TUI-only presentation state (pause, sort metric, modal overlays,
@@ -96,10 +95,6 @@ func (v *ViewState) Snapshot() ViewSnapshot {
 	}
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	activeOffset := v.aiStudioScroll
-	if v.focusSection == SectionAntigravity {
-		activeOffset = v.antigravityScroll
-	}
 	return ViewSnapshot{
 		IsPaused:          v.isPaused,
 		SortBy:            v.sortBy,
@@ -108,7 +103,6 @@ func (v *ViewState) Snapshot() ViewSnapshot {
 		FocusSection:      v.focusSection,
 		AIStudioScroll:    v.aiStudioScroll,
 		AntigravityScroll: v.antigravityScroll,
-		ScrollOffset:      activeOffset,
 	}
 }
 
@@ -162,13 +156,6 @@ func (v *ViewState) CycleDensity() DensityMode {
 		v.density = DensityAuto
 	}
 	return v.density
-}
-
-// SetDensity explicitly sets the layout density mode (useful for tests).
-func (v *ViewState) SetDensity(mode DensityMode) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	v.density = mode
 }
 
 // ToggleScrollSection switches keyboard scroll focus between the AI Studio and Antigravity tables.

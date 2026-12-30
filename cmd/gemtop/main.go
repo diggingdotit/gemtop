@@ -368,7 +368,7 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 	if overrideErr := catalog.ApplyOverride(activeProfile, opts.override); overrideErr != nil {
 		return fmt.Errorf("invalid -o override: %w", overrideErr)
 	}
-	driftDetected, driftLegacyModels, driftBaselineMajor := catalog.DriftStatus()
+	driftDetected, driftLegacyModels, _ := catalog.DriftStatus()
 
 	stateFilePath := config.ResolveStateFilePath(opts.stateFile, port)
 	sortByMetric := config.SortByTokens
@@ -376,7 +376,7 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 		sortByMetric = cfg.DefaultSortBy
 	}
 
-	gatewayState := stats.NewGatewayState(activeProfile, driftDetected, driftLegacyModels, driftBaselineMajor)
+	gatewayState := stats.NewGatewayState(activeProfile, driftDetected, driftLegacyModels)
 	gatewayState.SetCatalog(catalog)
 	gatewayState.SetTargetHost(targetURL.Host)
 	if cfg.Spend10mWarnUSD > 0 {
@@ -392,7 +392,6 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 				_, _ = fmt.Fprintf(stderr, "Warning: %s\n", anchorWarn)
 			}
 		} else if anchor.Set {
-			catalog.SetWeeklyAnchor(anchor)
 			gatewayState.SetAntigravityAnchor(anchor)
 		}
 	}

@@ -178,12 +178,6 @@ func computeLayoutBudget(h int, density DensityMode, proxyCount, agyCount, agyPo
 	return b
 }
 
-// ActiveModelsPageSize returns the default per-section model viewport size for terminal height h.
-func ActiveModelsPageSize(h int) int {
-	b := computeLayoutBudget(h, DensityAuto, 20, 0, 0, false)
-	return max(1, b.proxyRows)
-}
-
 // frameLayout holds the single-source-of-truth layout inputs and computed row budget
 // shared by RenderActiveDashboard and ResolveSectionScrollBounds.
 type frameLayout struct {
@@ -216,8 +210,8 @@ func resolveFrameLayout(snap stats.DashboardSnapshot, view ViewSnapshot, termHei
 		agyPoolLines = 1
 	}
 
-	throttled := snap.Total429 > 0 && !snap.Last429Time.IsZero() && now.Sub(snap.Last429Time) < 5*time.Minute
-	spend10mWarn := snap.Spend10mWarnUSD > 0 && !strings.EqualFold(strings.TrimSpace(snap.Profile), "free") && snap.Spend10mUSD >= snap.Spend10mWarnUSD
+	throttled := snap.Throttled
+	spend10mWarn := snap.Spend10mWarnExceeded
 	hasHealthAlert := throttled || snap.HasDeprecatedModels || strings.TrimSpace(snap.LastClientError) != "" || strings.TrimSpace(snap.ConfigWarning) != "" || spend10mWarn
 	budget := computeLayoutBudget(h, view.Density, len(proxyModels), len(agyModels), agyPoolLines, hasHealthAlert)
 

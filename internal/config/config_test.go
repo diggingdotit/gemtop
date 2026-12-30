@@ -133,7 +133,7 @@ func TestDefaultConfigNoDeprecatedModels(t *testing.T) {
 			if _, isKnownDep := LookupDeprecatedModel(modelName); isKnownDep {
 				t.Errorf("profile %q in DefaultConfigJSON contains known deprecated model %q", profileName, modelName)
 			}
-			if dep, _ := EvaluateModelDeprecation(modelName, cfg.Profiles); dep {
+			if dep, _ := evaluateModelDeprecation(modelName, cfg.Profiles); dep {
 				t.Errorf("profile %q in DefaultConfigJSON contains deprecated or legacy model %q", profileName, modelName)
 			}
 			if limits.RPM <= 0 || limits.TPM <= 0 || limits.RPD < 0 {
@@ -738,6 +738,10 @@ func TestNormalizeModelIDAndParseGeminiVersion(t *testing.T) {
 	}
 }
 
+func evaluateModelDeprecation(modelName string, activeDefaults map[string]Profile) (bool, string) {
+	return evaluateDeprecationWithBaseline(modelName, buildDeprecationBaseline(activeDefaults))
+}
+
 func TestEvaluateModelDeprecationFutureSchemes(t *testing.T) {
 	// 1. Against embedded defaults: Gemini 5+ and active codename/tuned models are allowed;
 	//    deprecated same-major, unversioned retired, and older generations are flagged.
@@ -822,9 +826,9 @@ func TestEvaluateModelDeprecationFutureSchemes(t *testing.T) {
 		{"gemini-6.0-pro", false},
 	}
 	for _, tc := range multiCases {
-		got, _ := EvaluateModelDeprecation(tc.model, multiGenDefaults)
+		got, _ := evaluateModelDeprecation(tc.model, multiGenDefaults)
 		if got != tc.want {
-			t.Errorf("multi-gen EvaluateModelDeprecation(%q) = %v; want %v", tc.model, got, tc.want)
+			t.Errorf("multi-gen evaluateModelDeprecation(%q) = %v; want %v", tc.model, got, tc.want)
 		}
 	}
 
@@ -837,13 +841,13 @@ func TestEvaluateModelDeprecationFutureSchemes(t *testing.T) {
 			},
 		},
 	}
-	if dep, _ := EvaluateModelDeprecation("gemini-nova", codenameDefaults); dep {
+	if dep, _ := evaluateModelDeprecation("gemini-nova", codenameDefaults); dep {
 		t.Errorf("expected active codename default gemini-nova not to be deprecated")
 	}
-	if dep, _ := EvaluateModelDeprecation("gemini-quasar", codenameDefaults); dep {
+	if dep, _ := evaluateModelDeprecation("gemini-quasar", codenameDefaults); dep {
 		t.Errorf("expected unknown codename gemini-quasar not to be falsely deprecated")
 	}
-	if dep, rep := EvaluateModelDeprecation("gemini-4-argon", codenameDefaults); !dep || rep != "gemini-4-carbon" {
+	if dep, rep := evaluateModelDeprecation("gemini-4-argon", codenameDefaults); !dep || rep != "gemini-4-carbon" {
 		t.Errorf("expected KnownDeprecatedModels entry gemini-4-argon to remain deprecated under codename defaults")
 	}
 }

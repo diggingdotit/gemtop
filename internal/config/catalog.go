@@ -26,7 +26,6 @@ type Catalog struct {
 	driftDetected           bool
 	driftLegacyModels       []string
 	driftBaselineMajor      int
-	weeklyAnchor            WeeklyAnchor
 }
 
 // NewDefaultCatalog constructs an isolated Catalog initialized strictly from embedded defaults.
@@ -75,11 +74,6 @@ func LoadCatalog(configPath string) (*Catalog, error) {
 	}
 
 	c.SetAppConfig(cfg)
-	if cfg.AntigravityWeekStart != "" {
-		if anchor, err := ParseAntigravityWeekStart(cfg.AntigravityWeekStart); err == nil && anchor.Set {
-			c.SetWeeklyAnchor(anchor)
-		}
-	}
 	return c, nil
 }
 
@@ -195,18 +189,4 @@ func (c *Catalog) SetAppConfig(cfg AppConfig) {
 		c.pricing = clonePricingMap(c.embeddedDefaultPricing)
 	}
 	c.recomputeDriftLocked(c.profiles)
-}
-
-// WeeklyAnchor returns the catalog's configured Antigravity weekly reset anchor (if set).
-func (c *Catalog) WeeklyAnchor() WeeklyAnchor {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.weeklyAnchor
-}
-
-// SetWeeklyAnchor stores a parsed Antigravity weekly reset anchor on the catalog.
-func (c *Catalog) SetWeeklyAnchor(a WeeklyAnchor) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.weeklyAnchor = a
 }

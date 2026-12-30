@@ -488,7 +488,7 @@ func TestGatewayInternalStatusEndpoint(t *testing.T) {
 }
 
 func TestGatewayHandlerConcurrentStatusHealthAndTraffic(t *testing.T) {
-	state := stats.NewGatewayState("paid", false, nil, 4)
+	state := stats.NewGatewayState("paid", false, nil)
 	downstream := http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
 		rw.WriteHeader(http.StatusOK)
 	})
@@ -818,7 +818,7 @@ func TestRunEventLoopRestoresTerminalBeforeShutdownBanner(t *testing.T) {
 
 	stateFile := filepath.Join(t.TempDir(), "state.json")
 	cfgFile := filepath.Join(t.TempDir(), "config.json")
-	state := stats.NewGatewayState("paid", false, nil, 4)
+	state := stats.NewGatewayState("paid", false, nil)
 	store := stats.NewStateStore(stateFile, time.UTC)
 	srv := &http.Server{Handler: http.NotFoundHandler()}
 	var wg sync.WaitGroup
@@ -857,7 +857,7 @@ func TestRunEventLoopRendersImmediatelyOnStartup(t *testing.T) {
 	stateFile := filepath.Join(t.TempDir(), "state.json")
 	cfgFile := filepath.Join(t.TempDir(), "config.json")
 	cat := config.NewDefaultCatalog()
-	state := stats.NewGatewayState("paid", false, nil, 4)
+	state := stats.NewGatewayState("paid", false, nil)
 	state.SetCatalog(cat)
 	view := tui.NewViewState(config.SortByTokens)
 	store := stats.NewStateStore(stateFile, time.UTC)
@@ -902,7 +902,7 @@ func TestRunEventLoopShutdownWarningsRestoreTerminalAndUseStderr(t *testing.T) {
 	// Point stateFile at a directory so stateStore.Save returns an error during shutdown.
 	dirAsFile := t.TempDir()
 	cfgFile := filepath.Join(t.TempDir(), "config.json")
-	state := stats.NewGatewayState("paid", false, nil, 4)
+	state := stats.NewGatewayState("paid", false, nil)
 	store := stats.NewStateStore(dirAsFile, time.UTC)
 	srv := &http.Server{Handler: http.NotFoundHandler()}
 	var wg sync.WaitGroup

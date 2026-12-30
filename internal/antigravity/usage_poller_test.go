@@ -81,8 +81,8 @@ func TestUsagePollerFallbacksAndTimeout(t *testing.T) {
 		WithUsageLookPath(func(string) (string, error) { return "", errors.New("not found") }),
 		WithUsageClock(func() time.Time { return fixedNow }),
 	)
-	if pMissing.PollInterval() != 15*time.Second {
-		t.Fatalf("expected default 15s poll interval, got %v", pMissing.PollInterval())
+	if pMissing.pollInterval != 15*time.Second {
+		t.Fatalf("expected default 15s poll interval, got %v", pMissing.pollInterval)
 	}
 	res := pMissing.PollOnce(context.Background())
 	if res.Available || res.Reason != "agy CLI not found" || !lastSnap.UpdatedAt.Equal(fixedNow) {
@@ -119,15 +119,15 @@ func TestUsagePollerFallbacksAndTimeout(t *testing.T) {
 
 	// 4. Interval clamping (< 5s positive clamps to 5s, 0 disables).
 	pFloor := NewUsagePoller(nil, WithUsagePollInterval(2*time.Second))
-	if pFloor.PollInterval() != 5*time.Second {
-		t.Errorf("expected 2s poll interval clamped to 5s floor, got %v", pFloor.PollInterval())
+	if pFloor.pollInterval != 5*time.Second {
+		t.Errorf("expected 2s poll interval clamped to 5s floor, got %v", pFloor.pollInterval)
 	}
 	pDisabled := NewUsagePoller(
 		func(s stats.AntigravityQuotaSnapshot) { lastSnap = s },
 		WithUsagePollInterval(0),
 	)
-	if pDisabled.PollInterval() != 0 {
-		t.Errorf("expected 0 poll interval for disabled mode, got %v", pDisabled.PollInterval())
+	if pDisabled.pollInterval != 0 {
+		t.Errorf("expected 0 poll interval for disabled mode, got %v", pDisabled.pollInterval)
 	}
 	pDisabled.Run(context.Background())
 	if lastSnap.Available || lastSnap.Reason != "CLI polling disabled" {

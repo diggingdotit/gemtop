@@ -302,7 +302,7 @@ func TestAmbientAPIKeyInjection(t *testing.T) {
 	u, _ := url.Parse(backend.URL)
 	t.Setenv("GEMINI_API_KEY", "ambient-test-secret-key-12345")
 
-	state := stats.NewGatewayState("paid", false, nil, 4)
+	state := stats.NewGatewayState("paid", false, nil)
 	proxy := NewGatewayReverseProxy(u, 5*time.Second, state, nil)
 
 	frontend := httptest.NewServer(proxy)
@@ -336,7 +336,7 @@ func TestAmbientAPIKeyInjection(t *testing.T) {
 }
 
 func TestProxyErrorHandler(t *testing.T) {
-	state := stats.NewGatewayState("paid", false, nil, 3)
+	state := stats.NewGatewayState("paid", false, nil)
 
 	deadBackend, _ := url.Parse("http://127.0.0.1:59999") // closed port
 	proxy := httputil.NewSingleHostReverseProxy(deadBackend)
@@ -386,7 +386,7 @@ func TestNewGatewayReverseProxyRewrite(t *testing.T) {
 	defer backend.Close()
 
 	u, _ := url.Parse(backend.URL)
-	state := stats.NewGatewayState("paid", false, nil, 3)
+	state := stats.NewGatewayState("paid", false, nil)
 
 	t.Setenv("GEMINI_API_KEY", "rewrite-test-key-54321")
 
@@ -437,7 +437,7 @@ func TestNewGatewayReverseProxyCORSHeaders(t *testing.T) {
 	defer backend.Close()
 
 	u, _ := url.Parse(backend.URL)
-	state := stats.NewGatewayState("paid", false, nil, 4)
+	state := stats.NewGatewayState("paid", false, nil)
 
 	p := NewGatewayReverseProxy(u, 10*time.Second, state, nil)
 	frontend := httptest.NewServer(p)
@@ -560,7 +560,7 @@ func TestGatewayHandlerRejectsDuplicateOriginAndMixedCaseFetchSite(t *testing.T)
 
 	targetURL, _ := url.Parse(backend.URL)
 	t.Setenv("GEMINI_API_KEY", "test-gemini-key")
-	state := stats.NewGatewayState("paid", false, nil, 4)
+	state := stats.NewGatewayState("paid", false, nil)
 	gw := NewGatewayHandler(NewGatewayReverseProxy(targetURL, 2*time.Second, state, nil), nil, state, 8080)
 
 	// 1. Duplicate Origin headers (loopback first, evil second) must be rejected with 403.
@@ -656,7 +656,7 @@ func TestNewGatewayReverseProxyInteractionsAPI(t *testing.T) {
 	defer backend.Close()
 
 	u, _ := url.Parse(backend.URL)
-	state := stats.NewGatewayState("paid", false, nil, 4)
+	state := stats.NewGatewayState("paid", false, nil)
 	p := NewGatewayReverseProxy(u, 10*time.Second, state, nil)
 	frontend := httptest.NewServer(p)
 	defer frontend.Close()
@@ -719,7 +719,7 @@ func TestNewGatewayReverseProxyWebSocketUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse backend url: %v", err)
 	}
-	state := stats.NewGatewayState("paid", false, nil, 4)
+	state := stats.NewGatewayState("paid", false, nil)
 	p := NewGatewayReverseProxy(u, 10*time.Second, state, nil)
 	frontend := httptest.NewServer(p)
 	defer frontend.Close()
@@ -792,7 +792,7 @@ func TestNewGatewayHandlerCustomAllowedHostsOrigin(t *testing.T) {
 	}
 
 	allowed := []string{"devbox.local"}
-	state := stats.NewGatewayState("paid", false, nil, 4)
+	state := stats.NewGatewayState("paid", false, nil)
 	keyProv := KeyProviderFunc(func(string) string { return "custom-host-test-key" })
 	rp := NewGatewayReverseProxy(targetURL, 5*time.Second, state, keyProv, allowed)
 	gw := NewGatewayHandler(rp, allowed, state, 8080)
@@ -869,7 +869,7 @@ func TestNewGatewayReverseProxyErrorHandlerCancelAndTimeout(t *testing.T) {
 		t.Fatalf("parse upstream url: %v", err)
 	}
 
-	state := stats.NewGatewayState("paid", false, nil, 4)
+	state := stats.NewGatewayState("paid", false, nil)
 	rp := NewGatewayReverseProxy(targetURL, 2*time.Second, state, nil)
 
 	cancelCtx, cancel := context.WithCancel(context.Background())
@@ -887,7 +887,7 @@ func TestNewGatewayReverseProxyErrorHandlerCancelAndTimeout(t *testing.T) {
 	}
 
 	// 2. Upstream ResponseHeaderTimeout must return 504 Gateway Timeout and record a 504 error.
-	timeoutState := stats.NewGatewayState("paid", false, nil, 4)
+	timeoutState := stats.NewGatewayState("paid", false, nil)
 	timeoutProxy := NewGatewayReverseProxy(targetURL, 40*time.Millisecond, timeoutState, nil)
 
 	timeoutReq := httptest.NewRequest(http.MethodPost, "http://localhost:8080/v1beta/models/gemini-4-neon:generateContent", strings.NewReader(`{}`))

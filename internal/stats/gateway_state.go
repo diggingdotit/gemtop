@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -32,7 +33,6 @@ type GatewayState struct {
 	Sources                []string
 	HasDeprecatedModels    bool
 	DeprecatedModels       []string
-	BaselineMajorVersion   int
 	OnCompletionWithSource func(source, modelName string, statusCode int, usage UsageMetadata, hasUsage bool)
 	OnUsageLog             func(entry UsageLogEntry)
 	OnClear                func()
@@ -50,7 +50,7 @@ type GatewayState struct {
 }
 
 // NewGatewayState instantiates a fresh GatewayState instance.
-func NewGatewayState(profile string, driftDetected bool, driftLegacyModels []string, driftBaselineMajor int) *GatewayState {
+func NewGatewayState(profile string, driftDetected bool, driftLegacyModels []string) *GatewayState {
 	cleanDep := sanitizeDeprecatedList(driftLegacyModels)
 	hasDep := driftDetected || len(cleanDep) > 0
 	var cfgDep []string
@@ -58,19 +58,18 @@ func NewGatewayState(profile string, driftDetected bool, driftLegacyModels []str
 		cfgDep = append([]string(nil), cleanDep...)
 	}
 	return &GatewayState{
-		ProxyModels:          make(map[string]*ModelStats),
-		AntigravityModels:    make(map[string]*ModelStats),
-		antigravityBuckets:   make(map[hourlyKey]*HourlyBucket),
-		StartTime:            time.Now(),
-		CurrentProfile:       profile,
-		Sources:              []string{"Proxy"},
-		HasDeprecatedModels:  hasDep,
-		DeprecatedModels:     cleanDep,
-		BaselineMajorVersion: driftBaselineMajor,
-		nowFn:                time.Now,
-		catalog:              config.NewDefaultCatalog(),
-		configDeprecated:     cfgDep,
-		configCaptured:       true,
+		ProxyModels:         make(map[string]*ModelStats),
+		AntigravityModels:   make(map[string]*ModelStats),
+		antigravityBuckets:  make(map[hourlyKey]*HourlyBucket),
+		StartTime:           time.Now(),
+		CurrentProfile:      profile,
+		Sources:             []string{"Proxy"},
+		HasDeprecatedModels: hasDep,
+		DeprecatedModels:    cleanDep,
+		nowFn:               time.Now,
+		catalog:             config.NewDefaultCatalog(),
+		configDeprecated:    cfgDep,
+		configCaptured:      true,
 	}
 }
 
@@ -483,6 +482,8 @@ func (s *GatewayState) DashboardView(now time.Time) DashboardSnapshot {
 		Total5xx:             s.Total5xx,
 		Last429Time:          s.Last429Time,
 		Last429RetryIn:       s.Last429RetryIn,
+		Throttled:            isThrottled429(s.Total429, s.Last429Time, now),
+		RetryRemainingSec:    computeRetryRemainingSec(s.Last429Time, s.Last429RetryIn, now),
 		LastClientError:      s.LastClientError,
 		LastClientTime:       s.LastClientTime,
 		HasDeprecatedModels:  s.HasDeprecatedModels,
@@ -496,10 +497,31 @@ func (s *GatewayState) DashboardView(now time.Time) DashboardSnapshot {
 		TodaySpendUSD:        todaySpend,
 		Spend10mUSD:          spend10m,
 		Spend10mWarnUSD:      s.spend10mWarnUSD,
+		Spend10mWarnExceeded: isSpend10mWarnExceeded(s.CurrentProfile, spend10m, s.spend10mWarnUSD),
 		CacheSavedUSD:        cacheSaved,
 		CostPerHourUSD:       costPerHr,
 		ConfigWarning:        s.configWarning,
 	}
+}
+
+func isThrottled429(total429 int, last429Time, now time.Time) bool {
+	return total429 > 0 && !last429Time.IsZero() && now.Sub(last429Time) < 5*time.Minute
+}
+
+func computeRetryRemainingSec(last429Time time.Time, retryIn time.Duration, now time.Time) int {
+	if retryIn <= 0 || last429Time.IsZero() {
+		return 0
+	}
+	elapsed := max(time.Duration(0), now.Sub(last429Time))
+	remaining := retryIn - elapsed
+	if remaining <= 0 {
+		return 0
+	}
+	return int(math.Ceil(remaining.Seconds()))
+}
+
+func isSpend10mWarnExceeded(profile string, spend10mUSD, warnUSD float64) bool {
+	return warnUSD > 0 && !strings.EqualFold(strings.TrimSpace(profile), "free") && spend10mUSD >= warnUSD
 }
 
 // SetConfigWarning records a sanitized single-line startup/config warning for TUI and status exposure.
@@ -583,16 +605,7 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 		sourcesCopy = append([]string(nil), s.Sources...)
 	}
 
-	var retryRemainingSec int64
-	if s.Last429RetryIn > 0 && !s.Last429Time.IsZero() {
-		elapsed := now.Sub(s.Last429Time)
-		if elapsed < 0 {
-			elapsed = 0
-		}
-		if remaining := s.Last429RetryIn - elapsed; remaining > 0 {
-			retryRemainingSec = int64(math.Ceil(remaining.Seconds()))
-		}
-	}
+	retryRemainingSec := int64(computeRetryRemainingSec(s.Last429Time, s.Last429RetryIn, now))
 
 	snap := StatusSnapshot{
 		Version:       version,
@@ -628,10 +641,7 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 	snap.Spend10mUSD = topSummary.Spend10mUSD
 	snap.CostPerHourUSD = topSummary.CostPerHourUSD
 	snap.Models = topSummary.Models
-
-	if snap.Spend10mWarnUSD > 0 && !strings.EqualFold(strings.TrimSpace(s.CurrentProfile), "free") && snap.Spend10mUSD >= snap.Spend10mWarnUSD {
-		snap.Spend10mWarnExceeded = true
-	}
+	snap.Spend10mWarnExceeded = isSpend10mWarnExceeded(s.CurrentProfile, snap.Spend10mUSD, snap.Spend10mWarnUSD)
 
 	if s.antigravityQuotas.Available || s.antigravityQuotas.Reason != "" || !s.antigravityQuotas.UpdatedAt.IsZero() {
 		qCopy := cloneQuotaSnapshot(s.antigravityQuotas)
@@ -641,7 +651,8 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 	if len(s.ProxyModels) > 0 || len(s.AntigravityModels) > 0 || len(s.antigravityBuckets) > 0 {
 		snap.SourcesBreakdown = make(map[string]SourceSummary, 2)
 		if len(s.ProxyModels) > 0 {
-			proxySummary := buildSourceSummary(s.ProxyModels, s.CurrentProfile, cat, now)
+			proxySummary := topSummary
+			proxySummary.Models = maps.Clone(topSummary.Models)
 			proxySummary.BillingModel = "api"
 			snap.SourcesBreakdown[config.SourceProxy] = proxySummary
 		}

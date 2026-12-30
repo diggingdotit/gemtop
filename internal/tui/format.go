@@ -97,11 +97,6 @@ func RenderBar(current, limit, width int) string {
 	return "[" + strings.Repeat("█", fill) + strings.Repeat("─", width-fill) + "]"
 }
 
-// RenderSparkline generates a Unicode sparkline depicting 5-minute activity trends as of time.Now().
-func RenderSparkline(samples []stats.RequestSample, totalBuckets int) string {
-	return RenderSparklineAt(samples, totalBuckets, time.Now())
-}
-
 // RenderSparklineAt generates a Unicode sparkline depicting 5-minute activity trends as of now.
 func RenderSparklineAt(samples []stats.RequestSample, totalBuckets int, now time.Time) string {
 	if totalBuckets <= 0 {
@@ -228,18 +223,6 @@ func formatBurnPerMin(tpm int, churn float64) string {
 		txt += "!"
 	}
 	return txt
-}
-
-func computeRetryRemaining(snap stats.DashboardSnapshot, now time.Time) int {
-	if snap.Last429RetryIn <= 0 || snap.Last429Time.IsZero() {
-		return 0
-	}
-	elapsed := max(time.Duration(0), now.Sub(snap.Last429Time))
-	rem := snap.Last429RetryIn - elapsed
-	if rem <= 0 {
-		return 0
-	}
-	return int(math.Ceil(rem.Seconds()))
 }
 
 func formatResetCountdown(nextReset, now time.Time) string {

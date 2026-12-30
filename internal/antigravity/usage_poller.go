@@ -159,14 +159,6 @@ func defaultUsageCommandRunner(ctx context.Context, binPath string, _ ...string)
 	return stdout.buf.Bytes(), stderr.buf.Bytes(), err
 }
 
-// PollInterval returns the effective polling duration (0 if disabled).
-func (p *UsagePoller) PollInterval() time.Duration {
-	if p == nil {
-		return 0
-	}
-	return p.pollInterval
-}
-
 // Run immediately polls once and repeats on pollInterval until ctx is cancelled.
 // If pollInterval <= 0, it records polling-disabled status once and returns immediately.
 func (p *UsagePoller) Run(ctx context.Context) {

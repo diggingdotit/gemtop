@@ -257,14 +257,6 @@ func evaluateDeprecationWithBaseline(modelName string, b deprecationBaseline) (d
 	return false, ""
 }
 
-// EvaluateModelDeprecation evaluates whether modelName is deprecated or legacy relative to
-// the provided active default profiles and KnownDeprecatedModels. It supports multi-generation
-// active defaults, intra-major minor rollovers, future major versions (e.g., Gemini 5+), and
-// unversioned/codename models.
-func EvaluateModelDeprecation(modelName string, activeDefaults map[string]Profile) (deprecated bool, replacement string) {
-	return evaluateDeprecationWithBaseline(modelName, buildDeprecationBaseline(activeDefaults))
-}
-
 // ModelDeprecationInfo reports whether modelName is deprecated or legacy against the catalog's
 // embedded active baseline and returns any recommended replacement model ID.
 func (c *Catalog) ModelDeprecationInfo(modelName string) (deprecated bool, replacement string) {

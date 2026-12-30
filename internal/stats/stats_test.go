@@ -52,7 +52,7 @@ func TestSlidingWindowAndChurn(t *testing.T) {
 
 func TestConfigWarningAndSpend10mWarnThreshold(t *testing.T) {
 	now := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 	state.nowFn = func() time.Time { return now }
 	state.SetConfigWarning("invalid JSON\x1b[31m in ~/.gemtop.json\n")
 	state.SetSpend10mWarnUSD(1.0)
@@ -369,7 +369,7 @@ func TestGatewayStateSnapshot(t *testing.T) {
 }
 
 func TestRecordCompletionThinkingAndToolUseTokens(t *testing.T) {
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 
 	// 1. Thinking + tool-use prompt tokens with explicit TotalTokenCount.
 	state.RecordCompletion("gemini-5.2-pro-thinking", 200, UsageMetadata{
@@ -418,7 +418,7 @@ func TestRecordCompletionThinkingAndToolUseTokens(t *testing.T) {
 
 func TestLiveTrafficDeprecationAndReset(t *testing.T) {
 	// 1. Zero-config mode: starts clean, Gemini 5+ stays clean, deprecated traffic flags warning, Reset() clears it.
-	zeroCfgState := NewGatewayState("paid", false, nil, 4)
+	zeroCfgState := NewGatewayState("paid", false, nil)
 	zeroCfgState.RecordCompletion("gemini-5-ultra", 200, UsageMetadata{TotalTokenCount: 50}, true, 0, "")
 	if zeroCfgState.HasDeprecatedModels || len(zeroCfgState.DeprecatedModels) != 0 {
 		t.Fatalf("expected gemini-5-ultra NOT to flag deprecation: has=%v models=%v",
@@ -447,7 +447,7 @@ func TestLiveTrafficDeprecationAndReset(t *testing.T) {
 	}
 
 	// 2. Config-drift mode: Reset() clears live-traffic deprecated models while preserving config-level drift models.
-	cfgState := NewGatewayState("paid", true, []string{"gemini-1.5-flash"}, 4)
+	cfgState := NewGatewayState("paid", true, []string{"gemini-1.5-flash"})
 	cfgState.RecordCompletion("gemini-4-argon", 200, UsageMetadata{TotalTokenCount: 10}, true, 0, "")
 	wantCombined := []string{"gemini-1.5-flash", "gemini-4-argon"}
 	if !reflect.DeepEqual(cfgState.DeprecatedModels, wantCombined) {
@@ -484,7 +484,7 @@ func TestLoadDiskStateBoundsNormalizationAndSanitization(t *testing.T) {
 	if err := os.WriteFile(hugeFile, hugePayload, 0600); err != nil {
 		t.Fatalf("failed to write huge state file: %v", err)
 	}
-	hugeState := NewGatewayState("paid", false, nil, 4)
+	hugeState := NewGatewayState("paid", false, nil)
 	NewStateStore(hugeFile, loc).Load(hugeState)
 	if len(hugeState.ProxyModels) != 0 {
 		t.Errorf("expected oversized state file to be ignored, got %d models", len(hugeState.ProxyModels))
@@ -523,7 +523,7 @@ func TestLoadDiskStateBoundsNormalizationAndSanitization(t *testing.T) {
 		t.Fatalf("failed to write norm state file: %v", err)
 	}
 
-	loaded := NewGatewayState("paid", false, nil, 4)
+	loaded := NewGatewayState("paid", false, nil)
 	NewStateStore(normFile, loc).Load(loaded)
 
 	if len(loaded.ProxyModels) != maxTrackedModels {
@@ -548,7 +548,7 @@ func TestLoadDiskStateBoundsNormalizationAndSanitization(t *testing.T) {
 }
 
 func TestSnapshotRetryDecayAndToolUseTokens(t *testing.T) {
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 
 	state.RecordCompletion("gemini-4-carbon", 200, UsageMetadata{
 		PromptTokenCount:        100,
@@ -592,7 +592,7 @@ func TestSnapshotRetryDecayAndToolUseTokens(t *testing.T) {
 
 func TestGatewayStateDeterministicClockAndDashboardView(t *testing.T) {
 	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 	state.SetClock(func() time.Time { return now })
 	state.SetTargetHost("proxy.internal:8443")
 	state.SetSources([]string{"Proxy", "Antigravity"})
@@ -645,7 +645,7 @@ func TestStateStoreMidnightRolloverDeterministic(t *testing.T) {
 	store := NewStateStore(tmpFile, loc)
 	store.SetClock(func() time.Time { return clock })
 
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 	state.SetClock(func() time.Time { return clock })
 	state.RecordCompletion("gemini-4-carbon", 200, UsageMetadata{TotalTokenCount: 40}, true, 0, "")
 
@@ -668,7 +668,7 @@ func TestStateStoreMidnightRolloverDeterministic(t *testing.T) {
 
 func TestSourceSeparatedModelsAndStatusBreakdown(t *testing.T) {
 	now := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 	state.SetClock(func() time.Time { return now })
 
 	state.RecordCompletionWithSource("proxy", "gemini-4-neon", 200, UsageMetadata{
@@ -706,7 +706,7 @@ func TestSourceSeparatedModelsAndStatusBreakdown(t *testing.T) {
 
 func TestSnapshotAntigravityOnlyZeroAPISpend(t *testing.T) {
 	now := time.Date(2026, 12, 27, 1, 30, 0, 0, time.UTC)
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 	state.SetClock(func() time.Time { return now })
 
 	state.RecordCompletionWithSource("antigravity", "gemini-4-carbon", 200, UsageMetadata{
@@ -747,7 +747,7 @@ func TestAntigravity5h7dBucketsAndCrossMidnightPersistence(t *testing.T) {
 
 	base := time.Date(2026, 12, 17, 12, 0, 0, 0, loc)
 	clock := base
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 	state.SetClock(func() time.Time { return clock })
 
 	// 1. Old turn (8 days ago): should be pruned on save/load.
@@ -775,7 +775,7 @@ func TestAntigravity5h7dBucketsAndCrossMidnightPersistence(t *testing.T) {
 	}
 
 	// Reload on a new day (base): AI Studio daily slate resets, but Antigravity 5h/7d buckets persist!
-	reloaded := NewGatewayState("paid", false, nil, 4)
+	reloaded := NewGatewayState("paid", false, nil)
 	store.SetClock(func() time.Time { return base })
 	store.Load(reloaded)
 
@@ -797,7 +797,7 @@ func TestAntigravity5h7dBucketsAndCrossMidnightPersistence(t *testing.T) {
 
 func TestInaccessibleAndRetiredModelsExcludedFromActiveViews(t *testing.T) {
 	now := time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC)
-	state := NewGatewayState("free", false, nil, 4)
+	state := NewGatewayState("free", false, nil)
 	state.SetClock(func() time.Time { return now })
 
 	// 1. Inaccessible / non-existent / retired / malformed requests (including 429 limit: 0) must not pollute active models.
@@ -846,7 +846,7 @@ func TestGatewayStateAntigravityWeeklyAnchor(t *testing.T) {
 		t.Fatalf("ParseAntigravityWeekStart error: %v", err)
 	}
 
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 
 	// Record one pre-reset turn (Thu 10 Dec 13:30 UTC -> 13:00 bucket)
 	// and two post-reset turns (Thu 10 Dec 14:15 UTC, Fri 11 Dec 09:00 UTC).
@@ -905,7 +905,7 @@ func TestGatewayStateAntigravityWeeklyAnchor(t *testing.T) {
 
 func TestAntigravityModelSummaryZeroWhenIdlePast5h(t *testing.T) {
 	t0 := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 	state.SetClock(func() time.Time { return t0.Add(-4 * 24 * time.Hour) })
 	state.RecordCompletionWithSource(config.SourceAntigravity, "gemini-older-model", 200, UsageMetadata{
 		PromptTokenCount:        200_000,
@@ -925,7 +925,7 @@ func TestAntigravityModelSummaryZeroWhenIdlePast5h(t *testing.T) {
 
 func TestPeakRPMTPMAndAntigravity5hRolloff(t *testing.T) {
 	t0 := time.Date(2026, 12, 18, 10, 15, 0, 0, time.UTC)
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 	state.SetClock(func() time.Time { return t0 })
 
 	state.RecordCompletionWithSource("proxy", "gemini-4-hydrogen", 200, UsageMetadata{
@@ -960,7 +960,7 @@ func TestPeakRPMTPMAndAntigravity5hRolloff(t *testing.T) {
 func TestCostSplit10mSpendFreeProfileAndPersistence(t *testing.T) {
 	t0 := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	clock := t0
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 	state.SetClock(func() time.Time { return clock })
 
 	// Request at t0 (outside 10m window once we advance +12m):
@@ -1016,7 +1016,7 @@ func TestCostSplit10mSpendFreeProfileAndPersistence(t *testing.T) {
 	if err := store.Save(state); err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}
-	restored := NewGatewayState("paid", false, nil, 4)
+	restored := NewGatewayState("paid", false, nil)
 	store.Load(restored)
 	rm := restored.ProxyModels["gemini-4-neon"]
 	if rm == nil || rm.ThoughtsTokens != 500_000 || rm.CachedTokens != 1_000_000 || rm.SpendUSD < 21.14 {
@@ -1042,7 +1042,7 @@ func TestComputeModelRunwayAndAntigravityQuotas(t *testing.T) {
 	}
 
 	// Sanitization and clamping in SetAntigravityQuotas + StatusSnapshot exposure.
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 	state.SetAntigravityQuotas(AntigravityQuotaSnapshot{
 		Available: true,
 		Source:    "agy\x1b[31m /usage",
@@ -1067,7 +1067,7 @@ func TestComputeModelRunwayAndAntigravityQuotas(t *testing.T) {
 
 func TestStateStoreLoadPreservesProxyVsAntigravitySeparation(t *testing.T) {
 	t0 := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 	state.SetClock(func() time.Time { return t0 })
 
 	// Record only Antigravity completions (zero AI Studio proxy traffic).
@@ -1084,7 +1084,7 @@ func TestStateStoreLoadPreservesProxyVsAntigravitySeparation(t *testing.T) {
 		t.Fatalf("Save failed: %v", err)
 	}
 
-	reloaded := NewGatewayState("paid", false, nil, 4)
+	reloaded := NewGatewayState("paid", false, nil)
 	reloaded.SetClock(func() time.Time { return t0 })
 	store.Load(reloaded)
 
@@ -1111,7 +1111,7 @@ func TestStateStoreMidnightRolloverZerosDailyTotalsAndPreservesAntigravity(t *te
 	store := NewStateStore(stateFile, loc)
 	store.SetClock(func() time.Time { return clock })
 
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 	state.SetClock(func() time.Time { return clock })
 	state.SetCatalog(config.NewDefaultCatalog())
 
@@ -1156,7 +1156,7 @@ func TestStateStoreMidnightRolloverZerosDailyTotalsAndPreservesAntigravity(t *te
 	}
 
 	// Reloading saved state on the new Pacific day must also show zero carried-over spend/totals.
-	reloaded := NewGatewayState("paid", false, nil, 4)
+	reloaded := NewGatewayState("paid", false, nil)
 	reloaded.SetClock(func() time.Time { return clock })
 	reloaded.SetCatalog(config.NewDefaultCatalog())
 	store.Load(reloaded)
@@ -1168,7 +1168,7 @@ func TestStateStoreMidnightRolloverZerosDailyTotalsAndPreservesAntigravity(t *te
 
 func TestRefreshModelWindowsSingleSlice(t *testing.T) {
 	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 
 	// Populate a single Samples slice spanning -11m (expired), -7m (10m only), -2m (5m + churn baseline), -30s (60s + 5m + 10m).
 	m := &ModelStats{
@@ -1217,7 +1217,7 @@ func TestRefreshModelWindowsSingleSlice(t *testing.T) {
 
 func TestAntigravityCompletionsDoNotPolluteHTTPStatusCounters(t *testing.T) {
 	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
-	state := NewGatewayState("paid", false, nil, 4)
+	state := NewGatewayState("paid", false, nil)
 	state.SetClock(func() time.Time { return now })
 	state.SetCatalog(config.NewDefaultCatalog())
 

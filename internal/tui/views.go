@@ -420,22 +420,23 @@ func (r *Renderer) renderAntigravitySection(buf *strings.Builder, snap stats.Das
 	}
 }
 
-func (r *Renderer) renderHealthAndFooter(buf *strings.Builder, snap stats.DashboardSnapshot, catalog QuotaCatalog, expandHealth bool, now time.Time) {
+func (r *Renderer) renderHealthAndFooter(buf *strings.Builder, snap stats.DashboardSnapshot, catalog QuotaCatalog, frame frameLayout) {
 	writeLine(buf, sectionDivider)
+	now := frame.now
 	cleanErr := terminal.SanitizeTerminalString(snap.LastClientError)
 	cfgWarn := terminal.SanitizeTerminalString(snap.ConfigWarning)
-	retrySec := computeRetryRemaining(snap, now)
-	spend10mWarn := snap.Spend10mWarnUSD > 0 && !strings.EqualFold(strings.TrimSpace(snap.Profile), "free") && snap.Spend10mUSD >= snap.Spend10mWarnUSD
+	retrySec := snap.RetryRemainingSec
+	spend10mWarn := frame.spend10mWarn
 	spend10m := FormatUSD(snap.Spend10mUSD)
 	if spend10mWarn {
 		spend10m = r.ansi("\033[1;33m") + spend10m + " [WARN]" + r.ansi("\033[0m")
 	}
 	savedUSD := FormatUSD(snap.CacheSavedUSD)
 
-	if expandHealth {
+	if frame.budget.expandHealth {
 		writeLine(buf, TruncateVisible(fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ 10m Spend: %s │ Cache Saved: %s",
 			snap.Total2xx, snap.Total4xx, snap.Total429, spend10m, savedUSD), BoxOuterWidth))
-		if snap.Total429 > 0 && !snap.Last429Time.IsZero() && now.Sub(snap.Last429Time) < 5*time.Minute {
+		if frame.throttled {
 			retryStr := ""
 			if retrySec > 0 {
 				retryStr = fmt.Sprintf("(%ds) ", retrySec)
@@ -455,7 +456,7 @@ func (r *Renderer) renderHealthAndFooter(buf *strings.Builder, snap stats.Dashbo
 	} else {
 		var healthLine string
 		switch {
-		case snap.Total429 > 0 && retrySec > 0 && !snap.Last429Time.IsZero() && now.Sub(snap.Last429Time) < 5*time.Minute:
+		case frame.throttled && retrySec > 0:
 			healthLine = fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 (Retry %ds) │ 10m Spend: %s",
 				snap.Total2xx, snap.Total4xx, snap.Total429, retrySec, spend10m)
 		case cfgWarn != "":
@@ -495,7 +496,7 @@ func (r *Renderer) RenderActiveDashboard(snap stats.DashboardSnapshot, view View
 	}
 	uptimeStr := fmt.Sprintf("%02dh%02dm", int(uptime.Hours()), int(uptime.Minutes())%60)
 
-	retrySec := computeRetryRemaining(snap, now)
+	retrySec := snap.RetryRemainingSec
 	statusLabel := r.ansi("\033[32m") + "● NOMINAL" + r.ansi("\033[0m")
 	if view.IsPaused {
 		statusLabel = r.ansi("\033[33m") + "⏸ PAUSED" + r.ansi("\033[0m")
@@ -519,7 +520,7 @@ func (r *Renderer) RenderActiveDashboard(snap stats.DashboardSnapshot, view View
 	r.renderAIStudioSection(&buf, snap, proxyOrdered, cat, pName, port, budget, view.AIStudioScroll, view.FocusSection == SectionAIStudio, showFocusMarker, now)
 	writeLine(&buf, sectionDivider)
 	r.renderAntigravitySection(&buf, snap, agyOrdered, cat, budget, view.AntigravityScroll, view.FocusSection == SectionAntigravity, showFocusMarker, now)
-	r.renderHealthAndFooter(&buf, snap, cat, budget.expandHealth, now)
+	r.renderHealthAndFooter(&buf, snap, cat, frame)
 
 	res := buf.String()
 	lines := strings.Split(res, "\n")
@@ -527,9 +528,4 @@ func (r *Renderer) RenderActiveDashboard(snap stats.DashboardSnapshot, view View
 		res = strings.Join(lines[:h], "\n")
 	}
 	return res
-}
-
-// RenderActiveDashboard formats the unified single-screen dashboard with ANSI color enabled.
-func RenderActiveDashboard(snap stats.DashboardSnapshot, view ViewSnapshot, catalog QuotaCatalog, port int, termHeight int, now time.Time) string {
-	return NewRenderer(true).RenderActiveDashboard(snap, view, catalog, port, termHeight, now)
 }

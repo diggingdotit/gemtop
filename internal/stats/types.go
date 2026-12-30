@@ -169,6 +169,8 @@ type DashboardSnapshot struct {
 	Total5xx             int
 	Last429Time          time.Time
 	Last429RetryIn       time.Duration
+	Throttled            bool
+	RetryRemainingSec    int
 	LastClientError      string
 	LastClientTime       time.Time
 	HasDeprecatedModels  bool
@@ -182,6 +184,7 @@ type DashboardSnapshot struct {
 	TodaySpendUSD        float64
 	Spend10mUSD          float64
 	Spend10mWarnUSD      float64
+	Spend10mWarnExceeded bool
 	CacheSavedUSD        float64
 	CostPerHourUSD       float64
 	ConfigWarning        string

@@ -471,7 +471,7 @@ func TestLayoutRendersWithoutCrash(t *testing.T) {
 		Samples:      []stats.RequestSample{{Timestamp: now, Tokens: 1000}},
 	}
 
-	active := tui.RenderActiveDashboard(state.DashboardView(now), view, cat, 8080, 24, now)
+	active := tui.NewRenderer(true).RenderActiveDashboard(state.DashboardView(now), view, cat, 8080, 24, now)
 	if !strings.Contains(active, "AI STUDIO API") || !strings.Contains(active, "gemini-3.8-flash") || !strings.Contains(active, "ANTIGRAVITY") {
 		t.Errorf("active dashboard render failure: %s", active)
 	}
