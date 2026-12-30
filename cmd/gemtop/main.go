@@ -248,10 +248,7 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 	renderer := tui.NewRenderer(os.Getenv("NO_COLOR") == "" && !opts.noColor)
 
 	// Section 4.2: America/Los_Angeles Pacific Time location for midnight rollover.
-	pacificLoc, err := time.LoadLocation("America/Los_Angeles")
-	if err != nil {
-		pacificLoc = time.FixedZone("PST", -8*3600)
-	}
+	pacificLoc := config.PacificLocation()
 
 	// Load unified hybrid configuration (Embedded Defaults + ~/.gemtop.json overlay).
 	var cfgWarning string

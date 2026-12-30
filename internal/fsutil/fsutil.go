@@ -238,3 +238,57 @@ func EnsureFilePermissions0600(path string) (changed bool, prev os.FileMode, err
 	}
 	return true, perm, nil
 }
+
+// OpenAppendRegular0600 creates parent directories with 0700 permissions if needed
+// and opens or creates a regular file at path for owner-only 0600 appending inside
+// an os.OpenRoot-confined directory using O_NOFOLLOW|O_NONBLOCK. Pre-existing
+// non-regular targets (symlinks, directories, FIFOs, or device files) are rejected
+// and existing regular files have their permissions tightened to 0600. Callers own
+// the returned *os.File and must Close it.
+func OpenAppendRegular0600(path string) (*os.File, error) {
+	clean, dir, base, err := splitCleanPath(path)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, fmt.Errorf("failed to create directory %s: %w", dir, err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open directory %s: %w", dir, err)
+	}
+	defer func() { _ = root.Close() }()
+
+	if info, statErr := root.Lstat(base); statErr == nil {
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("path %s is not a regular file", clean)
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("failed to inspect target %s: %w", clean, statErr)
+	}
+
+	f, err := root.OpenFile(base, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open %s: %w", clean, err)
+	}
+
+	// Verify the opened file descriptor itself is a regular file (eliminates Lstat-to-OpenFile TOCTOU).
+	finfo, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("failed to stat opened file %s: %w", clean, err)
+	}
+	if !finfo.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("path %s is not a regular file", clean)
+	}
+
+	if err := f.Chmod(0600); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("failed to enforce 0600 permissions on %s: %w", clean, err)
+	}
+
+	return f, nil
+}

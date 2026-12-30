@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"gemtop/internal/config"
 	"gemtop/internal/stats"
 	"gemtop/internal/terminal"
 )
@@ -15,14 +16,6 @@ const (
 	defaultTargetHost = "generativelanguage.googleapis.com"
 	sectionDivider    = " ───────────────────────────────────────────────────────────────────────────"
 )
-
-var pacificLoc = func() *time.Location {
-	loc, err := time.LoadLocation("America/Los_Angeles")
-	if err != nil {
-		return time.FixedZone("PST", -8*3600)
-	}
-	return loc
-}()
 
 // FormatCount formats large numbers into compact k/M representations.
 func FormatCount(n int) string {
@@ -224,6 +217,7 @@ func formatAgeShort(d time.Duration) string {
 }
 
 func nextPacificMidnight(now time.Time) time.Time {
+	pacificLoc := config.PacificLocation()
 	nowPT := now.In(pacificLoc)
 	return time.Date(nowPT.Year(), nowPT.Month(), nowPT.Day()+1, 0, 0, 0, 0, pacificLoc).UTC()
 }

@@ -18,6 +18,17 @@ import (
 	"gemtop/internal/fsutil"
 )
 
+func TestPacificLocation(t *testing.T) {
+	t.Parallel()
+	loc := PacificLocation()
+	if loc == nil {
+		t.Fatal("PacificLocation() returned nil")
+	}
+	if loc.String() != "America/Los_Angeles" {
+		t.Errorf("PacificLocation() = %q; want America/Los_Angeles", loc.String())
+	}
+}
+
 func TestProfileOverrides(t *testing.T) {
 	t.Parallel()
 	cat, err := LoadCatalog("nonexistent-file.json")

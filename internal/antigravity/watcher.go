@@ -6,6 +6,7 @@ package antigravity
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -367,7 +368,8 @@ func readBoundedLine(br *bufio.Reader, limit int) (line []byte, consumed int, ov
 }
 
 // transcriptEvent extracts strictly non-sensitive metadata and numeric token fields
-// from an Antigravity transcript.jsonl line (prompt content and thinking text are never retained).
+// from an Antigravity transcript.jsonl line without unmarshaling prompt/response "content"
+// onto the heap for PLANNER_RESPONSE or CHECKPOINT turns.
 type transcriptEvent struct {
 	Type            string `json:"type"`
 	Status          string `json:"status"`
@@ -375,7 +377,12 @@ type transcriptEvent struct {
 	InputTokens     int    `json:"input_tokens"`
 	CacheReadTokens int    `json:"cache_read_tokens"`
 	OutputTokens    int    `json:"output_tokens"`
-	Content         string `json:"content"`
+}
+
+// transcriptContentEvent is unmarshaled only for settings-change notices that need
+// to parse a model selection change from the "content" field.
+type transcriptContentEvent struct {
+	Content string `json:"content"`
 }
 
 var settingsModelChangeRegex = regexp.MustCompile(`(?i)Model Selection[^.\n]*?\bto\s+([^.\n<]+)`)
@@ -394,8 +401,11 @@ func parseTranscriptLine(line []byte, lastModel string) (model string, usage sta
 		if m := normalizeTranscriptModel(ev.Model); m != "" {
 			return "", stats.UsageMetadata{}, false, m
 		}
-		if m := extractSettingsModel(ev.Content); m != "" {
-			return "", stats.UsageMetadata{}, false, m
+		var ce transcriptContentEvent
+		if err := json.Unmarshal(line, &ce); err == nil {
+			if m := extractSettingsModel(ce.Content); m != "" {
+				return "", stats.UsageMetadata{}, false, m
+			}
 		}
 		return "", stats.UsageMetadata{}, false, ""
 
@@ -432,9 +442,18 @@ func parseTranscriptLine(line []byte, lastModel string) (model string, usage sta
 		return lastModel, u, true, ""
 
 	default:
+		// Fast-path skip unless the raw JSON line mentions USER_SETTINGS_CHANGE
+		// (matches both literal <USER_SETTINGS_CHANGE> and HTML-escaped \u003cUSER_SETTINGS_CHANGE\u003e).
+		if !bytes.Contains(line, []byte("USER_SETTINGS_CHANGE")) {
+			return "", stats.UsageMetadata{}, false, ""
+		}
+		var ce transcriptContentEvent
+		if err := json.Unmarshal(line, &ce); err != nil {
+			return "", stats.UsageMetadata{}, false, ""
+		}
 		// Only honour embedded <USER_SETTINGS_CHANGE> notices, ignoring arbitrary prose/tool output.
-		if start := strings.Index(ev.Content, "<USER_SETTINGS_CHANGE>"); start >= 0 {
-			segment := ev.Content[start+len("<USER_SETTINGS_CHANGE>"):]
+		if start := strings.Index(ce.Content, "<USER_SETTINGS_CHANGE>"); start >= 0 {
+			segment := ce.Content[start+len("<USER_SETTINGS_CHANGE>"):]
 			if end := strings.Index(segment, "</USER_SETTINGS_CHANGE>"); end >= 0 {
 				segment = segment[:end]
 			}

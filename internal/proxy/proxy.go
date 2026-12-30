@@ -274,9 +274,10 @@ func isJSONSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
 }
 
-// scanLastJSONObject searches data from the end for an unescaped JSON key followed by ": { ... }"
-// and invokes accept on each matched object slice until accept returns true.
-func scanLastJSONObject(data, key []byte, accept func([]byte) bool) bool {
+// scanLastJSONKeyValue searches data from the end for an unescaped JSON key followed by ":"
+// and optional JSON whitespace, then invokes accept with the slice starting at the value's
+// first byte until accept returns true.
+func scanLastJSONKeyValue(data, key []byte, accept func(val []byte) bool) bool {
 	searchUpper := len(data)
 	for searchUpper >= len(key) {
 		idx := bytes.LastIndex(data[:searchUpper], key)
@@ -294,7 +295,7 @@ func scanLastJSONObject(data, key []byte, accept func([]byte) bool) bool {
 			continue
 		}
 
-		// Require ": {" (with optional JSON whitespace) immediately following key.
+		// Require ":" (with optional JSON whitespace) immediately following key.
 		pos := idx + len(key)
 		for pos < len(data) && isJSONSpace(data[pos]) {
 			pos++
@@ -306,19 +307,32 @@ func scanLastJSONObject(data, key []byte, accept func([]byte) bool) bool {
 		for pos < len(data) && isJSONSpace(data[pos]) {
 			pos++
 		}
-		if pos >= len(data) || data[pos] != '{' {
+		if pos >= len(data) {
 			continue
 		}
+		if accept(data[pos:]) {
+			return true
+		}
+	}
+	return false
+}
 
-		start := pos
+// scanLastJSONObject searches data from the end for an unescaped JSON key followed by ": { ... }"
+// and invokes accept on each matched object slice until accept returns true.
+func scanLastJSONObject(data, key []byte, accept func([]byte) bool) bool {
+	return scanLastJSONKeyValue(data, key, func(val []byte) bool {
+		if len(val) == 0 || val[0] != '{' {
+			return false
+		}
+
 		depth := 0
 		inString := false
 		escaped := false
 		end := -1
 
 	scanLoop:
-		for i := start; i < len(data); i++ {
-			c := data[i]
+		for i := 0; i < len(val); i++ {
+			c := val[i]
 			if inString {
 				if escaped {
 					escaped = false
@@ -348,13 +362,10 @@ func scanLastJSONObject(data, key []byte, accept func([]byte) bool) bool {
 		}
 
 		if end == -1 {
-			continue
+			return false
 		}
-		if accept(data[start:end]) {
-			return true
-		}
-	}
-	return false
+		return accept(val[:end])
+	})
 }
 
 // ExtractUsageMetadata searches buffer from the end for an unescaped Gemini usageMetadata JSON object,
@@ -416,44 +427,16 @@ func ExtractInteractionsUsage(data []byte) (stats.UsageMetadata, bool) {
 // ExtractInteractionsModel extracts a validated, normalized Gemini model ID from an unescaped
 // `"model": "<id>"` JSON field in an Interactions API response or SSE chunk.
 func ExtractInteractionsModel(data []byte) (string, bool) {
-	key := []byte(`"model"`)
-	searchUpper := len(data)
-	for searchUpper >= len(key) {
-		idx := bytes.LastIndex(data[:searchUpper], key)
-		if idx == -1 {
-			return "", false
-		}
-		searchUpper = idx
-
-		// Reject escaped quotes (\"model\") appearing inside JSON string values.
-		backslashes := 0
-		for b := idx - 1; b >= 0 && data[b] == '\\'; b-- {
-			backslashes++
-		}
-		if backslashes%2 == 1 {
-			continue
+	var result string
+	ok := scanLastJSONKeyValue(data, []byte(`"model"`), func(val []byte) bool {
+		if len(val) == 0 || val[0] != '"' {
+			return false
 		}
 
-		pos := idx + len(key)
-		for pos < len(data) && isJSONSpace(data[pos]) {
-			pos++
-		}
-		if pos >= len(data) || data[pos] != ':' {
-			continue
-		}
-		pos++
-		for pos < len(data) && isJSONSpace(data[pos]) {
-			pos++
-		}
-		if pos >= len(data) || data[pos] != '"' {
-			continue
-		}
-
-		start := pos
 		escaped := false
 		end := -1
-		for i := start + 1; i < len(data) && i-start <= config.MaxModelIDLen+32; i++ {
-			c := data[i]
+		for i := 1; i < len(val) && i <= config.MaxModelIDLen+32; i++ {
+			c := val[i]
 			if escaped {
 				escaped = false
 				continue
@@ -468,22 +451,24 @@ func ExtractInteractionsModel(data []byte) (string, bool) {
 			}
 		}
 		if end == -1 {
-			continue
+			return false
 		}
 
 		var raw string
-		if err := json.Unmarshal(data[start:end], &raw); err != nil {
-			continue
+		if err := json.Unmarshal(val[:end], &raw); err != nil {
+			return false
 		}
 		norm := config.NormalizeModelID(terminal.SanitizeTerminalString(raw))
 		if len(norm) > config.MaxModelIDLen {
 			norm = norm[:config.MaxModelIDLen]
 		}
 		if config.IsValidModelID(norm) {
-			return norm, true
+			result = norm
+			return true
 		}
-	}
-	return "", false
+		return false
+	})
+	return result, ok
 }
 
 // IsZeroQuota429 reports whether an HTTP 429 payload indicates zero allocated quota ("limit: 0"),

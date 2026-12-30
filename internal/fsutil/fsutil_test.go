@@ -201,3 +201,91 @@ func TestWriteFileExclusive0600(t *testing.T) {
 		t.Fatalf("expected os.ErrExist on symlink target, got %v", err)
 	}
 }
+
+func TestOpenAppendRegular0600(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "logs", "usage.jsonl")
+
+	f, err := OpenAppendRegular0600(target)
+	if err != nil {
+		t.Fatalf("OpenAppendRegular0600 create failed: %v", err)
+	}
+	if _, err := f.WriteString("line1\n"); err != nil {
+		_ = f.Close()
+		t.Fatalf("write line1 failed: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close line1 failed: %v", err)
+	}
+
+	dirInfo, err := os.Stat(filepath.Dir(target))
+	if err != nil {
+		t.Fatalf("stat dir: %v", err)
+	}
+	if perm := dirInfo.Mode().Perm(); perm != 0700 {
+		t.Errorf("dir perm = %04o; want 0700", perm)
+	}
+
+	// Widen permissions artificially, reopen, verify tightening to 0600 and append preservation.
+	if err := os.Chmod(target, 0644); err != nil {
+		t.Fatalf("chmod 0644: %v", err)
+	}
+	f2, err := OpenAppendRegular0600(target)
+	if err != nil {
+		t.Fatalf("OpenAppendRegular0600 reopen failed: %v", err)
+	}
+	if _, err := f2.WriteString("line2\n"); err != nil {
+		_ = f2.Close()
+		t.Fatalf("write line2 failed: %v", err)
+	}
+	if err := f2.Close(); err != nil {
+		t.Fatalf("close line2 failed: %v", err)
+	}
+
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("stat target: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0600 {
+		t.Errorf("file perm = %04o; want 0600", perm)
+	}
+	got, err := ReadBoundedRegularFile(target, 1024)
+	if err != nil {
+		t.Fatalf("read target: %v", err)
+	}
+	if string(got) != "line1\nline2\n" {
+		t.Fatalf("contents = %q; want %q", got, "line1\nline2\n")
+	}
+
+	// Reject empty path.
+	if fEmpty, err := OpenAppendRegular0600(""); err == nil {
+		_ = fEmpty.Close()
+		t.Fatal("expected empty path rejection")
+	}
+
+	// Reject directory.
+	if fDir, err := OpenAppendRegular0600(filepath.Dir(target)); err == nil {
+		_ = fDir.Close()
+		t.Fatal("expected directory rejection")
+	}
+
+	// Reject intra-root relative symlink.
+	relLink := filepath.Join(filepath.Dir(target), "rel-link.jsonl")
+	if err := os.Symlink("usage.jsonl", relLink); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if fLink, err := OpenAppendRegular0600(relLink); err == nil {
+		_ = fLink.Close()
+		t.Fatal("expected symlink rejection")
+	}
+
+	// Reject FIFO without blocking.
+	fifo := filepath.Join(filepath.Dir(target), "pipe.jsonl")
+	if err := syscall.Mkfifo(fifo, 0600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	if fFifo, err := OpenAppendRegular0600(fifo); err == nil {
+		_ = fFifo.Close()
+		t.Fatal("expected FIFO rejection")
+	}
+}

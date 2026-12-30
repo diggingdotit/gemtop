@@ -388,3 +388,35 @@ func TestParseTranscriptLineRejectsSpoofedModelSelection(t *testing.T) {
 		t.Errorf("invalid model ID accepted: updated=%q; want empty", updated)
 	}
 }
+
+func TestParseTranscriptLineIgnoresLargeContent(t *testing.T) {
+	largeBody := strings.Repeat("x", 128*1024)
+
+	// 1. PLANNER_RESPONSE with large "content" (including embedded tag prose) parses tokens cleanly.
+	planner := []byte(`{"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon","input_tokens":300,"cache_read_tokens":700,"output_tokens":150,"content":"` +
+		largeBody + `<USER_SETTINGS_CHANGE>Model Selection to gemini-4-carbon</USER_SETTINGS_CHANGE>"}`)
+	model, usage, emit, updated := parseTranscriptLine(planner, "")
+	if !emit || model != "gemini-4-neon" || updated != "gemini-4-neon" {
+		t.Fatalf("large PLANNER_RESPONSE = (emit=%v, model=%q, updated=%q); want (true, gemini-4-neon, gemini-4-neon)", emit, model, updated)
+	}
+	if usage.PromptTokenCount != 1000 || usage.CachedContentTokenCount != 700 || usage.CandidatesTokenCount != 150 || usage.TotalTokenCount != 1150 {
+		t.Errorf("unexpected usage from large PLANNER_RESPONSE: %+v", usage)
+	}
+
+	// 2. CHECKPOINT with large "content" emits cleanly using lastModel.
+	checkpoint := []byte(`{"type":"CHECKPOINT","status":"DONE","input_tokens":50,"cache_read_tokens":150,"output_tokens":25,"content":"` + largeBody + `"}`)
+	cpModel, cpUsage, cpEmit, cpUpdated := parseTranscriptLine(checkpoint, "gemini-4-hydrogen")
+	if !cpEmit || cpModel != "gemini-4-hydrogen" || cpUpdated != "" {
+		t.Fatalf("large CHECKPOINT = (emit=%v, model=%q, updated=%q); want (true, gemini-4-hydrogen, empty)", cpEmit, cpModel, cpUpdated)
+	}
+	if cpUsage.TotalTokenCount != 225 {
+		t.Errorf("unexpected CHECKPOINT TotalTokenCount = %d; want 225", cpUsage.TotalTokenCount)
+	}
+
+	// 3. HTML-escaped \u003cUSER_SETTINGS_CHANGE\u003e in a default event is still recognized.
+	escaped := []byte(`{"type":"SYSTEM_NOTICE","content":"\u003cUSER_SETTINGS_CHANGE\u003eModel Selection from Alpha to Gemini 4 Carbon (Medium).\u003c/USER_SETTINGS_CHANGE\u003e"}`)
+	_, _, escEmit, escUpdated := parseTranscriptLine(escaped, "gemini-4-neon")
+	if escEmit || escUpdated != "gemini-4-carbon-medium" {
+		t.Errorf("HTML-escaped USER_SETTINGS_CHANGE = (emit=%v, updated=%q); want (false, gemini-4-carbon-medium)", escEmit, escUpdated)
+	}
+}

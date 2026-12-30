@@ -189,3 +189,17 @@ const DefaultConfigJSON = `{
 }`
 
 var geminiVersionRegex = regexp.MustCompile(`^gemini-(\d+)(?:\.(\d+))?(?:\.\d+)*(?:$|[-_])`)
+
+var pacificLocation = func() *time.Location {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		return time.FixedZone("PST", -8*3600)
+	}
+	return loc
+}()
+
+// PacificLocation returns the America/Los_Angeles IANA time zone used for
+// Gemini API daily RPD midnight rollovers, falling back to fixed PST (-08:00).
+func PacificLocation() *time.Location {
+	return pacificLocation
+}

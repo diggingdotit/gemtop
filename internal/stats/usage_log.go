@@ -3,15 +3,13 @@ package stats
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"gemtop/internal/config"
+	"gemtop/internal/fsutil"
 	"gemtop/internal/terminal"
 )
 
@@ -46,52 +44,10 @@ func NewUsageLogger(filePath string) (*UsageLogger, error) {
 	if strings.TrimSpace(filePath) == "" {
 		return nil, errors.New("usage log path must not be empty")
 	}
-	clean := filepath.Clean(filePath)
-	dir := filepath.Dir(clean)
-	base := filepath.Base(clean)
-	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
-		return nil, fmt.Errorf("invalid usage log filename %q", filePath)
-	}
-
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, fmt.Errorf("failed to create usage log directory: %w", err)
-	}
-
-	root, err := os.OpenRoot(dir)
+	f, err := fsutil.OpenAppendRegular0600(filePath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to open usage log directory: %w", err)
+		return nil, err
 	}
-	defer func() { _ = root.Close() }()
-
-	if info, statErr := root.Lstat(base); statErr == nil {
-		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("usage log target %q is not a regular file", base)
-		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return nil, fmt.Errorf("failed to inspect usage log target: %w", statErr)
-	}
-
-	f, err := root.OpenFile(base, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open usage log file: %w", err)
-	}
-
-	// Verify the opened file descriptor itself is a regular file (eliminates Lstat-to-OpenFile TOCTOU).
-	finfo, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("failed to stat opened usage log: %w", err)
-	}
-	if !finfo.Mode().IsRegular() {
-		_ = f.Close()
-		return nil, fmt.Errorf("usage log target %q is not a regular file", base)
-	}
-
-	if err := f.Chmod(0600); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("failed to enforce 0600 permissions on usage log: %w", err)
-	}
-
 	return &UsageLogger{
 		file: f,
 	}, nil
