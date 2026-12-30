@@ -81,9 +81,6 @@ func (st *StateStore) Save(state *GatewayState) error {
 
 	state.mu.RLock()
 	proxySource := state.ProxyModels
-	if len(proxySource) == 0 && len(state.AntigravityModels) == 0 && len(state.antigravityBuckets) == 0 {
-		proxySource = state.Models
-	}
 	disk := DiskState{
 		Date:           todayStr,
 		RPDCounts:      make(map[string]int, len(proxySource)),
@@ -305,9 +302,6 @@ func (st *StateStore) Load(state *GatewayState) {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 
-	if state.Models == nil {
-		state.Models = make(map[string]*ModelStats)
-	}
 	if state.ProxyModels == nil {
 		state.ProxyModels = make(map[string]*ModelStats)
 	}
@@ -317,29 +311,11 @@ func (st *StateStore) Load(state *GatewayState) {
 	state.Total5xx = max(0, disk.Total5xx)
 
 	for _, entry := range ordered {
-		m, exists := state.Models[entry.name]
-		if !exists {
-			if len(state.Models) >= maxTrackedModels {
+		pm, pmExists := state.ProxyModels[entry.name]
+		if !pmExists {
+			if len(state.ProxyModels) >= maxTrackedModels {
 				continue
 			}
-			m = &ModelStats{
-				Name:     entry.name,
-				LastSeen: now,
-				Samples:  make([]RequestSample, 0),
-			}
-			state.Models[entry.name] = m
-		}
-		m.RPD = entry.rpd
-		m.TotalReqs = entry.reqs
-		m.TotalTokens = entry.tokens
-		m.PromptTokens = entry.prompt
-		m.OutputTokens = entry.output
-		m.ThoughtsTokens = entry.thoughts
-		m.CachedTokens = entry.cached
-		m.SpendUSD = entry.spendUSD
-		m.SavedUSD = entry.savedUSD
-		pm, pmExists := state.ProxyModels[entry.name]
-		if !pmExists && len(state.ProxyModels) < maxTrackedModels {
 			pm = &ModelStats{
 				Name:     entry.name,
 				LastSeen: now,
@@ -347,17 +323,15 @@ func (st *StateStore) Load(state *GatewayState) {
 			}
 			state.ProxyModels[entry.name] = pm
 		}
-		if pm != nil {
-			pm.RPD = entry.rpd
-			pm.TotalReqs = entry.reqs
-			pm.TotalTokens = entry.tokens
-			pm.PromptTokens = entry.prompt
-			pm.OutputTokens = entry.output
-			pm.ThoughtsTokens = entry.thoughts
-			pm.CachedTokens = entry.cached
-			pm.SpendUSD = entry.spendUSD
-			pm.SavedUSD = entry.savedUSD
-		}
+		pm.RPD = entry.rpd
+		pm.TotalReqs = entry.reqs
+		pm.TotalTokens = entry.tokens
+		pm.PromptTokens = entry.prompt
+		pm.OutputTokens = entry.output
+		pm.ThoughtsTokens = entry.thoughts
+		pm.CachedTokens = entry.cached
+		pm.SpendUSD = entry.spendUSD
+		pm.SavedUSD = entry.savedUSD
 		state.flagModelIfDeprecatedLocked(entry.name)
 	}
 }
@@ -393,9 +367,6 @@ func (st *StateStore) CheckMidnightRollover(state *GatewayState, lastDate *strin
 
 	if *lastDate != "" && *lastDate != currentDate {
 		state.mu.Lock()
-		for _, m := range state.Models {
-			resetDailyModelStats(m)
-		}
 		for _, m := range state.ProxyModels {
 			resetDailyModelStats(m)
 		}

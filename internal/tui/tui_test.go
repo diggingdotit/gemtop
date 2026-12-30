@@ -162,12 +162,12 @@ func TestSparklineGeneration(t *testing.T) {
 func TestBoxAlignmentAndWidths(t *testing.T) {
 	now := time.Now()
 	state := &stats.GatewayState{
-		Models:         make(map[string]*stats.ModelStats),
+		ProxyModels:    make(map[string]*stats.ModelStats),
 		CurrentProfile: "free",
 		StartTime:      now.Add(-5 * time.Minute),
 	}
 
-	state.Models["gemini-3.8-flash"] = &stats.ModelStats{
+	state.ProxyModels["gemini-3.8-flash"] = &stats.ModelStats{
 		Name:         "gemini-3.8-flash",
 		LastSeen:     now,
 		TotalReqs:    42,
@@ -219,7 +219,7 @@ func TestVersionBanner(t *testing.T) {
 
 	now := time.Now()
 	state := &stats.GatewayState{
-		Models:         make(map[string]*stats.ModelStats),
+		ProxyModels:    make(map[string]*stats.ModelStats),
 		CurrentProfile: "free",
 		StartTime:      now,
 	}
@@ -229,7 +229,7 @@ func TestVersionBanner(t *testing.T) {
 		t.Errorf("expected empty state to feature %s banner, got: %s", config.AppVersionBanner, empty)
 	}
 
-	state.Models["gemini-3.8-flash"] = &stats.ModelStats{
+	state.ProxyModels["gemini-3.8-flash"] = &stats.ModelStats{
 		Name:     "gemini-3.8-flash",
 		LastSeen: now,
 	}
@@ -242,7 +242,7 @@ func TestVersionBanner(t *testing.T) {
 func TestRenderEmptyStateEnvVarGuidance(t *testing.T) {
 	now := time.Now()
 	state := &stats.GatewayState{
-		Models:         make(map[string]*stats.ModelStats),
+		ProxyModels:    make(map[string]*stats.ModelStats),
 		CurrentProfile: "paid",
 		StartTime:      now,
 	}
@@ -280,21 +280,21 @@ func TestAntiGhostingFormatScreen(t *testing.T) {
 
 func TestTerminalHeightResponsiveLayout(t *testing.T) {
 	state := &stats.GatewayState{
-		Models:         make(map[string]*stats.ModelStats),
+		ProxyModels:    make(map[string]*stats.ModelStats),
 		CurrentProfile: "paid",
 		StartTime:      time.Now().Add(-1 * time.Hour),
 	}
-	state.Models["gemini-3.8-flash"] = &stats.ModelStats{
+	state.ProxyModels["gemini-3.8-flash"] = &stats.ModelStats{
 		Name:        "gemini-3.8-flash",
 		TotalTokens: 500000,
 		LastSeen:    time.Now(),
 	}
-	state.Models["gemini-3.1-pro-preview"] = &stats.ModelStats{
+	state.ProxyModels["gemini-3.1-pro-preview"] = &stats.ModelStats{
 		Name:        "gemini-3.1-pro-preview",
 		TotalTokens: 250000,
 		LastSeen:    time.Now(),
 	}
-	state.Models["gemini-3.5-flash-lite"] = &stats.ModelStats{
+	state.ProxyModels["gemini-3.5-flash-lite"] = &stats.ModelStats{
 		Name:        "gemini-3.5-flash-lite",
 		TotalTokens: 100000,
 		LastSeen:    time.Now(),
@@ -347,7 +347,7 @@ func TestActiveDashboardLineBudget(t *testing.T) {
 	// Test varying model counts under h=24 to ensure output strictly never exceeds 24 lines.
 	for numModels := 0; numModels <= 8; numModels++ {
 		state := &stats.GatewayState{
-			Models:          make(map[string]*stats.ModelStats),
+			ProxyModels:     make(map[string]*stats.ModelStats),
 			CurrentProfile:  "free",
 			StartTime:       time.Now().Add(-2 * time.Hour),
 			Total2xx:        100,
@@ -359,7 +359,7 @@ func TestActiveDashboardLineBudget(t *testing.T) {
 		}
 		for i := 1; i <= numModels; i++ {
 			name := "model-variant-" + strconv.Itoa(i)
-			state.Models[name] = &stats.ModelStats{
+			state.ProxyModels[name] = &stats.ModelStats{
 				Name:        name,
 				TotalTokens: i * 10000,
 				RPM:         i * 2,
@@ -380,7 +380,7 @@ func TestActiveDashboardLineBudget(t *testing.T) {
 
 func TestPrintPlainLogConcurrentRace(_ *testing.T) {
 	state := &stats.GatewayState{
-		Models:         make(map[string]*stats.ModelStats),
+		ProxyModels:    make(map[string]*stats.ModelStats),
 		CurrentProfile: "paid",
 	}
 
@@ -673,13 +673,13 @@ func TestDashboardViewportScrolling(t *testing.T) {
 	now := time.Now()
 	renderAt := func(numModels, offset, h int) string {
 		st := &stats.GatewayState{
-			Models:         make(map[string]*stats.ModelStats),
+			ProxyModels:    make(map[string]*stats.ModelStats),
 			CurrentProfile: "paid",
 			StartTime:      now.Add(-10 * time.Minute),
 		}
 		for i := 1; i <= numModels; i++ {
 			name := "gemini-model-" + strconv.Itoa(i)
-			st.Models[name] = &stats.ModelStats{
+			st.ProxyModels[name] = &stats.ModelStats{
 				Name:        name,
 				TotalTokens: (numModels - i + 1) * 10000, // model-1 highest, model-N lowest
 				RPM:         i,
@@ -748,13 +748,13 @@ func TestDashboardViewportScrolling(t *testing.T) {
 
 func TestHandleKeypressesScrollingAndEscapeSequences(t *testing.T) {
 	state := &stats.GatewayState{
-		Models:         make(map[string]*stats.ModelStats),
+		ProxyModels:    make(map[string]*stats.ModelStats),
 		CurrentProfile: "paid",
 	}
 	view := NewViewState("tokens")
 	for i := 1; i <= 5; i++ {
 		name := "model-" + strconv.Itoa(i)
-		state.Models[name] = &stats.ModelStats{Name: name}
+		state.ProxyModels[name] = &stats.ModelStats{Name: name}
 	}
 
 	runKeys := func(input []byte) {

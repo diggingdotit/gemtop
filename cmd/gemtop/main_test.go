@@ -258,7 +258,7 @@ func TestGatewayHandlerCORSPreflight(t *testing.T) {
 
 func TestGatewayInternalHealthEndpoint(t *testing.T) {
 	state := &stats.GatewayState{
-		Models:         make(map[string]*stats.ModelStats),
+		ProxyModels:    make(map[string]*stats.ModelStats),
 		StartTime:      time.Now().Add(-10 * time.Second),
 		CurrentProfile: "paid",
 	}
@@ -375,7 +375,7 @@ func TestGatewayInternalHealthEndpoint(t *testing.T) {
 
 func TestGatewayInternalStatusEndpoint(t *testing.T) {
 	state := &stats.GatewayState{
-		Models:         make(map[string]*stats.ModelStats),
+		ProxyModels:    make(map[string]*stats.ModelStats),
 		StartTime:      time.Now().Add(-30 * time.Second),
 		CurrentProfile: "paid",
 	}

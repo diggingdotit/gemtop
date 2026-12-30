@@ -105,7 +105,7 @@ func TestE2EProxyPipeline(t *testing.T) {
 
 	// Initialize GatewayState
 	state := &stats.GatewayState{
-		Models:         make(map[string]*stats.ModelStats),
+		ProxyModels:    make(map[string]*stats.ModelStats),
 		StartTime:      time.Now(),
 		CurrentProfile: "paid",
 	}
@@ -311,7 +311,7 @@ func TestLargeTailBufferBoundedSafety(t *testing.T) {
 
 	reader := io.NopCloser(bytes.NewReader(fullData))
 	state := &stats.GatewayState{
-		Models: make(map[string]*stats.ModelStats),
+		ProxyModels: make(map[string]*stats.ModelStats),
 	}
 
 	inspecting := proxy.NewInspectingReadCloser(reader, http.StatusOK, "gemini-3.8-flash", http.Header{}, state)
@@ -388,9 +388,9 @@ func TestPacificMidnightRollover(t *testing.T) {
 	loc, _ := time.LoadLocation("America/Los_Angeles")
 
 	state := &stats.GatewayState{
-		Models: make(map[string]*stats.ModelStats),
+		ProxyModels: make(map[string]*stats.ModelStats),
 	}
-	state.Models["gemini-3.8-flash"] = &stats.ModelStats{
+	state.ProxyModels["gemini-3.8-flash"] = &stats.ModelStats{
 		Name: "gemini-3.8-flash",
 		RPD:  150,
 	}
@@ -411,11 +411,11 @@ func TestPlainScreenReaderMode(t *testing.T) {
 	cat := config.NewDefaultCatalog()
 
 	state := &stats.GatewayState{
-		Models:         make(map[string]*stats.ModelStats),
+		ProxyModels:    make(map[string]*stats.ModelStats),
 		CurrentProfile: "free",
 	}
 
-	state.Models["gemini-3.8-flash"] = &stats.ModelStats{
+	state.ProxyModels["gemini-3.8-flash"] = &stats.ModelStats{
 		Name: "gemini-3.8-flash",
 		RPM:  12,
 		TPM:  1100000,
@@ -435,7 +435,7 @@ func TestPlainScreenReaderMode(t *testing.T) {
 // TestLayoutRendersWithoutCrash verifies TUI string templates compile and render cleanly.
 func TestLayoutRendersWithoutCrash(t *testing.T) {
 	state := &stats.GatewayState{
-		Models:         make(map[string]*stats.ModelStats),
+		ProxyModels:    make(map[string]*stats.ModelStats),
 		CurrentProfile: "ai-course-uk",
 		StartTime:      time.Now().Add(-1 * time.Hour),
 	}
@@ -456,7 +456,7 @@ func TestLayoutRendersWithoutCrash(t *testing.T) {
 	}
 
 	// Active state with models
-	state.Models["gemini-3.8-flash"] = &stats.ModelStats{
+	state.ProxyModels["gemini-3.8-flash"] = &stats.ModelStats{
 		Name:         "gemini-3.8-flash",
 		LastSeen:     now,
 		TotalReqs:    1420,

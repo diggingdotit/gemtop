@@ -600,7 +600,7 @@ func runEventLoop(ctx context.Context, p eventLoopParams) {
 		default:
 			dashSnap := p.gatewayState.DashboardView(now)
 			hasQuotas := dashSnap.AntigravityQuotas.Available && len(dashSnap.AntigravityQuotas.Groups) > 0
-			if len(dashSnap.ProxyModels) == 0 && len(dashSnap.AntigravityModels) == 0 && len(dashSnap.Models) == 0 && !hasQuotas {
+			if len(dashSnap.ProxyModels) == 0 && len(dashSnap.AntigravityModels) == 0 && !hasQuotas {
 				output = tui.RenderEmptyState(dashSnap, p.catalog, p.port)
 			} else {
 				output = p.renderer.RenderActiveDashboard(dashSnap, vs, p.catalog, p.port, h, now)

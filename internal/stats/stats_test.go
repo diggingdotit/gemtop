@@ -18,7 +18,7 @@ import (
 
 func TestSlidingWindowAndChurn(t *testing.T) {
 	state := &GatewayState{
-		Models: make(map[string]*ModelStats),
+		ProxyModels: make(map[string]*ModelStats),
 	}
 
 	model := "gemini-3.8-flash"
@@ -32,7 +32,7 @@ func TestSlidingWindowAndChurn(t *testing.T) {
 
 	state.RecalculateWindows(now)
 
-	m := state.Models[model]
+	m := state.ProxyModels[model]
 	if m == nil {
 		t.Fatalf("expected model stats for %s", model)
 	}
@@ -97,14 +97,14 @@ func TestAtomicDiskSaveAndLoad(t *testing.T) {
 	loc := time.FixedZone("PST", -8*3600)
 
 	state := &GatewayState{
-		Models:   make(map[string]*ModelStats),
-		Total2xx: 42,
-		Total4xx: 2,
-		Total429: 1,
-		Total5xx: 0,
+		ProxyModels: make(map[string]*ModelStats),
+		Total2xx:    42,
+		Total4xx:    2,
+		Total429:    1,
+		Total5xx:    0,
 	}
 
-	state.Models["gemini-3.8-flash"] = &ModelStats{
+	state.ProxyModels["gemini-3.8-flash"] = &ModelStats{
 		Name:        "gemini-3.8-flash",
 		RPD:         120,
 		TotalReqs:   500,
@@ -127,14 +127,14 @@ func TestAtomicDiskSaveAndLoad(t *testing.T) {
 
 	// Create new state and load
 	loadedState := &GatewayState{
-		Models: make(map[string]*ModelStats),
+		ProxyModels: make(map[string]*ModelStats),
 	}
 	store.Load(loadedState)
 
 	if loadedState.Total2xx != 42 {
 		t.Errorf("expected Total2xx 42, got %d", loadedState.Total2xx)
 	}
-	m := loadedState.Models["gemini-3.8-flash"]
+	m := loadedState.ProxyModels["gemini-3.8-flash"]
 	if m == nil {
 		t.Fatalf("expected loaded model stats")
 	}
@@ -152,9 +152,9 @@ func TestPacificMidnightRollover(t *testing.T) {
 	stateFile := filepath.Join(tmpDir, "state.json")
 
 	state := &GatewayState{
-		Models: make(map[string]*ModelStats),
+		ProxyModels: make(map[string]*ModelStats),
 	}
-	state.Models["gemini-3.8-flash"] = &ModelStats{
+	state.ProxyModels["gemini-3.8-flash"] = &ModelStats{
 		Name: "gemini-3.8-flash",
 		RPD:  150,
 	}
@@ -163,8 +163,8 @@ func TestPacificMidnightRollover(t *testing.T) {
 	NewStateStore(stateFile, loc).CheckMidnightRollover(state, &lastDate)
 
 	state.mu.RLock()
-	if state.Models["gemini-3.8-flash"].RPD != 0 {
-		t.Errorf("expected RPD reset to 0 after rollover, got %d", state.Models["gemini-3.8-flash"].RPD)
+	if state.ProxyModels["gemini-3.8-flash"].RPD != 0 {
+		t.Errorf("expected RPD reset to 0 after rollover, got %d", state.ProxyModels["gemini-3.8-flash"].RPD)
 	}
 	state.mu.RUnlock()
 }
@@ -175,8 +175,8 @@ func TestStorageDurabilityWithSync(t *testing.T) {
 	loc := time.UTC
 
 	gState := &GatewayState{
-		Total2xx: 42,
-		Models:   make(map[string]*ModelStats),
+		Total2xx:    42,
+		ProxyModels: make(map[string]*ModelStats),
 	}
 	if err := NewStateStore(stateFilePath, loc).Save(gState); err != nil {
 		t.Fatalf("StateStore.Save failed: %v", err)
@@ -217,11 +217,11 @@ func TestLoadDiskStatePrunesPreviousDayModels(t *testing.T) {
 		t.Fatalf("failed to write stale state file: %v", err)
 	}
 
-	loaded := &GatewayState{Models: make(map[string]*ModelStats)}
+	loaded := &GatewayState{ProxyModels: make(map[string]*ModelStats)}
 	NewStateStore(stateFile, loc).Load(loaded)
 
-	if len(loaded.Models) != 0 {
-		t.Errorf("expected 0 models loaded from previous day's state, got %d (%v)", len(loaded.Models), loaded.Models)
+	if len(loaded.ProxyModels) != 0 {
+		t.Errorf("expected 0 models loaded from previous day's state, got %d (%v)", len(loaded.ProxyModels), loaded.ProxyModels)
 	}
 	if loaded.Total2xx != 0 || loaded.Total4xx != 0 {
 		t.Errorf("expected zeroed status counters from previous day's state, got 2xx=%d 4xx=%d", loaded.Total2xx, loaded.Total4xx)
@@ -258,13 +258,13 @@ func TestLoadDiskStateSkipsZeroRPDModelsSameDay(t *testing.T) {
 		t.Fatalf("failed to write same-day state file: %v", err)
 	}
 
-	loaded := &GatewayState{Models: make(map[string]*ModelStats)}
+	loaded := &GatewayState{ProxyModels: make(map[string]*ModelStats)}
 	NewStateStore(stateFile, loc).Load(loaded)
 
-	if _, exists := loaded.Models["gemini-2.0-flash"]; exists {
+	if _, exists := loaded.ProxyModels["gemini-2.0-flash"]; exists {
 		t.Errorf("expected zero-RPD ghost model gemini-2.0-flash to be skipped")
 	}
-	m, ok := loaded.Models["gemini-4-neon"]
+	m, ok := loaded.ProxyModels["gemini-4-neon"]
 	if !ok || m.RPD != 12 || m.TotalTokens != 24000 {
 		t.Errorf("expected active gemini-4-neon to be loaded with RPD=12, Tokens=24000, got %+v", m)
 	}
@@ -277,14 +277,14 @@ func TestGatewayStateReset(t *testing.T) {
 
 	clearedCallbackFired := false
 	state := &GatewayState{
-		Models:          make(map[string]*ModelStats),
+		ProxyModels:     make(map[string]*ModelStats),
 		Total2xx:        10,
 		Total4xx:        2,
 		Total429:        1,
 		Total5xx:        1,
 		LastClientError: "bad key",
 	}
-	state.Models["gemini-4-neon"] = &ModelStats{
+	state.ProxyModels["gemini-4-neon"] = &ModelStats{
 		Name:        "gemini-4-neon",
 		RPD:         10,
 		TotalReqs:   10,
@@ -300,8 +300,8 @@ func TestGatewayStateReset(t *testing.T) {
 	if !clearedCallbackFired {
 		t.Errorf("expected OnClear callback to be invoked on Reset")
 	}
-	if len(state.Models) != 0 {
-		t.Errorf("expected 0 models after Reset, got %d", len(state.Models))
+	if len(state.ProxyModels) != 0 {
+		t.Errorf("expected 0 models after Reset, got %d", len(state.ProxyModels))
 	}
 	if state.Total2xx != 0 || state.Total4xx != 0 || state.Total429 != 0 || state.Total5xx != 0 || state.LastClientError != "" {
 		t.Errorf("expected all gateway counters and errors cleared after Reset")
@@ -323,7 +323,7 @@ func TestGatewayStateReset(t *testing.T) {
 func TestGatewayStateSnapshot(t *testing.T) {
 	now := time.Now()
 	state := &GatewayState{
-		Models:         make(map[string]*ModelStats),
+		ProxyModels:    make(map[string]*ModelStats),
 		StartTime:      now.Add(-42 * time.Second),
 		CurrentProfile: "paid",
 	}
@@ -381,7 +381,7 @@ func TestRecordCompletionThinkingAndToolUseTokens(t *testing.T) {
 		TotalTokenCount:         500,
 	}, true, 0, "")
 
-	m := state.Models["gemini-5.2-pro-thinking"]
+	m := state.ProxyModels["gemini-5.2-pro-thinking"]
 	if m == nil {
 		t.Fatalf("expected gemini-5.2-pro-thinking to be recorded")
 	}
@@ -486,8 +486,8 @@ func TestLoadDiskStateBoundsNormalizationAndSanitization(t *testing.T) {
 	}
 	hugeState := NewGatewayState("paid", false, nil, 4)
 	NewStateStore(hugeFile, loc).Load(hugeState)
-	if len(hugeState.Models) != 0 {
-		t.Errorf("expected oversized state file to be ignored, got %d models", len(hugeState.Models))
+	if len(hugeState.ProxyModels) != 0 {
+		t.Errorf("expected oversized state file to be ignored, got %d models", len(hugeState.ProxyModels))
 	}
 
 	// 2. Sanitization, case normalization/merging, 64-model cardinality cap, and same-day deprecated flagging.
@@ -526,18 +526,18 @@ func TestLoadDiskStateBoundsNormalizationAndSanitization(t *testing.T) {
 	loaded := NewGatewayState("paid", false, nil, 4)
 	NewStateStore(normFile, loc).Load(loaded)
 
-	if len(loaded.Models) != maxTrackedModels {
-		t.Errorf("expected loaded models capped to %d, got %d", maxTrackedModels, len(loaded.Models))
+	if len(loaded.ProxyModels) != maxTrackedModels {
+		t.Errorf("expected loaded models capped to %d, got %d", maxTrackedModels, len(loaded.ProxyModels))
 	}
 	if loaded.Total2xx != 0 {
 		t.Errorf("expected negative Total2xx clamped to 0, got %d", loaded.Total2xx)
 	}
 	for _, invalid := range []string{"..", "-bad", "bad\x1b[31mmodel", "bad?[31mmodel"} {
-		if _, exists := loaded.Models[invalid]; exists {
+		if _, exists := loaded.ProxyModels[invalid]; exists {
 			t.Errorf("invalid/injected model key %q should have been rejected", invalid)
 		}
 	}
-	neon := loaded.Models["gemini-4-neon"]
+	neon := loaded.ProxyModels["gemini-4-neon"]
 	if neon == nil || neon.RPD != 12 || neon.TotalTokens != 1200 {
 		t.Errorf("expected merged gemini-4-neon (RPD=12, Tokens=1200), got %+v", neon)
 	}
@@ -607,22 +607,22 @@ func TestGatewayStateDeterministicClockAndDashboardView(t *testing.T) {
 	if view.Profile != "paid" || view.TargetHost != "proxy.internal:8443" || len(view.Sources) != 2 {
 		t.Fatalf("unexpected DashboardView metadata: %+v", view)
 	}
-	if len(view.Models) != 1 || view.Models[0].RPM != 1 || view.Models[0].TotalTokens != 150 {
-		t.Fatalf("unexpected DashboardView models: %+v", view.Models)
+	if len(view.ProxyModels) != 1 || view.ProxyModels[0].RPM != 1 || view.ProxyModels[0].TotalTokens != 150 {
+		t.Fatalf("unexpected DashboardView models: %+v", view.ProxyModels)
 	}
-	if !view.Models[0].LastSeen.Equal(now) {
-		t.Errorf("LastSeen = %v; want %v", view.Models[0].LastSeen, now)
+	if !view.ProxyModels[0].LastSeen.Equal(now) {
+		t.Errorf("LastSeen = %v; want %v", view.ProxyModels[0].LastSeen, now)
 	}
 
 	// Mutating the snapshot slice must not affect GatewayState internals.
 	view.Sources[0] = "MUTATED"
-	view.Models[0].History5m[0].Tokens = 999999
+	view.ProxyModels[0].History5m[0].Tokens = 999999
 	view2 := state.DashboardView(now)
 	if view2.Sources[0] != "Proxy" {
 		t.Errorf("DashboardView Sources not deep-copied: got %q", view2.Sources[0])
 	}
-	if view2.Models[0].History5m[0].Tokens != 150 {
-		t.Errorf("DashboardView History5m not deep-copied: got %d", view2.Models[0].History5m[0].Tokens)
+	if view2.ProxyModels[0].History5m[0].Tokens != 150 {
+		t.Errorf("DashboardView History5m not deep-copied: got %d", view2.ProxyModels[0].History5m[0].Tokens)
 	}
 
 	// Advance deterministic clock past 60s window and verify RPM/TPM decay to 0.
@@ -998,7 +998,7 @@ func TestCostSplit10mSpendFreeProfileAndPersistence(t *testing.T) {
 	}
 	restored := NewGatewayState("paid", false, nil, 4)
 	store.Load(restored)
-	rm := restored.Models["gemini-4-neon"]
+	rm := restored.ProxyModels["gemini-4-neon"]
 	if rm == nil || rm.ThoughtsTokens != 500_000 || rm.CachedTokens != 1_000_000 || rm.SpendUSD < 21.14 {
 		t.Fatalf("expected restored breakdown & SpendUSD, got %+v", rm)
 	}
@@ -1162,7 +1162,6 @@ func TestRefreshModelWindowsSingleSlice(t *testing.T) {
 		},
 	}
 	state.ProxyModels["test-model"] = m
-	state.Models["test-model"] = m
 
 	state.RecalculateWindows(now)
 	view := state.DashboardView(now)

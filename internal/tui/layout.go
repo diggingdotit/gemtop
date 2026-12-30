@@ -206,9 +206,6 @@ func resolveFrameLayout(snap stats.DashboardSnapshot, view ViewSnapshot, termHei
 
 	proxyModels := snap.ProxyModels
 	agyModels := snap.AntigravityModels
-	if len(proxyModels) == 0 && len(agyModels) == 0 && len(snap.Models) > 0 && !snap.AntigravityQuotas.Available {
-		proxyModels = snap.Models
-	}
 
 	visibleGroups := selectVisibleQuotaGroups(snap.AntigravityQuotas.Groups)
 	agyPoolLines := 0
