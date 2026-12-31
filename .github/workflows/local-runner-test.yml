@@ -1,0 +1,14 @@
+name: Test M4 Runner
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: self-hosted
+    steps:
+      - name: Verify Mac environment
+        run: |
+          echo "Success! Running on $(hostname)"
+          uname -m
+          sw_vers
