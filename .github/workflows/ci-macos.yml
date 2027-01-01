@@ -2,19 +2,10 @@ name: CI (macOS)
 
 on:
   push:
-    branches: [main]
+    branches: [main, development]
   pull_request:
     branches: [main, development]
   workflow_dispatch:
-    inputs:
-      runner:
-        description: "macOS runner image"
-        required: false
-        default: "macos-15"
-        type: choice
-        options:
-          - macos-15
-          - macos-26
 
 permissions:
   contents: read
@@ -25,10 +16,8 @@ concurrency:
 
 jobs:
   test:
-    # Pin macos-15 (supported until 2027-08-02) to stay off the congested
-    # macos-latest (macos-26-arm64) default pool; override via workflow_dispatch.
-    name: Test & Build (${{ inputs.runner || 'macos-15' }})
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    name: Test & Build (self-hosted M4)
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 25
 
     steps:
@@ -61,5 +50,6 @@ jobs:
 
       - name: Test Build Native Binary
         run: |
-          CGO_ENABLED=0 go build -ldflags="-s -w" -o gemtop ./cmd/gemtop
-          ./gemtop -v
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o /tmp/gemtop ./cmd/gemtop
+          /tmp/gemtop -v
+          rm -f /tmp/gemtop
