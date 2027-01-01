@@ -289,3 +289,43 @@ func TestUsagePollerTimeoutWithInheritedPipeGrandchild(t *testing.T) {
 		t.Fatalf("defaultUsageCommandRunner hung for %v (WaitDelay not enforcing bounded pipe close)", elapsed)
 	}
 }
+
+func TestParseUsageJSONFreeTierWeeklyOnly(t *testing.T) {
+	freePayload := `{
+		"status": "SUCCESS",
+		"command": {
+			"name": "usage",
+			"data": {
+				"groups": [
+					{
+						"name": "Gemini Models",
+						"buckets": [
+							{
+								"id": "gemini-weekly",
+								"name": "Weekly Limit Remaining",
+								"window": "weekly",
+								"remaining_fraction": 0.9646056,
+								"reset_time": "2027-01-08T23:40:52Z"
+							}
+						]
+					}
+				]
+			}
+		}
+	}`
+
+	groups, err := ParseUsageJSON([]byte(freePayload))
+	if err != nil {
+		t.Fatalf("ParseUsageJSON(freePayload) unexpected error: %v", err)
+	}
+	if len(groups) != 1 {
+		t.Fatalf("expected 1 group (Gemini Models), got %d: %+v", len(groups), groups)
+	}
+	g := groups[0]
+	if !g.FiveHour.Omitted {
+		t.Errorf("expected FiveHour.Omitted=true when 5h bucket is absent, got %+v", g.FiveHour)
+	}
+	if g.Weekly.Omitted || g.Weekly.RemainingPercent != 96 {
+		t.Errorf("expected Weekly.Omitted=false and RemainingPercent=96, got %+v", g.Weekly)
+	}
+}

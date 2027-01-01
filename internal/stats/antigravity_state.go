@@ -55,6 +55,9 @@ func EvaluateQuotaAlerts(quots AntigravityQuotaSnapshot, thr config.AntigravityW
 }
 
 func evalPoolWindowAlert(pool, groupName, window string, lim AntigravityPoolLimit, warnPct int) (AntigravityAlert, bool) {
+	if lim.Omitted {
+		return AntigravityAlert{}, false
+	}
 	rem := min(100, max(0, lim.RemainingPercent))
 	used := 100 - rem
 	critPct := config.CritThreshold(warnPct)
@@ -156,10 +159,12 @@ func cloneQuotaSnapshot(src AntigravityQuotaSnapshot) AntigravityQuotaSnapshot {
 				FiveHour: AntigravityPoolLimit{
 					RemainingPercent: fivePct,
 					ResetTime:        g.FiveHour.ResetTime,
+					Omitted:          g.FiveHour.Omitted,
 				},
 				Weekly: AntigravityPoolLimit{
 					RemainingPercent: wkPct,
 					ResetTime:        g.Weekly.ResetTime,
+					Omitted:          g.Weekly.Omitted,
 				},
 			}
 		}

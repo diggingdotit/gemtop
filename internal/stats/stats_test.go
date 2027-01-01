@@ -1394,3 +1394,33 @@ func TestAntigravityQuotaAlertEvaluationAndPersistence(t *testing.T) {
 		t.Errorf("post-rollover fired = %+v; want single claude warn", firedRollover)
 	}
 }
+
+func TestEvaluateQuotaAlertsSkipsOmittedWindows(t *testing.T) {
+	resetWk := time.Date(2027, 1, 8, 23, 40, 52, 0, time.UTC)
+	snap := AntigravityQuotaSnapshot{
+		Available: true,
+		Source:    "agy /usage",
+		Groups: []AntigravityQuotaGroup{
+			{
+				GroupName: "Gemini Models",
+				FiveHour:  AntigravityPoolLimit{RemainingPercent: 0, Omitted: true},
+				Weekly:    AntigravityPoolLimit{RemainingPercent: 96, ResetTime: resetWk},
+			},
+		},
+	}
+	thr := config.AntigravityWarnThresholds{
+		Gemini5hUsedPct: 80,
+		Claude5hUsedPct: 80,
+		WeeklyUsedPct:   80,
+	}
+	if alerts := EvaluateQuotaAlerts(snap, thr); len(alerts) != 0 {
+		t.Fatalf("expected 0 alerts when 5h window is omitted, got %+v", alerts)
+	}
+
+	// Weekly alert still fires if weekly crosses threshold while 5h is omitted.
+	snap.Groups[0].Weekly.RemainingPercent = 10 // 90% used -> CRIT
+	alerts := EvaluateQuotaAlerts(snap, thr)
+	if len(alerts) != 1 || alerts[0].Window != "7d" || alerts[0].Severity != "crit" {
+		t.Fatalf("expected single 7d crit alert, got %+v", alerts)
+	}
+}

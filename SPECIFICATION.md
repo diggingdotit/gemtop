@@ -126,6 +126,7 @@ type RequestSample struct {
 type AntigravityPoolLimit struct {
 	RemainingPercent int       `json:"remaining_percentage"`
 	ResetTime        time.Time `json:"reset_time,omitempty"`
+	Omitted          bool      `json:"omitted,omitempty"`
 }
 
 // AntigravityQuotaGroup captures official quota pools for a model family group.

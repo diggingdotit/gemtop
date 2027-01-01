@@ -362,12 +362,20 @@ func (r *Renderer) renderAntigravitySection(buf *strings.Builder, snap stats.Das
 			g := visibleGroups[i]
 			pool := stats.ClassifyQuotaPool(g.GroupName)
 			nameCell := PadRight(formatPoolGroupName(g.GroupName), 15)
-			fiveReset := PadRight("("+formatResetCountdown(g.FiveHour.ResetTime, now)+")", 7)
-			wkReset := formatResetCountdown(g.Weekly.ResetTime, now)
-			fiveCell := r.renderQuotaPoolCell(pool, "5h", g.FiveHour.RemainingPercent, snap.AntigravityAlerts)
-			wkCell := r.renderQuotaPoolCell(pool, "7d", g.Weekly.RemainingPercent, snap.AntigravityAlerts)
-			line := fmt.Sprintf(" %s 5h %s %s │ Wk %s (%s)",
-				nameCell, fiveCell, fiveReset, wkCell, wkReset)
+			fivePart := PadRight("-- (weekly-only)", 21)
+			if !g.FiveHour.Omitted {
+				fiveReset := PadRight("("+formatResetCountdown(g.FiveHour.ResetTime, now)+")", 7)
+				fiveCell := r.renderQuotaPoolCell(pool, "5h", g.FiveHour.RemainingPercent, snap.AntigravityAlerts)
+				fivePart = fmt.Sprintf("%s %s", fiveCell, fiveReset)
+			}
+			wkPart := "--"
+			if !g.Weekly.Omitted {
+				wkReset := formatResetCountdown(g.Weekly.ResetTime, now)
+				wkCell := r.renderQuotaPoolCell(pool, "7d", g.Weekly.RemainingPercent, snap.AntigravityAlerts)
+				wkPart = fmt.Sprintf("%s (%s)", wkCell, wkReset)
+			}
+			line := fmt.Sprintf(" %s 5h %s │ Wk %s",
+				nameCell, fivePart, wkPart)
 			writeLine(buf, TruncateVisible(line, BoxOuterWidth))
 		}
 	} else {

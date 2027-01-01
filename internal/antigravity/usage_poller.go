@@ -351,6 +351,7 @@ func ParseUsageJSON(raw []byte) ([]stats.AntigravityQuotaGroup, error) {
 				name = fmt.Sprintf("Pool %d", i+1)
 			}
 			var fiveHour, weekly stats.AntigravityPoolLimit
+			var hasFiveHour, hasWeekly bool
 			for _, b := range cg.Buckets {
 				pl := parsePoolLimit(&rawPoolLimit{
 					RemainingPercentage: b.RemainingPercentage,
@@ -366,10 +367,14 @@ func ParseUsageJSON(raw []byte) ([]stats.AntigravityQuotaGroup, error) {
 				switch {
 				case win == "5h" || win == "five_hour" || strings.Contains(id, "5h") || strings.Contains(bName, "five hour"):
 					fiveHour = pl
+					hasFiveHour = true
 				case win == "weekly" || win == "7d" || strings.Contains(id, "weekly") || strings.Contains(bName, "weekly"):
 					weekly = pl
+					hasWeekly = true
 				}
 			}
+			fiveHour.Omitted = !hasFiveHour
+			weekly.Omitted = !hasWeekly
 			groups = append(groups, stats.AntigravityQuotaGroup{
 				GroupName: name,
 				FiveHour:  fiveHour,
@@ -427,7 +432,7 @@ func ParseUsageJSON(raw []byte) ([]stats.AntigravityQuotaGroup, error) {
 
 func parsePoolLimit(raw *rawPoolLimit) stats.AntigravityPoolLimit {
 	if raw == nil {
-		return stats.AntigravityPoolLimit{}
+		return stats.AntigravityPoolLimit{Omitted: true}
 	}
 	var pct int
 	valPtr := raw.RemainingPercentage

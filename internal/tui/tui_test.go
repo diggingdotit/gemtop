@@ -1728,3 +1728,36 @@ func TestAntigravityThresholdAlertRenderingAndGeometry(t *testing.T) {
 		t.Errorf("expected markers and [CRIT] in monochrome output:\n%s", monoOut)
 	}
 }
+
+func TestRenderAntigravityFreeTierWeeklyOnly(t *testing.T) {
+	t0 := time.Date(2027, 1, 1, 23, 40, 0, 0, time.UTC)
+	cat := testCatalog()
+	state := stats.NewGatewayState("free", false, nil)
+	state.SetCatalog(cat)
+	state.SetSources([]string{"Proxy", "Antigravity"})
+	state.SetAntigravityQuotas(stats.AntigravityQuotaSnapshot{
+		Available: true,
+		Source:    "agy /usage",
+		UpdatedAt: t0,
+		Groups: []stats.AntigravityQuotaGroup{
+			{
+				GroupName: "Gemini Models",
+				FiveHour:  stats.AntigravityPoolLimit{Omitted: true},
+				Weekly:    stats.AntigravityPoolLimit{RemainingPercent: 96, ResetTime: t0.Add(6*24*time.Hour + 23*time.Hour)},
+			},
+		},
+	})
+
+	view := ViewSnapshot{SortBy: config.SortByTokens, Density: DensityCompact}
+	out := NewRenderer(false).RenderActiveDashboard(state.DashboardView(t0), view, cat, 8080, 24, t0)
+	assertGeometry(t, "agy_free_weekly_only", out, 24)
+	if !strings.Contains(out, "5h -- (weekly-only)") {
+		t.Errorf("expected '5h -- (weekly-only)' in Free-tier dashboard:\n%s", out)
+	}
+	if !strings.Contains(out, "96% (6d23h)") {
+		t.Errorf("expected '96%% (6d23h)' in Free-tier dashboard:\n%s", out)
+	}
+	if strings.Contains(out, "[CRIT]") || strings.Contains(out, "0%×") {
+		t.Errorf("expected no false 5h [CRIT] alert in Free-tier dashboard:\n%s", out)
+	}
+}

@@ -44,6 +44,7 @@ type hourlyKey struct {
 type AntigravityPoolLimit struct {
 	RemainingPercent int       `json:"remaining_percentage"`
 	ResetTime        time.Time `json:"reset_time,omitempty"`
+	Omitted          bool      `json:"omitted,omitempty"`
 }
 
 // AntigravityQuotaGroup captures 5-hour and weekly quota pool headroom for an official
