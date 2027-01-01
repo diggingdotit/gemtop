@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-emerald.svg)](LICENSE)
 
 > **Zero-install, real-time terminal capacity monitor, quota tracker, and local reverse proxy gateway for the Google Gemini API.**  
-> Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v1.20261230.1 specification.  
+> Built with 100% Go Standard Library (`CGO_ENABLED=0`, zero external dependencies). Fully compliant with v1.20270101.1 specification.  
 > **Repository:** [https://github.com/diggingdotit/gemtop](https://github.com/diggingdotit/gemtop)
 
 ## Contents
@@ -54,7 +54,7 @@ mise use -g github:diggingdotit/gemtop
 Standalone binaries (`darwin-arm64`, `darwin-amd64`, `linux-amd64`, `linux-arm64`) and SHA256 checksum manifests are published on [GitHub Releases](https://github.com/diggingdotit/gemtop/releases):
 
 ```bash
-VERSION="v1.20261230.1"
+VERSION="v1.20270101.1"
 PLATFORM="darwin-arm64" # Options: darwin-arm64, darwin-amd64, linux-amd64, linux-arm64
 
 # 1. Download binary and checksum manifest
@@ -265,7 +265,7 @@ Query live gateway state directly from shell scripts, `tmux`, SketchyBar, or loc
 ```bash
 # Lightweight readiness probe
 curl -s http://localhost:8080/__gemtop/health
-# {"status":"ok","version":"1.20261230.1","port":8080,"uptime_seconds":142}
+# {"status":"ok","version":"1.20270101.1","port":8080,"uptime_seconds":142}
 
 # Live JSON snapshot (cost velocity, 10m spend guard, model RPM/TPM, and official agy /usage pools)
 curl -s http://localhost:8080/__gemtop/status | jq '{spend_usd: .estimated_cost_usd, spend_10m: .spend_10m_usd, agy: .antigravity_quotas.groups}'

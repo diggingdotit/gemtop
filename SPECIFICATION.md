@@ -1,4 +1,4 @@
-# gemtop — Specification v1.20261230.1 (POSIX Unix, Cost & Runway Telemetry, Official `agy /usage` Quotas & Version-Agnostic Model Lifecycle)
+# gemtop — Specification v1.20270101.1 (POSIX Unix, Cost & Runway Telemetry, Official `agy /usage` Quotas & Version-Agnostic Model Lifecycle)
 
 A zero-install, real-time terminal capacity monitor, local gateway, and quota governance proxy for the Google Gemini API.
 
@@ -448,14 +448,14 @@ type AppConfig struct {
 * **`GET /__gemtop/health`** response schema:
 
   ```json
-  { "status": "ok", "version": "1.20261230.1", "port": 8080, "uptime_seconds": 142 }
+  { "status": "ok", "version": "1.20270101.1", "port": 8080, "uptime_seconds": 142 }
   ```
 
 * **`GET /__gemtop/status`** response schema (`stats.StatusSnapshot`):
 
   ```json
   {
-    "version": "1.20261230.1",
+    "version": "1.20270101.1",
     "port": 8080,
     "profile": "paid",
     "sources": ["Proxy", "Antigravity"],
@@ -588,4 +588,4 @@ type AppConfig struct {
 * [x] **Go 1.22 Proxy Modernization:** Modern `ProxyRequest.Rewrite` reverse proxy architecture.
 * [x] **Modular Test Suite:** 1-to-1 domain unit test suites, multi-package integration suite (`tests/integration_test.go`), and compiled-binary E2E suite (`tests/e2e_test.go`).
 * [x] **Standard Go Project Layout:** Segregated into `cmd/`, `internal/`, and `tests/`.
-* [x] **Go-Safe CalVer:** Unified `v1.20261230.1` (`v1.YYYYMMDD.N`, 1-indexed) across binary, CLI flags (`-v`, `--version`), and documentation.
+* [x] **Go-Safe CalVer:** Unified `v1.20270101.1` (`v1.YYYYMMDD.N`, 1-indexed) across binary, CLI flags (`-v`, `--version`), and documentation.
