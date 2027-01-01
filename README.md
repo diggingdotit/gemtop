@@ -295,6 +295,11 @@ Passing `-u ~/.gemtop-usage.jsonl` appends one compact, `0600` owner-only JSONL 
   "watch_antigravity": true,
   "antigravity_usage_poll_seconds": 15,
   "antigravity_week_start": "Thu 14:00 UTC",
+  "antigravity_warn_thresholds": {
+    "gemini_5h_used_pct": 80,
+    "claude_5h_used_pct": 70,
+    "weekly_used_pct": 85
+  },
   "allowed_hosts": ["localhost", "127.0.0.1", "::1"],
   "pricing": {
     "gemini-4-neon": { "input_per_1m": 3.0, "cached_input_per_1m": 0.15, "output_per_1m": 15.0 }

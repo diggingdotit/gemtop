@@ -12,21 +12,22 @@ import (
 
 // DiskState defines the JSON schema for atomic state persistence in ~/.gemtop-state.json.
 type DiskState struct {
-	Date              string             `json:"date"` // YYYY-MM-DD in Pacific Time (AI Studio daily RPD reset).
-	RPDCounts         map[string]int     `json:"rpdCounts"`
-	TotalReqs         map[string]int     `json:"totalReqs"`
-	Tokens            map[string]int     `json:"tokens"`
-	PromptTokens      map[string]int     `json:"promptTokens,omitempty"`
-	OutputTokens      map[string]int     `json:"outputTokens,omitempty"`
-	ThoughtsTokens    map[string]int     `json:"thoughtsTokens,omitempty"`
-	CachedTokens      map[string]int     `json:"cachedTokens,omitempty"`
-	SpendUSD          map[string]float64 `json:"spendUsd,omitempty"`
-	SavedUSD          map[string]float64 `json:"savedUsd,omitempty"`
-	Total2xx          int                `json:"total2xx"`
-	Total4xx          int                `json:"total4xx"`
-	Total429          int                `json:"total429"`
-	Total5xx          int                `json:"total5xx"`
-	AntigravityHourly []HourlyBucket     `json:"antigravity_hourly,omitempty"`
+	Date              string                   `json:"date"` // YYYY-MM-DD in Pacific Time (AI Studio daily RPD reset).
+	RPDCounts         map[string]int           `json:"rpdCounts"`
+	TotalReqs         map[string]int           `json:"totalReqs"`
+	Tokens            map[string]int           `json:"tokens"`
+	PromptTokens      map[string]int           `json:"promptTokens,omitempty"`
+	OutputTokens      map[string]int           `json:"outputTokens,omitempty"`
+	ThoughtsTokens    map[string]int           `json:"thoughtsTokens,omitempty"`
+	CachedTokens      map[string]int           `json:"cachedTokens,omitempty"`
+	SpendUSD          map[string]float64       `json:"spendUsd,omitempty"`
+	SavedUSD          map[string]float64       `json:"savedUsd,omitempty"`
+	Total2xx          int                      `json:"total2xx"`
+	Total4xx          int                      `json:"total4xx"`
+	Total429          int                      `json:"total429"`
+	Total5xx          int                      `json:"total5xx"`
+	AntigravityHourly []HourlyBucket           `json:"antigravity_hourly,omitempty"`
+	AntigravityAlerts []AntigravityAlertRecord `json:"antigravity_alerts,omitempty"`
 }
 
 // StateStore manages atomic 0600 disk persistence and Pacific midnight rollover for GatewayState.
@@ -138,6 +139,25 @@ func (st *StateStore) Save(state *GatewayState) error {
 		}
 		disk.AntigravityHourly = buckets
 	}
+	if len(state.antigravityAlerted) > 0 {
+		alerts := make([]AntigravityAlertRecord, 0, len(state.antigravityAlerted))
+		for _, rec := range state.antigravityAlerted {
+			if !rec.ResetTime.IsZero() && !now.Before(rec.ResetTime) {
+				continue
+			}
+			alerts = append(alerts, rec)
+		}
+		sort.Slice(alerts, func(i, j int) bool {
+			if alerts[i].Pool != alerts[j].Pool {
+				return alerts[i].Pool < alerts[j].Pool
+			}
+			if alerts[i].Window != alerts[j].Window {
+				return alerts[i].Window < alerts[j].Window
+			}
+			return alerts[i].ResetTime.Before(alerts[j].ResetTime)
+		})
+		disk.AntigravityAlerts = alerts
+	}
 	state.mu.RUnlock()
 
 	data, err := json.MarshalIndent(disk, "", "  ")
@@ -208,6 +228,32 @@ func (st *StateStore) Load(state *GatewayState) {
 			b.Output += max(0, raw.Output)
 			b.Thoughts += max(0, raw.Thoughts)
 			b.Cached += max(0, raw.Cached)
+		}
+		state.mu.Unlock()
+	}
+
+	// Restore edge-triggered Antigravity alert records independently of Pacific midnight rollover.
+	if len(disk.AntigravityAlerts) > 0 {
+		state.mu.Lock()
+		if state.antigravityAlerted == nil {
+			state.antigravityAlerted = make(map[alertWindowKey]AntigravityAlertRecord)
+		}
+		for _, raw := range disk.AntigravityAlerts {
+			if !raw.ResetTime.IsZero() && !now.Before(raw.ResetTime) {
+				continue
+			}
+			if raw.Pool == "" || (raw.Window != "5h" && raw.Window != "7d") || (raw.Severity != "warn" && raw.Severity != "crit") {
+				continue
+			}
+			if terminal.SanitizeTerminalString(raw.Pool) != raw.Pool {
+				continue
+			}
+			key := alertWindowKey{
+				pool:      raw.Pool,
+				window:    raw.Window,
+				resetUnix: raw.ResetTime.UTC().Unix(),
+			}
+			state.antigravityAlerted[key] = raw
 		}
 		state.mu.Unlock()
 	}

@@ -1,11 +1,85 @@
 package stats
 
 import (
+	"strings"
 	"time"
 
 	"gemtop/internal/config"
 	"gemtop/internal/terminal"
 )
+
+type alertWindowKey struct {
+	pool      string
+	window    string
+	resetUnix int64
+}
+
+// ClassifyQuotaPool maps an official `agy /usage` group name to "gemini", "claude", or "other".
+func ClassifyQuotaPool(groupName string) string {
+	lower := strings.ToLower(strings.TrimSpace(groupName))
+	switch {
+	case strings.Contains(lower, "gemini"):
+		return "gemini"
+	case strings.Contains(lower, "claude"):
+		return "claude"
+	default:
+		return "other"
+	}
+}
+
+// EvaluateQuotaAlerts evaluates an AntigravityQuotaSnapshot against configured warn thresholds
+// and automatic critical escalation (>= 90% used, or >= 95% when warn >= 90).
+func EvaluateQuotaAlerts(quots AntigravityQuotaSnapshot, thr config.AntigravityWarnThresholds) []AntigravityAlert {
+	if !quots.Available || len(quots.Groups) == 0 {
+		return nil
+	}
+	norm := thr.Normalize()
+	var alerts []AntigravityAlert
+	for _, g := range quots.Groups {
+		pool := ClassifyQuotaPool(g.GroupName)
+		warn5h := 0
+		switch pool {
+		case "gemini":
+			warn5h = norm.Gemini5hUsedPct
+		case "claude":
+			warn5h = norm.Claude5hUsedPct
+		}
+		if a, ok := evalPoolWindowAlert(pool, g.GroupName, "5h", g.FiveHour, warn5h); ok {
+			alerts = append(alerts, a)
+		}
+		if a, ok := evalPoolWindowAlert(pool, g.GroupName, "7d", g.Weekly, norm.WeeklyUsedPct); ok {
+			alerts = append(alerts, a)
+		}
+	}
+	return alerts
+}
+
+func evalPoolWindowAlert(pool, groupName, window string, lim AntigravityPoolLimit, warnPct int) (AntigravityAlert, bool) {
+	rem := min(100, max(0, lim.RemainingPercent))
+	used := 100 - rem
+	critPct := config.CritThreshold(warnPct)
+	var severity string
+	var threshold int
+	switch {
+	case used >= critPct:
+		severity = "crit"
+		threshold = critPct
+	case warnPct > 0 && used >= warnPct:
+		severity = "warn"
+		threshold = warnPct
+	default:
+		return AntigravityAlert{}, false
+	}
+	return AntigravityAlert{
+		Pool:        pool,
+		GroupName:   terminal.SanitizeTerminalString(groupName),
+		Window:      window,
+		Severity:    severity,
+		UsedPercent: used,
+		Threshold:   threshold,
+		ResetTime:   lim.ResetTime,
+	}, true
+}
 
 func (s *GatewayState) pruneAntigravityBucketsLocked(now time.Time) {
 	cutoff7d := now.Add(-7 * 24 * time.Hour)
@@ -93,12 +167,80 @@ func cloneQuotaSnapshot(src AntigravityQuotaSnapshot) AntigravityQuotaSnapshot {
 	return cp
 }
 
+// SetAntigravityThresholds configures Antigravity quota warning thresholds and
+// records any newly triggered edge alerts against the current quota snapshot.
+func (s *GatewayState) SetAntigravityThresholds(thr config.AntigravityWarnThresholds) {
+	norm := thr.Normalize()
+	s.mu.Lock()
+	s.antigravityThresholds = norm
+	now := s.nowLocked()
+	s.recordAlertEdgesLocked(EvaluateQuotaAlerts(s.antigravityQuotas, norm), now)
+	s.mu.Unlock()
+}
+
 // SetAntigravityQuotas safely stores a sanitized copy of the latest `agy /usage` quota snapshot.
 func (s *GatewayState) SetAntigravityQuotas(snap AntigravityQuotaSnapshot) {
+	_ = s.SetAntigravityQuotasWithEvents(snap)
+}
+
+// SetAntigravityQuotasWithEvents stores a sanitized copy of snap, updates edge-triggered
+// alert deduplication state, and returns any newly triggered or escalated alerts.
+func (s *GatewayState) SetAntigravityQuotasWithEvents(snap AntigravityQuotaSnapshot) []AntigravityAlert {
 	clean := cloneQuotaSnapshot(snap)
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.antigravityQuotas = clean
-	s.mu.Unlock()
+	now := s.nowLocked()
+	return s.recordAlertEdgesLocked(EvaluateQuotaAlerts(clean, s.antigravityThresholds), now)
+}
+
+func severityRank(sev string) int {
+	switch sev {
+	case "crit":
+		return 2
+	case "warn":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func (s *GatewayState) pruneExpiredAlertsLocked(now time.Time) {
+	for k, rec := range s.antigravityAlerted {
+		if !rec.ResetTime.IsZero() && !now.Before(rec.ResetTime) {
+			delete(s.antigravityAlerted, k)
+		}
+	}
+}
+
+func (s *GatewayState) recordAlertEdgesLocked(alerts []AntigravityAlert, now time.Time) []AntigravityAlert {
+	if s.antigravityAlerted == nil {
+		s.antigravityAlerted = make(map[alertWindowKey]AntigravityAlertRecord)
+	}
+	s.pruneExpiredAlertsLocked(now)
+	if len(alerts) == 0 {
+		return nil
+	}
+	var fired []AntigravityAlert
+	for _, a := range alerts {
+		key := alertWindowKey{
+			pool:      a.Pool,
+			window:    a.Window,
+			resetUnix: a.ResetTime.UTC().Unix(),
+		}
+		prev, exists := s.antigravityAlerted[key]
+		if !exists || severityRank(a.Severity) > severityRank(prev.Severity) {
+			s.antigravityAlerted[key] = AntigravityAlertRecord{
+				Pool:      a.Pool,
+				Window:    a.Window,
+				Severity:  a.Severity,
+				ResetTime: a.ResetTime,
+				AlertedAt: now.UTC(),
+			}
+			fired = append(fired, a)
+		}
+	}
+	return fired
 }
 
 // SetAntigravityAnchor configures the optional timezone-aware weekly reset boundary

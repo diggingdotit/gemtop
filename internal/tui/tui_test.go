@@ -1674,3 +1674,57 @@ func TestAntigravityHonest5hAnd7dColumns(t *testing.T) {
 		t.Errorf("expected idle >5h Antigravity header to show '5h burn: 0/m (0t)', got:\n%s", idleOut)
 	}
 }
+
+func TestAntigravityThresholdAlertRenderingAndGeometry(t *testing.T) {
+	cat := config.NewDefaultCatalog()
+	t0 := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+
+	state := stats.NewGatewayState("paid", false, nil)
+	state.SetCatalog(cat)
+	state.SetClock(func() time.Time { return t0 })
+	state.SetSources([]string{"Proxy", "Antigravity"})
+	state.SetAntigravityThresholds(config.AntigravityWarnThresholds{
+		Gemini5hUsedPct: 80,
+		Claude5hUsedPct: 70,
+		WeeklyUsedPct:   85,
+	})
+	state.SetAntigravityQuotas(stats.AntigravityQuotaSnapshot{
+		Available: true,
+		Source:    "agy /usage",
+		UpdatedAt: t0,
+		Groups: []stats.AntigravityQuotaGroup{
+			{
+				GroupName: "Gemini Models",
+				FiveHour:  stats.AntigravityPoolLimit{RemainingPercent: 18, ResetTime: t0.Add(2 * time.Hour)}, // 82% used -> WARN
+				Weekly:    stats.AntigravityPoolLimit{RemainingPercent: 50, ResetTime: t0.Add(48 * time.Hour)},
+			},
+			{
+				GroupName: "Claude and GPT models",
+				FiveHour:  stats.AntigravityPoolLimit{RemainingPercent: 5, ResetTime: t0.Add(90 * time.Minute)}, // 95% used -> CRIT
+				Weekly:    stats.AntigravityPoolLimit{RemainingPercent: 40, ResetTime: t0.Add(48 * time.Hour)},
+			},
+		},
+	})
+
+	view := ViewSnapshot{SortBy: config.SortByTokens, Density: DensityCompact}
+
+	// Color enabled: ANSI codes + WCAG markers + banner + strict 76-col / 24-line geometry.
+	colorOut := NewRenderer(true).RenderActiveDashboard(state.DashboardView(t0), view, cat, 8080, 24, t0)
+	assertGeometry(t, "agy_alerts_color", colorOut, 24)
+	if !strings.Contains(colorOut, "18%!") || !strings.Contains(colorOut, "5%×") {
+		t.Errorf("expected inline WCAG markers '18%%!' and '5%%×' in color output:\n%s", colorOut)
+	}
+	if !strings.Contains(colorOut, "[CRIT]") {
+		t.Errorf("expected '[CRIT]' banner in color output:\n%s", colorOut)
+	}
+
+	// Monochrome (--no-color): zero ANSI escapes, markers and [CRIT] preserved.
+	monoOut := NewRenderer(false).RenderActiveDashboard(state.DashboardView(t0), view, cat, 8080, 24, t0)
+	assertGeometry(t, "agy_alerts_mono", monoOut, 24)
+	if strings.Contains(monoOut, "\033[") {
+		t.Errorf("expected zero ANSI escapes in monochrome output")
+	}
+	if !strings.Contains(monoOut, "18%!") || !strings.Contains(monoOut, "5%×") || !strings.Contains(monoOut, "[CRIT]") {
+		t.Errorf("expected markers and [CRIT] in monochrome output:\n%s", monoOut)
+	}
+}

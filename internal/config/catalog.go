@@ -110,6 +110,16 @@ func mergeUserConfig(cfg *AppConfig, userCfg AppConfig) {
 		v := *userCfg.AntigravityUsagePollSeconds
 		cfg.AntigravityUsagePollSeconds = &v
 	}
+	normThr := userCfg.AntigravityWarnThresholds.Normalize()
+	if normThr.Gemini5hUsedPct > 0 {
+		cfg.AntigravityWarnThresholds.Gemini5hUsedPct = normThr.Gemini5hUsedPct
+	}
+	if normThr.Claude5hUsedPct > 0 {
+		cfg.AntigravityWarnThresholds.Claude5hUsedPct = normThr.Claude5hUsedPct
+	}
+	if normThr.WeeklyUsedPct > 0 {
+		cfg.AntigravityWarnThresholds.WeeklyUsedPct = normThr.WeeklyUsedPct
+	}
 	if len(userCfg.Pricing) > 0 {
 		if cfg.Pricing == nil {
 			cfg.Pricing = make(map[string]ModelPricing)

@@ -214,8 +214,9 @@ type DiskState struct {
 	Total2xx          int                     `json:"total2xx"`
 	Total4xx          int                     `json:"total4xx"`
 	Total429          int                     `json:"total429"`
-	Total5xx          int                     `json:"total5xx"`
-	AntigravityHourly []HourlyBucket          `json:"antigravity_hourly,omitempty"`
+	Total5xx          int                      `json:"total5xx"`
+	AntigravityHourly []HourlyBucket           `json:"antigravity_hourly,omitempty"`
+	AntigravityAlerts []AntigravityAlertRecord `json:"antigravity_alerts,omitempty"`
 }
 
 // ModelSnapshot represents a JSON-serializable telemetry snapshot for a single model.
@@ -276,6 +277,7 @@ type StatusSnapshot struct {
 	Models               map[string]ModelSnapshot  `json:"models"`
 	SourcesBreakdown     map[string]SourceSummary  `json:"sources_breakdown,omitempty"`
 	AntigravityQuotas    *AntigravityQuotaSnapshot `json:"antigravity_quotas,omitempty"`
+	AntigravityAlerts    []AntigravityAlert        `json:"antigravity_alerts,omitempty"`
 	HasDeprecatedModels  bool                      `json:"has_deprecated_models,omitempty"`
 	DeprecatedModels     []string                  `json:"deprecated_models,omitempty"`
 	AntigravityAnchored  bool                      `json:"antigravity_anchored,omitempty"`
@@ -323,8 +325,9 @@ type AppConfig struct {
 	DefaultSortBy               string                  `json:"default_sort_by,omitempty"`
 	TimeoutSeconds              int                     `json:"timeout_seconds,omitempty"`
 	WatchAntigravity            *bool                   `json:"watch_antigravity,omitempty"`
-	AntigravityWeekStart        string                  `json:"antigravity_week_start,omitempty"`
-	AntigravityUsagePollSeconds *int                    `json:"antigravity_usage_poll_seconds,omitempty"`
+	AntigravityWeekStart        string                    `json:"antigravity_week_start,omitempty"`
+	AntigravityUsagePollSeconds *int                      `json:"antigravity_usage_poll_seconds,omitempty"`
+	AntigravityWarnThresholds   AntigravityWarnThresholds `json:"antigravity_warn_thresholds,omitempty"`
 	UsageLog                    string                  `json:"usage_log,omitempty"`
 	Spend10mWarnUSD             float64                 `json:"spend_10m_warn_usd,omitempty"`
 	AllowedHosts                []string                `json:"allowed_hosts,omitempty"`

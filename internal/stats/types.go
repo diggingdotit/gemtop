@@ -64,6 +64,28 @@ type AntigravityQuotaSnapshot struct {
 	Groups    []AntigravityQuotaGroup `json:"groups,omitempty"`
 }
 
+// AntigravityAlert represents an active threshold warning or critical escalation
+// for an Antigravity quota pool window.
+type AntigravityAlert struct {
+	Pool        string    `json:"pool"`
+	GroupName   string    `json:"group_name"`
+	Window      string    `json:"window"`
+	Severity    string    `json:"severity"`
+	UsedPercent int       `json:"used_percent"`
+	Threshold   int       `json:"threshold"`
+	ResetTime   time.Time `json:"reset_time,omitempty"`
+}
+
+// AntigravityAlertRecord persists edge-triggered alert state per (pool, window, reset_time)
+// in ~/.gemtop-state.json so alerts fire once per reset window across restarts.
+type AntigravityAlertRecord struct {
+	Pool      string    `json:"pool"`
+	Window    string    `json:"window"`
+	Severity  string    `json:"severity"`
+	ResetTime time.Time `json:"reset_time,omitempty"`
+	AlertedAt time.Time `json:"alerted_at"`
+}
+
 // UsageMetadata represents trailing token usage metadata returned by the Gemini API.
 type UsageMetadata struct {
 	PromptTokenCount        int `json:"promptTokenCount"`
@@ -178,6 +200,7 @@ type DashboardSnapshot struct {
 	ProxyModels          []ModelView
 	AntigravityModels    []ModelView
 	AntigravityQuotas    AntigravityQuotaSnapshot
+	AntigravityAlerts    []AntigravityAlert
 	AntigravityAnchored  bool
 	AntigravityNextReset time.Time
 	Antigravity5hRolloff time.Time
@@ -266,6 +289,7 @@ type StatusSnapshot struct {
 	Models               map[string]ModelSnapshot  `json:"models"`
 	SourcesBreakdown     map[string]SourceSummary  `json:"sources_breakdown,omitempty"`
 	AntigravityQuotas    *AntigravityQuotaSnapshot `json:"antigravity_quotas,omitempty"`
+	AntigravityAlerts    []AntigravityAlert        `json:"antigravity_alerts,omitempty"`
 	HasDeprecatedModels  bool                      `json:"has_deprecated_models,omitempty"`
 	DeprecatedModels     []string                  `json:"deprecated_models,omitempty"`
 	AntigravityAnchored  bool                      `json:"antigravity_anchored,omitempty"`

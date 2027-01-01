@@ -382,6 +382,7 @@ func run(parentCtx context.Context, args []string, stdin io.Reader, stdout, stde
 	if cfg.Spend10mWarnUSD > 0 {
 		gatewayState.SetSpend10mWarnUSD(cfg.Spend10mWarnUSD)
 	}
+	gatewayState.SetAntigravityThresholds(cfg.AntigravityWarnThresholds)
 
 	if cfg.AntigravityWeekStart != "" {
 		anchor, anchorErr := config.ParseAntigravityWeekStart(cfg.AntigravityWeekStart)

@@ -72,23 +72,60 @@ type Profile struct {
 	Models      map[string]ModelLimits `json:"models"`
 }
 
+// AntigravityWarnThresholds configures used-percentage warning thresholds (1..100; 0 disables)
+// for Antigravity 5-hour and weekly quota pools.
+type AntigravityWarnThresholds struct {
+	Gemini5hUsedPct int `json:"gemini_5h_used_pct,omitempty"`
+	Claude5hUsedPct int `json:"claude_5h_used_pct,omitempty"`
+	WeeklyUsedPct   int `json:"weekly_used_pct,omitempty"`
+}
+
+// Normalize clamps each threshold to [0, 100] (0 disables that warning).
+func (t AntigravityWarnThresholds) Normalize() AntigravityWarnThresholds {
+	return AntigravityWarnThresholds{
+		Gemini5hUsedPct: clampPct(t.Gemini5hUsedPct),
+		Claude5hUsedPct: clampPct(t.Claude5hUsedPct),
+		WeeklyUsedPct:   clampPct(t.WeeklyUsedPct),
+	}
+}
+
+// CritThreshold returns the automatic critical escalation threshold (>= 90% used,
+// or >= 95% used when warnPct >= 90).
+func CritThreshold(warnPct int) int {
+	if warnPct >= 90 {
+		return 95
+	}
+	return 90
+}
+
+func clampPct(v int) int {
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
+}
+
 // AppConfig represents unified configuration for gemtop.
 type AppConfig struct {
-	Port                        int                     `json:"port,omitempty"`
-	Target                      string                  `json:"target,omitempty"`
-	APIKey                      string                  `json:"api_key,omitempty"`
-	RefreshIntervalMS           int                     `json:"refresh_interval_ms,omitempty"`
-	DefaultProfile              string                  `json:"default_profile,omitempty"`
-	DefaultSortBy               string                  `json:"default_sort_by,omitempty"`
-	TimeoutSeconds              int                     `json:"timeout_seconds,omitempty"`
-	WatchAntigravity            *bool                   `json:"watch_antigravity,omitempty"`
-	AntigravityWeekStart        string                  `json:"antigravity_week_start,omitempty"`
-	AntigravityUsagePollSeconds *int                    `json:"antigravity_usage_poll_seconds,omitempty"`
-	UsageLog                    string                  `json:"usage_log,omitempty"`
-	Spend10mWarnUSD             float64                 `json:"spend_10m_warn_usd,omitempty"`
-	AllowedHosts                []string                `json:"allowed_hosts,omitempty"`
-	Pricing                     map[string]ModelPricing `json:"pricing,omitempty"`
-	Profiles                    map[string]Profile      `json:"profiles,omitempty"`
+	Port                        int                       `json:"port,omitempty"`
+	Target                      string                    `json:"target,omitempty"`
+	APIKey                      string                    `json:"api_key,omitempty"`
+	RefreshIntervalMS           int                       `json:"refresh_interval_ms,omitempty"`
+	DefaultProfile              string                    `json:"default_profile,omitempty"`
+	DefaultSortBy               string                    `json:"default_sort_by,omitempty"`
+	TimeoutSeconds              int                       `json:"timeout_seconds,omitempty"`
+	WatchAntigravity            *bool                     `json:"watch_antigravity,omitempty"`
+	AntigravityWeekStart        string                    `json:"antigravity_week_start,omitempty"`
+	AntigravityUsagePollSeconds *int                      `json:"antigravity_usage_poll_seconds,omitempty"`
+	AntigravityWarnThresholds   AntigravityWarnThresholds `json:"antigravity_warn_thresholds,omitempty"`
+	UsageLog                    string                    `json:"usage_log,omitempty"`
+	Spend10mWarnUSD             float64                   `json:"spend_10m_warn_usd,omitempty"`
+	AllowedHosts                []string                  `json:"allowed_hosts,omitempty"`
+	Pricing                     map[string]ModelPricing   `json:"pricing,omitempty"`
+	Profiles                    map[string]Profile        `json:"profiles,omitempty"`
 }
 
 // ShouldWatchAntigravity reports whether passive Antigravity transcript watching is enabled

@@ -37,16 +37,18 @@ type GatewayState struct {
 	OnUsageLog             func(entry UsageLogEntry)
 	OnClear                func()
 
-	nowFn              func() time.Time
-	catalog            PricingAndDeprecationCatalog
-	antigravityBuckets map[hourlyKey]*HourlyBucket
-	antigravityAnchor  config.WeeklyAnchor
-	antigravityQuotas  AntigravityQuotaSnapshot
-	configDeprecated   []string
-	configCaptured     bool
-	liveDeprecated     map[string]bool
-	configWarning      string
-	spend10mWarnUSD    float64
+	nowFn                 func() time.Time
+	catalog               PricingAndDeprecationCatalog
+	antigravityBuckets    map[hourlyKey]*HourlyBucket
+	antigravityAnchor     config.WeeklyAnchor
+	antigravityQuotas     AntigravityQuotaSnapshot
+	antigravityThresholds config.AntigravityWarnThresholds
+	antigravityAlerted    map[alertWindowKey]AntigravityAlertRecord
+	configDeprecated      []string
+	configCaptured        bool
+	liveDeprecated        map[string]bool
+	configWarning         string
+	spend10mWarnUSD       float64
 }
 
 // NewGatewayState instantiates a fresh GatewayState instance.
@@ -61,6 +63,7 @@ func NewGatewayState(profile string, driftDetected bool, driftLegacyModels []str
 		ProxyModels:         make(map[string]*ModelStats),
 		AntigravityModels:   make(map[string]*ModelStats),
 		antigravityBuckets:  make(map[hourlyKey]*HourlyBucket),
+		antigravityAlerted:  make(map[alertWindowKey]AntigravityAlertRecord),
 		StartTime:           time.Now(),
 		CurrentProfile:      profile,
 		Sources:             []string{"Proxy"},
@@ -491,6 +494,7 @@ func (s *GatewayState) DashboardView(now time.Time) DashboardSnapshot {
 		ProxyModels:          proxyModels,
 		AntigravityModels:    agyModels,
 		AntigravityQuotas:    cloneQuotaSnapshot(s.antigravityQuotas),
+		AntigravityAlerts:    EvaluateQuotaAlerts(s.antigravityQuotas, s.antigravityThresholds),
 		AntigravityAnchored:  anchored,
 		AntigravityNextReset: nextReset,
 		Antigravity5hRolloff: rolloff5h,
@@ -646,6 +650,7 @@ func (s *GatewayState) Snapshot(now time.Time, version string, port int) StatusS
 	if s.antigravityQuotas.Available || s.antigravityQuotas.Reason != "" || !s.antigravityQuotas.UpdatedAt.IsZero() {
 		qCopy := cloneQuotaSnapshot(s.antigravityQuotas)
 		snap.AntigravityQuotas = &qCopy
+		snap.AntigravityAlerts = EvaluateQuotaAlerts(qCopy, s.antigravityThresholds)
 	}
 
 	if len(s.ProxyModels) > 0 || len(s.AntigravityModels) > 0 || len(s.antigravityBuckets) > 0 {

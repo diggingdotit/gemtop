@@ -1696,3 +1696,37 @@ func TestLoadCustomProfilesAndApplyOverrideReturnErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestAntigravityWarnThresholdsMergeAndClamp(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "gemtop.json")
+	raw := `{
+  "antigravity_warn_thresholds": {
+    "gemini_5h_used_pct": 120,
+    "claude_5h_used_pct": 70,
+    "weekly_used_pct": -5
+  }
+}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cat, err := LoadCatalog(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadCatalog: %v", err)
+	}
+	thr := cat.AppConfig().AntigravityWarnThresholds
+	if thr.Gemini5hUsedPct != 100 {
+		t.Errorf("Gemini5hUsedPct = %d; want 100 (clamped)", thr.Gemini5hUsedPct)
+	}
+	if thr.Claude5hUsedPct != 70 {
+		t.Errorf("Claude5hUsedPct = %d; want 70", thr.Claude5hUsedPct)
+	}
+	if thr.WeeklyUsedPct != 0 {
+		t.Errorf("WeeklyUsedPct = %d; want 0 (clamped)", thr.WeeklyUsedPct)
+	}
+	if got := CritThreshold(70); got != 90 {
+		t.Errorf("CritThreshold(70) = %d; want 90", got)
+	}
+	if got := CritThreshold(90); got != 95 {
+		t.Errorf("CritThreshold(90) = %d; want 95", got)
+	}
+}

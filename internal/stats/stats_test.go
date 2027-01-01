@@ -1250,3 +1250,147 @@ func TestAntigravityCompletionsDoNotPolluteHTTPStatusCounters(t *testing.T) {
 		t.Errorf("after 1 proxy 200: TotalRequests=%d Total2xx=%d; want 1, 1", snapAfter.TotalRequests, snapAfter.StatusCounts.Total2xx)
 	}
 }
+
+func TestAntigravityQuotaAlertEvaluationAndPersistence(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	reset1 := now.Add(3 * time.Hour)
+	resetWk := now.Add(72 * time.Hour)
+
+	state := NewGatewayState("paid", false, nil)
+	state.SetClock(func() time.Time { return now })
+	state.SetAntigravityThresholds(config.AntigravityWarnThresholds{
+		Gemini5hUsedPct: 90, // high warn -> crit shifts to 95
+		Claude5hUsedPct: 70, // normal warn -> crit at 90
+		WeeklyUsedPct:   85,
+	})
+
+	// 1) Claude 5h at 72% used (28% rem) -> warn; Gemini 5h at 92% used (8% rem) -> warn (since warn>=90).
+	fired1 := state.SetAntigravityQuotasWithEvents(AntigravityQuotaSnapshot{
+		Available: true,
+		Source:    "agy /usage",
+		UpdatedAt: now,
+		Groups: []AntigravityQuotaGroup{
+			{
+				GroupName: "Gemini Models",
+				FiveHour:  AntigravityPoolLimit{RemainingPercent: 8, ResetTime: reset1},
+				Weekly:    AntigravityPoolLimit{RemainingPercent: 40, ResetTime: resetWk},
+			},
+			{
+				GroupName: "Claude and GPT models",
+				FiveHour:  AntigravityPoolLimit{RemainingPercent: 28, ResetTime: reset1},
+				Weekly:    AntigravityPoolLimit{RemainingPercent: 50, ResetTime: resetWk},
+			},
+		},
+	})
+	if len(fired1) != 2 {
+		t.Fatalf("first poll fired %d alerts; want 2 (%+v)", len(fired1), fired1)
+	}
+	if fired1[0].Pool != "gemini" || fired1[0].Severity != "warn" || fired1[0].Threshold != 90 {
+		t.Errorf("unexpected gemini alert: %+v", fired1[0])
+	}
+	if fired1[1].Pool != "claude" || fired1[1].Severity != "warn" || fired1[1].Threshold != 70 {
+		t.Errorf("unexpected claude alert: %+v", fired1[1])
+	}
+
+	// StatusSnapshot and DashboardSnapshot expose active alerts.
+	statusSnap := state.Snapshot(now, config.AppVersion, 8080)
+	if len(statusSnap.AntigravityAlerts) != 2 {
+		t.Errorf("StatusSnapshot.AntigravityAlerts len = %d; want 2", len(statusSnap.AntigravityAlerts))
+	}
+
+	// 2) Same window, still warn -> 0 new edge alerts.
+	fired2 := state.SetAntigravityQuotasWithEvents(AntigravityQuotaSnapshot{
+		Available: true,
+		Source:    "agy /usage",
+		UpdatedAt: now.Add(15 * time.Second),
+		Groups: []AntigravityQuotaGroup{
+			{
+				GroupName: "Gemini Models",
+				FiveHour:  AntigravityPoolLimit{RemainingPercent: 7, ResetTime: reset1},
+				Weekly:    AntigravityPoolLimit{RemainingPercent: 40, ResetTime: resetWk},
+			},
+			{
+				GroupName: "Claude and GPT models",
+				FiveHour:  AntigravityPoolLimit{RemainingPercent: 25, ResetTime: reset1},
+				Weekly:    AntigravityPoolLimit{RemainingPercent: 50, ResetTime: resetWk},
+			},
+		},
+	})
+	if len(fired2) != 0 {
+		t.Errorf("repeat poll in same window fired %d alerts; want 0 (%+v)", len(fired2), fired2)
+	}
+
+	// 3) Escalation: Claude 5h hits 92% used (8% rem) -> fires 1 crit escalation.
+	fired3 := state.SetAntigravityQuotasWithEvents(AntigravityQuotaSnapshot{
+		Available: true,
+		Source:    "agy /usage",
+		UpdatedAt: now.Add(30 * time.Second),
+		Groups: []AntigravityQuotaGroup{
+			{
+				GroupName: "Gemini Models",
+				FiveHour:  AntigravityPoolLimit{RemainingPercent: 7, ResetTime: reset1},
+				Weekly:    AntigravityPoolLimit{RemainingPercent: 40, ResetTime: resetWk},
+			},
+			{
+				GroupName: "Claude and GPT models",
+				FiveHour:  AntigravityPoolLimit{RemainingPercent: 8, ResetTime: reset1},
+				Weekly:    AntigravityPoolLimit{RemainingPercent: 50, ResetTime: resetWk},
+			},
+		},
+	})
+	if len(fired3) != 1 || fired3[0].Pool != "claude" || fired3[0].Severity != "crit" {
+		t.Fatalf("escalation fired = %+v; want single claude crit", fired3)
+	}
+
+	// 4) Persist to DiskState and reload into a fresh GatewayState: must not re-fire for same window.
+	statePath := filepath.Join(t.TempDir(), "gemtop-state.json")
+	store := NewStateStore(statePath, time.UTC)
+	store.SetClock(func() time.Time { return now.Add(30 * time.Second) })
+	if err := store.Save(state); err != nil {
+		t.Fatalf("StateStore.Save: %v", err)
+	}
+
+	reloaded := NewGatewayState("paid", false, nil)
+	reloaded.SetClock(func() time.Time { return now.Add(45 * time.Second) })
+	reloaded.SetAntigravityThresholds(config.AntigravityWarnThresholds{
+		Gemini5hUsedPct: 90,
+		Claude5hUsedPct: 70,
+		WeeklyUsedPct:   85,
+	})
+	store.Load(reloaded)
+
+	firedReload := reloaded.SetAntigravityQuotasWithEvents(AntigravityQuotaSnapshot{
+		Available: true,
+		Source:    "agy /usage",
+		UpdatedAt: now.Add(45 * time.Second),
+		Groups: []AntigravityQuotaGroup{
+			{
+				GroupName: "Claude and GPT models",
+				FiveHour:  AntigravityPoolLimit{RemainingPercent: 8, ResetTime: reset1},
+				Weekly:    AntigravityPoolLimit{RemainingPercent: 50, ResetTime: resetWk},
+			},
+		},
+	})
+	if len(firedReload) != 0 {
+		t.Errorf("reloaded state re-fired alerts in same window: %+v", firedReload)
+	}
+
+	// 5) After reset1 rolls over, same pool re-arms and fires again for the new window.
+	afterReset := reset1.Add(time.Minute)
+	reloaded.SetClock(func() time.Time { return afterReset })
+	firedRollover := reloaded.SetAntigravityQuotasWithEvents(AntigravityQuotaSnapshot{
+		Available: true,
+		Source:    "agy /usage",
+		UpdatedAt: afterReset,
+		Groups: []AntigravityQuotaGroup{
+			{
+				GroupName: "Claude and GPT models",
+				FiveHour:  AntigravityPoolLimit{RemainingPercent: 25, ResetTime: afterReset.Add(5 * time.Hour)},
+				Weekly:    AntigravityPoolLimit{RemainingPercent: 50, ResetTime: resetWk},
+			},
+		},
+	})
+	if len(firedRollover) != 1 || firedRollover[0].Pool != "claude" || firedRollover[0].Severity != "warn" {
+		t.Errorf("post-rollover fired = %+v; want single claude warn", firedRollover)
+	}
+}

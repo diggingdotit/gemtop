@@ -360,13 +360,14 @@ func (r *Renderer) renderAntigravitySection(buf *strings.Builder, snap stats.Das
 		limit := min(2, len(visibleGroups))
 		for i := range limit {
 			g := visibleGroups[i]
+			pool := stats.ClassifyQuotaPool(g.GroupName)
 			nameCell := PadRight(formatPoolGroupName(g.GroupName), 15)
 			fiveReset := PadRight("("+formatResetCountdown(g.FiveHour.ResetTime, now)+")", 7)
 			wkReset := formatResetCountdown(g.Weekly.ResetTime, now)
-			line := fmt.Sprintf(" %s 5h %s %3d%% %s │ Wk %s %3d%% (%s)",
-				nameCell,
-				RenderPoolBar(g.FiveHour.RemainingPercent, 8), g.FiveHour.RemainingPercent, fiveReset,
-				RenderPoolBar(g.Weekly.RemainingPercent, 8), g.Weekly.RemainingPercent, wkReset)
+			fiveCell := r.renderQuotaPoolCell(pool, "5h", g.FiveHour.RemainingPercent, snap.AntigravityAlerts)
+			wkCell := r.renderQuotaPoolCell(pool, "7d", g.Weekly.RemainingPercent, snap.AntigravityAlerts)
+			line := fmt.Sprintf(" %s 5h %s %s │ Wk %s (%s)",
+				nameCell, fiveCell, fiveReset, wkCell, wkReset)
 			writeLine(buf, TruncateVisible(line, BoxOuterWidth))
 		}
 	} else {
@@ -432,6 +433,7 @@ func (r *Renderer) renderHealthAndFooter(buf *strings.Builder, snap stats.Dashbo
 		spend10m = r.ansi("\033[1;33m") + spend10m + " [WARN]" + r.ansi("\033[0m")
 	}
 	savedUSD := FormatUSD(snap.CacheSavedUSD)
+	agyAlertBanner := r.formatAntigravityAlertBanner(snap.AntigravityAlerts, now)
 
 	if frame.budget.expandHealth {
 		writeLine(buf, TruncateVisible(fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ 10m Spend: %s │ Cache Saved: %s",
@@ -444,6 +446,8 @@ func (r *Renderer) renderHealthAndFooter(buf *strings.Builder, snap stats.Dashbo
 			writeLine(buf, TruncateVisible(" 🛑 429 Throttle: "+retryStr+"│ "+config.URLCloudQuotas, BoxOuterWidth))
 		} else if cfgWarn != "" {
 			writeLine(buf, TruncateVisible(" ⚠️ Config (using defaults): "+cfgWarn, BoxOuterWidth))
+		} else if agyAlertBanner != "" {
+			writeLine(buf, TruncateVisible(" "+agyAlertBanner, BoxOuterWidth))
 		} else if spend10mWarn {
 			writeLine(buf, TruncateVisible(fmt.Sprintf(" ⚠️ 10m Spend %s exceeded threshold %s", FormatUSD(snap.Spend10mUSD), FormatUSD(snap.Spend10mWarnUSD)), BoxOuterWidth))
 		} else if snap.HasDeprecatedModels {
@@ -462,6 +466,9 @@ func (r *Renderer) renderHealthAndFooter(buf *strings.Builder, snap stats.Dashbo
 		case cfgWarn != "":
 			healthLine = fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ 10m: %s │ ⚠️ Config: %s",
 				snap.Total2xx, snap.Total4xx, snap.Total429, spend10m, cfgWarn)
+		case agyAlertBanner != "":
+			healthLine = fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ %s",
+				snap.Total2xx, snap.Total4xx, snap.Total429, agyAlertBanner)
 		case snap.HasDeprecatedModels:
 			depSummary := formatDeprecatedModelsSummary(snap.DeprecatedModels, catalog)
 			healthLine = fmt.Sprintf(" Health: %d 2xx │ %d 4xx │ %d 429 │ ⚠️ Deprec: %s │ 10m: %s",
@@ -528,4 +535,59 @@ func (r *Renderer) RenderActiveDashboard(snap stats.DashboardSnapshot, view View
 		res = strings.Join(lines[:h], "\n")
 	}
 	return res
+}
+
+func alertSeverityFor(pool, window string, alerts []stats.AntigravityAlert) string {
+	best := ""
+	for _, a := range alerts {
+		if a.Pool == pool && a.Window == window {
+			if a.Severity == "crit" {
+				return "crit"
+			}
+			if a.Severity == "warn" {
+				best = "warn"
+			}
+		}
+	}
+	return best
+}
+
+func (r *Renderer) renderQuotaPoolCell(pool, window string, remPct int, alerts []stats.AntigravityAlert) string {
+	rem := min(100, max(0, remPct))
+	sev := alertSeverityFor(pool, window, alerts)
+	color := "\033[32m"
+	marker := ""
+	switch sev {
+	case "crit":
+		color = "\033[1;31m"
+		marker = "×"
+	case "warn":
+		color = "\033[1;33m"
+		marker = "!"
+	}
+	return r.ansi(color) + fmt.Sprintf("%s %3d%%%s", RenderPoolBar(rem, 8), rem, marker) + r.ansi("\033[0m")
+}
+
+func (r *Renderer) formatAntigravityAlertBanner(alerts []stats.AntigravityAlert, now time.Time) string {
+	if len(alerts) == 0 {
+		return ""
+	}
+	best := alerts[0]
+	for _, a := range alerts[1:] {
+		if a.Severity == "crit" && best.Severity != "crit" {
+			best = a
+			continue
+		}
+		if a.Severity == best.Severity && a.UsedPercent > best.UsedPercent {
+			best = a
+		}
+	}
+	poolName := formatPoolGroupName(best.GroupName)
+	resetStr := formatResetCountdown(best.ResetTime, now)
+	if best.Severity == "crit" {
+		return r.ansi("\033[1;31m") + "[CRIT]" + r.ansi("\033[0m") +
+			fmt.Sprintf(" %s %s at %d%% used (%s)", poolName, best.Window, best.UsedPercent, resetStr)
+	}
+	return r.ansi("\033[1;33m") + "[WARN]" + r.ansi("\033[0m") +
+		fmt.Sprintf(" %s %s at %d%% used (%s)", poolName, best.Window, best.UsedPercent, resetStr)
 }
