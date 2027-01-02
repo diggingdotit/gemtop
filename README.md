@@ -146,26 +146,26 @@ curl -X POST "http://localhost:8080/v1beta/models/gemini-4-hydrogen:generateCont
 
 Both single-dash (`-flag`) and double-dash (`--flag`) forms are accepted interchangeably at runtime (via Go's stdlib `flag` package; short flags are not clustered, e.g. use `-w -n` rather than `-wn`).
 
-| Short | Full Flag | Type | Default | Description |
-| :--- | :--- | :--- | :--- | :--- |
-| **`-a`** | `--auto-port` | `bool` | `false` | Automatically bind to the next available loopback port if target port is already in use |
-| **`-c`** | `--config` | `string` | `~/.gemtop.json` | Path to unified configuration JSON |
-| **`-f`** | `--profiles-file` | `string` | `~/.gemtop-profiles.json` | Path to legacy custom profiles JSON (optional) |
-| **`-h`** | `--help` | `bool` | `false` | Show grouped CLI usage help and exit (`0`) |
-| — | `--init-config` | `bool` | `false` | Write default configuration JSON to `--config` path (`0600`, refuses to overwrite) and exit |
-| **`-l`** | `--plain` | `bool` | `false` | Non-interactive accessible plain stream log mode (ideal for CI/CD & screen readers) |
-| **`-n`** | `--no-color` | `bool` | `false` | Strips all ANSI colors; activates monochrome layout |
-| **`-o`** | `--override` | `string` | `""` | Ad-hoc limit override (e.g. `-o "gemini-4-neon:rpm=30"`) |
-| **`-p`** | `--port` | `int` | `8080` | Local loopback port (`localhost:<port>`) |
-| **`-P`** | `--profile` | `string` | `paid` | Active quota profile (`paid`, `free`, or custom profile name) |
-| **`-r`** | `--reset-state` | `bool` | `false` | Start with a clean session state and clear any persisted state file |
-| **`-s`** | `--state-file` | `string` | `~/.gemtop-state[-<port>].json` | Custom path to session state JSON file |
-| **`-t`** | `--target` | `string` | `https://generativelanguage.googleapis.com` | Target upstream URL |
-| **`-T`** | `--timeout` | `int` | `60` | Upstream response header timeout in seconds |
-| **`-u`** | `--usage-log` | `string` | `""` | Append-only `0600` JSONL path for numeric completion telemetry (offline analysis) |
-| **`-U`** | `--agy-usage-interval` | `int` | `15` | Poll interval in seconds for `agy usage --output-format json` (`min 5`, `0` disables) |
-| **`-v`** | `--version` | `bool` | `false` | Print `gemtop` version and exit |
-| **`-w`** | `--watch-antigravity` | `bool` | `true` | Passively tail local Antigravity `transcript.jsonl` files for live token usage (`-w=false` to disable) |
+| Flag | Type | Description |
+| :--- | :--- | :--- |
+| **`-a`**, `--auto-port` | `bool` | Automatically bind to the next available loopback port if target port is already in use *(default: `false`)* |
+| **`-c`**, `--config` | `string` | Path to unified configuration JSON *(default: `~/.gemtop.json`)* |
+| **`-f`**, `--profiles-file` | `string` | Path to legacy custom profiles JSON, optional *(default: `~/.gemtop-profiles.json`)* |
+| **`-h`**, `--help` | `bool` | Show grouped CLI usage help and exit `0` *(default: `false`)* |
+| `--init-config` | `bool` | Write default configuration JSON to `--config` path (`0600`, refuses to overwrite) and exit *(default: `false`)* |
+| **`-l`**, `--plain` | `bool` | Non-interactive accessible plain stream log mode, ideal for CI/CD and screen readers *(default: `false`)* |
+| **`-n`**, `--no-color` | `bool` | Strips all ANSI colors; activates monochrome layout *(default: `false`)* |
+| **`-o`**, `--override` | `string` | Ad-hoc limit override, e.g. `-o "gemini-4-neon:rpm=30"` *(default: `""`)* |
+| **`-p`**, `--port` | `int` | Local loopback port `localhost:<port>` *(default: `8080`)* |
+| **`-P`**, `--profile` | `string` | Active quota profile: `paid`, `free`, or custom profile name *(default: `paid`)* |
+| **`-r`**, `--reset-state` | `bool` | Start with a clean session state and clear any persisted state file *(default: `false`)* |
+| **`-s`**, `--state-file` | `string` | Custom path to session state JSON file *(default: `~/.gemtop-state[-<port>].json`)* |
+| **`-t`**, `--target` | `string` | Target upstream URL *(default: `https://generativelanguage.googleapis.com`)* |
+| **`-T`**, `--timeout` | `int` | Upstream response header timeout in seconds *(default: `60`)* |
+| **`-u`**, `--usage-log` | `string` | Append-only `0600` JSONL path for numeric completion telemetry *(default: `""`)* |
+| **`-U`**, `--agy-usage-interval` | `int` | Poll interval in seconds for `agy usage --output-format json`; `min 5`, `0` disables *(default: `15`)* |
+| **`-v`**, `--version` | `bool` | Print `gemtop` version and exit *(default: `false`)* |
+| **`-w`**, `--watch-antigravity` | `bool` | Passively tail local Antigravity `transcript.jsonl` files for live token usage; `-w=false` to disable *(default: `true`)* |
 
 ---
 
@@ -296,24 +296,24 @@ Or generate a full starter file with `gemtop --init-config`.
 
 #### `~/.gemtop.json` Reference
 
-| Field | Type | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `port` | `int` | `8080` | Localhost loopback proxy port (`1..65535`). |
-| `target` | `string` | `https://generativelanguage.googleapis.com` | Upstream Gemini API base URL (`http`/`https`, no userinfo/fragment). |
-| `api_key` | `string` | `""` | Fallback Gemini API key used when clients omit auth (same-origin loopback only). |
-| `refresh_interval_ms` | `int` | `1000` | TUI redraw cadence in milliseconds. |
-| `default_profile` | `string` | `"paid"` | Startup quota profile (`"paid"`, `"free"`, or a key under `profiles`). |
-| `default_sort_by` | `string` | `"tokens"` | Startup model table sort order (`"tokens"`, `"requests"`, or `"cost"`). |
-| `timeout_seconds` | `int` | `60` | Upstream HTTP request timeout in seconds. |
-| `watch_antigravity` | `bool` | `true` | Enable passive Antigravity JSONL transcript watching (`false` disables). |
-| `antigravity_week_start` | `string` | `""` | Optional weekly anchor (e.g. `"Thu 14:00 UTC"`). |
-| `antigravity_usage_poll_seconds` | `int` | `15` | `agy usage --output-format json` poll interval (`0` disables, min `5`). |
-| `antigravity_warn_thresholds` | `object` | `{}` | Optional warn % used triggers (`gemini_5h_used_pct`, `claude_5h_used_pct`, `weekly_used_pct`; auto-escalates to `[CRIT]` at `>= 90%`, or `>= 95%` when warn `>= 90%`). |
-| `usage_log` | `string` | `""` | Optional path to append `0600` structured JSONL usage records (disabled when empty). |
-| `spend_10m_warn_usd` | `float` | `0` | Optional 10-minute rolling spend warning threshold in USD (`0` disables). |
-| `allowed_hosts` | `[]string` | `["localhost","127.0.0.1","::1"]` | Extra loopback `Host` header entries permitted by the proxy. |
-| `pricing` | `object` | embedded | Per-model pricing overrides (`input_per_1m`, `cached_input_per_1m`, `output_per_1m`). |
-| `profiles` | `object` | embedded | Named quota profiles (`description`, optional `api_key`, `models` map of `rpm`/`tpm`/`rpd`). |
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `port` | `int` | Localhost loopback proxy port `1..65535` *(default: `8080`)* |
+| `target` | `string` | Upstream Gemini API base URL (`http`/`https`, no userinfo/fragment) *(default: `https://generativelanguage.googleapis.com`)* |
+| `api_key` | `string` | Fallback Gemini API key used when clients omit auth, same-origin loopback only *(default: `""`)* |
+| `refresh_interval_ms` | `int` | TUI redraw cadence in milliseconds *(default: `1000`)* |
+| `default_profile` | `string` | Startup quota profile: `"paid"`, `"free"`, or a key under `profiles` *(default: `"paid"`)* |
+| `default_sort_by` | `string` | Startup model table sort order: `"tokens"`, `"requests"`, or `"cost"` *(default: `"tokens"`)* |
+| `timeout_seconds` | `int` | Upstream HTTP request timeout in seconds *(default: `60`)* |
+| `watch_antigravity` | `bool` | Enable passive Antigravity JSONL transcript watching; `false` disables *(default: `true`)* |
+| `antigravity_week_start` | `string` | Optional weekly anchor, e.g. `"Thu 14:00 UTC"` *(default: `""`)* |
+| `antigravity_usage_poll_seconds` | `int` | `agy usage --output-format json` poll interval; `0` disables, min `5` *(default: `15`)* |
+| `antigravity_warn_thresholds` | `object` | Optional warn % used triggers (`gemini_5h_used_pct`, `claude_5h_used_pct`, `weekly_used_pct`); auto-escalates to `[CRIT]` at `>= 90%`, or `>= 95%` when warn `>= 90%` *(default: `{}`)* |
+| `usage_log` | `string` | Optional path to append `0600` structured JSONL usage records; disabled when empty *(default: `""`)* |
+| `spend_10m_warn_usd` | `float` | Optional 10-minute rolling spend warning threshold in USD; `0` disables *(default: `0`)* |
+| `allowed_hosts` | `[]string` | Extra loopback `Host` header entries permitted by the proxy *(default: `["localhost","127.0.0.1","::1"]`)* |
+| `pricing` | `object` | Per-model pricing overrides: `input_per_1m`, `cached_input_per_1m`, `output_per_1m` *(default: embedded)* |
+| `profiles` | `object` | Named quota profiles: `description`, optional `api_key`, `models` map of `rpm`/`tpm`/`rpd` *(default: embedded)* |
 
 Illustrative overlay combining custom limits, pricing overrides, and alert thresholds (all fields optional):
 
