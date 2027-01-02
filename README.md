@@ -284,7 +284,38 @@ Passing `-u ~/.gemtop-usage.jsonl` appends one compact, `0600` owner-only JSONL 
 
 ### Optional `~/.gemtop.json` Overlay
 
-`gemtop` ships with embedded defaults for active Gemini 4, Gemini Helium, and Gemini 3.x / 2.5 Flash-Lite models and needs no config file. To customize project-specific limits, pricing overrides, `spend_10m_warn_usd` alert threshold, `agy /usage` polling interval, or extra allowed hosts, generate a starter file with `gemtop --init-config` or create `~/.gemtop.json` (`0600` enforced automatically):
+`gemtop` ships with embedded defaults for Gemini 4 (Carbon, Neon, Hydrogen), Gemini Helium, active Gemini 3.x Flash/Flash-Lite, and Gemini 2.5 Flash-Lite models and needs no config file. Precedence is **`CLI flags > ~/.gemtop.json > embedded defaults`**, and `~/.gemtop.json` is a **sparse overlay** (`0600` enforced automatically) — you only need to include the keys you want to override:
+
+```json
+{
+  "default_profile": "free"
+}
+```
+
+Or generate a full starter file with `gemtop --init-config`.
+
+#### `~/.gemtop.json` Reference
+
+| Field | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `port` | `int` | `8080` | Localhost loopback proxy port (`1..65535`). |
+| `target` | `string` | `https://generativelanguage.googleapis.com` | Upstream Gemini API base URL (`http`/`https`, no userinfo/fragment). |
+| `api_key` | `string` | `""` | Fallback Gemini API key used when clients omit auth (same-origin loopback only). |
+| `refresh_interval_ms` | `int` | `1000` | TUI redraw cadence in milliseconds. |
+| `default_profile` | `string` | `"paid"` | Startup quota profile (`"paid"`, `"free"`, or a key under `profiles`). |
+| `default_sort_by` | `string` | `"tokens"` | Startup model table sort order (`"tokens"`, `"requests"`, or `"cost"`). |
+| `timeout_seconds` | `int` | `60` | Upstream HTTP request timeout in seconds. |
+| `watch_antigravity` | `bool` | `true` | Enable passive Antigravity JSONL transcript watching (`false` disables). |
+| `antigravity_week_start` | `string` | `""` | Optional weekly anchor (e.g. `"Thu 14:00 UTC"`). |
+| `antigravity_usage_poll_seconds` | `int` | `15` | `agy usage --output-format json` poll interval (`0` disables, min `5`). |
+| `antigravity_warn_thresholds` | `object` | `{}` | Optional warn % used triggers (`gemini_5h_used_pct`, `claude_5h_used_pct`, `weekly_used_pct`; auto-escalates to `[CRIT]` at `>= 90%`, or `>= 95%` when warn `>= 90%`). |
+| `usage_log` | `string` | `""` | Optional path to append `0600` structured JSONL usage records (disabled when empty). |
+| `spend_10m_warn_usd` | `float` | `0` | Optional 10-minute rolling spend warning threshold in USD (`0` disables). |
+| `allowed_hosts` | `[]string` | `["localhost","127.0.0.1","::1"]` | Extra loopback `Host` header entries permitted by the proxy. |
+| `pricing` | `object` | embedded | Per-model pricing overrides (`input_per_1m`, `cached_input_per_1m`, `output_per_1m`). |
+| `profiles` | `object` | embedded | Named quota profiles (`description`, optional `api_key`, `models` map of `rpm`/`tpm`/`rpd`). |
+
+Illustrative overlay combining custom limits, pricing overrides, and alert thresholds (all fields optional):
 
 ```json
 {
