@@ -1594,15 +1594,15 @@ func TestCurrentModelCatalogPricingAndAutoRouteFallbacks(t *testing.T) {
 	}{
 		{"gemini-helium", 1.50, 0.075, 7.50},
 		{"models/GEMINI-HELIUM-001", 1.50, 0.075, 7.50},
-		{"gemini-3.8-flash", 0.75, 0.075, 3.75},
-		{"gemini-3.6-flash", 0.75, 0.075, 3.75},
+		{"gemini-3.8-flash", 1.50, 0.15, 7.50},
+		{"gemini-3.6-flash", 1.50, 0.15, 7.50},
 		{"gemini-3.5-flash-lite", 0.30, 0.03, 2.50},
 		{"gemini-3.1-pro-preview", 2.00, 0.20, 12.00},
 		{"gemini-3.1-flash-lite", 0.25, 0.025, 1.50},
 		{"gemini-3-flash-preview", 0.50, 0.05, 3.00},
 		{"gemini-2.5-flash-lite", 0.10, 0.01, 0.40},
 		// Deprecated auto-routed models inherit replacement pricing:
-		{"gemini-2.5-pro", 0.75, 0.075, 3.75},
+		{"gemini-2.5-pro", 1.50, 0.15, 7.50},
 		{"gemini-2.5-flash", 0.30, 0.03, 2.50},
 	}
 	for _, tc := range pricingCases {

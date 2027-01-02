@@ -170,9 +170,7 @@ func (c AppConfig) ResolveAntigravityUsagePollSeconds(cliOverride int) time.Dura
 
 // DefaultConfigJSON contains the embedded default configuration with active Gemini 4,
 // Gemini Helium, and active Gemini 3.x / 2.5 Flash-Lite models. Paid-only models
-// (gemini-4-carbon, gemini-4-neon) are omitted from the free profile. Note that
-// gemini-3.8-flash and gemini-3.6-flash reflect promotional pricing ($0.75 / $0.075 / $3.75)
-// through Dec 31, 2026 (transitioning to $1.50 / $0.15 / $7.50 on Jan 1, 2027).
+// (gemini-4-carbon, gemini-4-neon) are omitted from the free profile.
 // Exact project-level rate limits vary by Google AI Studio billing tier and can be
 // customized via ~/.gemtop.json or -override.
 const DefaultConfigJSON = `{
@@ -189,8 +187,8 @@ const DefaultConfigJSON = `{
     "gemini-4-neon":          { "input_per_1m": 3.00, "cached_input_per_1m": 0.15,  "output_per_1m": 15.00 },
     "gemini-helium":          { "input_per_1m": 1.50, "cached_input_per_1m": 0.075, "output_per_1m": 7.50 },
     "gemini-4-hydrogen":      { "input_per_1m": 1.50, "cached_input_per_1m": 0.075, "output_per_1m": 7.50 },
-    "gemini-3.8-flash":       { "input_per_1m": 0.75, "cached_input_per_1m": 0.075, "output_per_1m": 3.75 },
-    "gemini-3.6-flash":       { "input_per_1m": 0.75, "cached_input_per_1m": 0.075, "output_per_1m": 3.75 },
+    "gemini-3.8-flash":       { "input_per_1m": 1.50, "cached_input_per_1m": 0.15,  "output_per_1m": 7.50 },
+    "gemini-3.6-flash":       { "input_per_1m": 1.50, "cached_input_per_1m": 0.15,  "output_per_1m": 7.50 },
     "gemini-3.5-flash-lite":  { "input_per_1m": 0.30, "cached_input_per_1m": 0.03,  "output_per_1m": 2.50 },
     "gemini-3.1-pro-preview": { "input_per_1m": 2.00, "cached_input_per_1m": 0.20,  "output_per_1m": 12.00 },
     "gemini-3.1-flash-lite":  { "input_per_1m": 0.25, "cached_input_per_1m": 0.025, "output_per_1m": 1.50 },
